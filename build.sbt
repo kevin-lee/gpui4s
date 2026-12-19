@@ -51,6 +51,7 @@ lazy val root = (project in file("."))
     runtimeNative,
     testkitJs,
     testkitNative,
+    spikeDesktopNative,
   )
 
 lazy val core = module("core", crossProject(JSPlatform, NativePlatform))
@@ -93,3 +94,17 @@ lazy val testkit = module("testkit", crossProject(JSPlatform, NativePlatform))
 
 lazy val testkitJs     = testkit.js.settings(jsSettings)
 lazy val testkitNative = testkit.native.settings(nativeSettings)
+
+/* The desktop spike of step 1 of the design: a Scala Native `main` that links with the Rust shim in `rust/`.
+ * It is not published. Its link needs Cargo and full Xcode with the Metal Toolchain (see `ShimBuild`).
+ */
+lazy val spikeDesktop = module("spike-desktop", crossProject(NativePlatform))
+  .settings(noPublish)
+  .settings(
+    libraryDependencies += libs.cats.value
+  )
+
+lazy val spikeDesktopNative = spikeDesktop
+  .native
+  .settings(nativeSettings)
+  .settings(ShimBuild.settings)
