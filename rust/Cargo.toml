@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["gpui4s-shim-core", "gpui4s-shim-c"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/kevin-lee/gpui4s"
+publish = false
+
+[workspace.dependencies]
+# GPUI's docs say to upgrade its crates together, because 2 copies give 2 different `App` types.
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+gpui4s-shim-core = { path = "gpui4s-shim-core" }

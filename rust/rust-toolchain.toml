@@ -1,0 +1,5 @@
+# GPUI 0.3.0 pins this toolchain in its own rust-toolchain.toml at tag v0.3.0.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

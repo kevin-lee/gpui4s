@@ -1,0 +1,29 @@
+[package]
+name = "gpui4s-shim-c"
+description = "The C front end of the gpui4s shim: the extern \"C\" functions that Scala Native calls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[features]
+# Adds the `g4s_test_*` functions, which run the shim in a GPUI test window, with no display.
+test-support = ["gpui4s-shim-core/test-support"]
+
+[dependencies]
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
+gpui4s-shim-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The same crates and versions that gpui_platform_macos 0.3.0 uses.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSGraphicsContext", "NSResponder"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSGeometry", "objc2-core-foundation"] }
+
+[dev-dependencies]
+gpui4s-shim-core = { workspace = true, features = ["test-support"] }
