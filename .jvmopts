@@ -1,0 +1,11 @@
+# The sbt runner gives sbt a heap of 1 GB when no option sets the heap.
+# With 1 GB, a fresh link of the Scala.js and Scala Native tests of all modules ends with
+# "java.lang.OutOfMemoryError: Java heap space". The same link uses about 2.3 GB.
+#
+# When this file exists and sets the heap, the sbt runner does not add its other default options.
+# So this file has them too: the file encoding, the thread stack size and the code cache size.
+-Dfile.encoding=UTF-8
+-Xms1G
+-Xmx4G
+-Xss4M
+-XX:ReservedCodeCacheSize=512m
