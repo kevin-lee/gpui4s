@@ -1,0 +1,21 @@
+[package]
+name = "gpui4s-shim-core"
+description = "The part of the gpui4s shim that the C front end and the web front end share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# Adds the functions that run the shim in a GPUI test window, with no display.
+test-support = ["gpui/test-support"]
+
+[dependencies]
+gpui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
