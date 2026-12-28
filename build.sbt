@@ -33,6 +33,21 @@ addCommandAlias(
     "protocolJS/test",
     "runtimeJS/test",
     "testkitJS/test",
+    "spikeWebJS/test",
+    "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
+  ).mkString("; ", "; ", ""),
+)
+
+/* Runs the browser test of the web spike for the JavaScript output and for the WebAssembly output.
+ * It needs the installed Chrome, Node.js 22 or later, Cargo and `wasm-bindgen` (see `ShimWebBuild`).
+ * When a test fails, `scalaJsUseWebAssembly` can stay `true`, as for `testWasm`.
+ */
+addCommandAlias(
+  "testBrowser",
+  List(
+    "spikeWebJS/spikeWebBrowserTest",
+    "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := true",
+    "spikeWebJS/spikeWebBrowserTest",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
 )
@@ -52,6 +67,7 @@ lazy val root = (project in file("."))
     testkitJs,
     testkitNative,
     spikeDesktopNative,
+    spikeWebJs,
   )
 
 lazy val core = module("core", crossProject(JSPlatform, NativePlatform))
@@ -108,3 +124,17 @@ lazy val spikeDesktopNative = spikeDesktop
   .native
   .settings(nativeSettings)
   .settings(ShimBuild.settings)
+
+/* The web spike of step 2 of the design: a Scala.js `main` that calls the Rust shim in a browser.
+ * It is not published. Its unit tests need no Cargo. Its page and its browser test do (see `ShimWebBuild`).
+ */
+lazy val spikeWeb = module("spike-web", crossProject(JSPlatform))
+  .settings(noPublish)
+  .settings(
+    libraryDependencies += libs.cats.value
+  )
+
+lazy val spikeWebJs = spikeWeb
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.settings)
