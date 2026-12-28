@@ -1,0 +1,342 @@
+package gpui4s.protocol
+
+import gpui4s.core.*
+import hedgehog.*
+import hedgehog.runner.*
+
+/** Compares the Scala codecs with the files in `protocol-fixtures/`.
+  *
+  * The Rust tests in `rust/gpui4s-shim-core/src/protocol/fixture_tests.rs` compare the Rust codecs with the same files,
+  * and they write the files. Each side has its own list of the expected values. So when one codec or one list changes
+  * and the other does not, a test fails.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+object FixtureSpec extends Properties {
+
+  override def tests: List[Test] = List(
+    example("each file has a case, and each case has a file", testFileNames),
+    example("the files of the commands have each kind of command", testAllCommands),
+    example("the files of the events have each kind of event", testAllEvents),
+    example("the files of the commands have each style property", testAllStyleProperties),
+  ) ++
+    commandCases.map {
+      case (name, commands) =>
+        example(s"commands/$name", agree(s"commands/$name", commands, CommandCodec.encode, CommandCodec.decode))
+    } ++
+    eventCases.map {
+      case (name, events) =>
+        example(s"events/$name", agree(s"events/$name", events, EventCodec.encode, EventCodec.decode))
+    } ++
+    brokenCommandCases.map {
+      case (name, error) =>
+        example(s"broken-commands/$name", broken(s"broken-commands/$name", error, CommandCodec.decode))
+    } ++
+    brokenEventCases.map {
+      case (name, error) => example(s"broken-events/$name", broken(s"broken-events/$name", error, EventCodec.decode))
+    } ++
+    List(
+      example("unknown-messages/commands", testUnknownCommands),
+      example("unknown-messages/events", testUnknownEvents),
+    )
+
+  private def withFile(name: String)(check: Array[Byte] => Result): Result =
+    FixtureFiles.all.get(s"$name.hex") match {
+      case Some(content) =>
+        check(content.split("\\s+").filter(_.nonEmpty).map(byte => Integer.parseInt(byte, 16).toByte))
+      case None => Result.failure.log(s"There is no file $name.hex")
+    }
+
+  private def hex(bytes: Array[Byte]): String = bytes.map(byte => f"${byte & 0xff}%02x").mkString(" ")
+
+  private def agree[A](
+    name: String,
+    messages: List[A],
+    encode: List[A] => Array[Byte],
+    decode: Array[Byte] => Either[ProtocolError, Batch[A]],
+  ): Result = withFile(name) { bytes =>
+    Result.all(
+      List(
+        hex(encode(messages)) ==== hex(bytes),
+        decode(bytes) ==== Right(Batch(messages, List.empty)),
+      )
+    )
+  }
+
+  private def broken[A](
+    name: String,
+    error: ProtocolError,
+    decode: Array[Byte] => Either[ProtocolError, Batch[A]],
+  ): Result = withFile(name)(bytes => decode(bytes) ==== Left(error))
+
+  private def node(id: Long): NodeId                       = NodeId(id)
+  private def window(id: Long): WindowId                   = WindowId(id)
+  private def index(value: Int): ChildIndex                = ChildIndex.unsafeFrom(value)
+  private def px(value: Float): AbsoluteLength             = AbsoluteLength.InPixels(Pixels.unsafeFrom(value))
+  private def rem(value: Float): AbsoluteLength            = AbsoluteLength.InRems(Rems.unsafeFrom(value))
+  private def defPx(value: Float): DefiniteLength          = DefiniteLength.Absolute(px(value))
+  private def defRem(value: Float): DefiniteLength         = DefiniteLength.Absolute(rem(value))
+  private def relative(value: Float): DefiniteLength       = DefiniteLength.Relative(Fraction.unsafeFrom(value))
+  private def length(definite: DefiniteLength): Length     = Length.Definite(definite)
+  private def factor(value: Float): FlexFactor             = FlexFactor.unsafeFrom(value)
+  private def color(r: Int, g: Int, b: Int, a: Int): Color =
+    Color(
+      ColorChannel.unsafeFrom(r),
+      ColorChannel.unsafeFrom(g),
+      ColorChannel.unsafeFrom(b),
+      ColorChannel.unsafeFrom(a),
+    )
+
+  private def setStyle(properties: StyleProperty*): List[Command] =
+    List(Command.SetStyle(node(1), StyleState.Base, properties.toList))
+
+  private lazy val commandCases: List[(String, List[Command])] = List(
+    "empty-batch"      -> List.empty,
+    "create-node"      -> List(Command.CreateNode(node(1), NodeKind.Div), Command.CreateNode(node(2), NodeKind.Text)),
+    "remove-node"      -> List(Command.RemoveNode(node(3))),
+    "insert-child"     -> List(Command.InsertChild(node(1), index(5), node(2))),
+    "move-child"       -> List(Command.MoveChild(node(1), index(2), index(0))),
+    "remove-child"     -> List(Command.RemoveChild(node(1), node(2))),
+    "set-text"         -> List(
+      Command.SetText(node(2), "Hello, gpui4s"),
+      Command.SetText(node(2), ""),
+      Command.SetText(node(2), "é 한글 😀 \u0000 end"),
+    ),
+    "set-style-empty"  -> setStyle(),
+    "set-style-layout" -> setStyle(
+      StyleProperty.Display(Display.Block),
+      StyleProperty.Display(Display.Flex),
+      StyleProperty.Display(Display.None),
+      StyleProperty.FlexDirection(FlexDirection.Row),
+      StyleProperty.FlexDirection(FlexDirection.Column),
+      StyleProperty.FlexDirection(FlexDirection.RowReverse),
+      StyleProperty.FlexDirection(FlexDirection.ColumnReverse),
+      StyleProperty.FlexWrap(FlexWrap.NoWrap),
+      StyleProperty.FlexWrap(FlexWrap.Wrap),
+      StyleProperty.FlexWrap(FlexWrap.WrapReverse),
+      StyleProperty.FlexGrow(factor(1f)),
+      StyleProperty.FlexShrink(factor(0.5f)),
+      StyleProperty.FlexBasis(Length.Auto),
+    ),
+    "set-style-alignment"       -> setStyle(
+      StyleProperty.AlignItems(AlignItems.Start),
+      StyleProperty.AlignItems(AlignItems.End),
+      StyleProperty.AlignItems(AlignItems.FlexStart),
+      StyleProperty.AlignItems(AlignItems.FlexEnd),
+      StyleProperty.AlignItems(AlignItems.Center),
+      StyleProperty.AlignItems(AlignItems.Baseline),
+      StyleProperty.AlignItems(AlignItems.Stretch),
+      StyleProperty.AlignSelf(AlignItems.Center),
+      StyleProperty.AlignContent(AlignContent.Start),
+      StyleProperty.AlignContent(AlignContent.End),
+      StyleProperty.AlignContent(AlignContent.FlexStart),
+      StyleProperty.AlignContent(AlignContent.FlexEnd),
+      StyleProperty.AlignContent(AlignContent.Center),
+      StyleProperty.AlignContent(AlignContent.Stretch),
+      StyleProperty.AlignContent(AlignContent.SpaceBetween),
+      StyleProperty.AlignContent(AlignContent.SpaceEvenly),
+      StyleProperty.AlignContent(AlignContent.SpaceAround),
+      StyleProperty.JustifyContent(AlignContent.SpaceBetween),
+    ),
+    "set-style-size"            -> setStyle(
+      StyleProperty.Width(length(defPx(100.5f))),
+      StyleProperty.Height(length(defRem(2f))),
+      StyleProperty.MinWidth(length(relative(0.5f))),
+      StyleProperty.MinHeight(Length.Auto),
+      StyleProperty.MaxWidth(length(defPx(640f))),
+      StyleProperty.MaxHeight(length(relative(1f))),
+    ),
+    "set-style-spacing"         -> setStyle(
+      StyleProperty.PaddingTop(defPx(1f)),
+      StyleProperty.PaddingRight(defRem(2f)),
+      StyleProperty.PaddingBottom(relative(0.25f)),
+      StyleProperty.PaddingLeft(defPx(4f)),
+      StyleProperty.MarginTop(length(defPx(-5f))),
+      StyleProperty.MarginRight(Length.Auto),
+      StyleProperty.MarginBottom(length(defRem(7f))),
+      StyleProperty.MarginLeft(length(relative(0.125f))),
+      StyleProperty.ColumnGap(defPx(9f)),
+      StyleProperty.RowGap(defPx(10f)),
+    ),
+    "set-style-borders"         -> setStyle(
+      StyleProperty.BorderTopWidth(px(1f)),
+      StyleProperty.BorderRightWidth(px(2f)),
+      StyleProperty.BorderBottomWidth(px(3f)),
+      StyleProperty.BorderLeftWidth(rem(0.25f)),
+      StyleProperty.TopLeftRadius(px(5f)),
+      StyleProperty.TopRightRadius(px(6f)),
+      StyleProperty.BottomRightRadius(px(7f)),
+      StyleProperty.BottomLeftRadius(rem(0.5f)),
+    ),
+    "set-style-colors-and-text" -> setStyle(
+      StyleProperty.Background(color(0x25, 0x63, 0xeb, 0xff)),
+      StyleProperty.BorderColor(color(0, 1, 2, 3)),
+      StyleProperty.TextColor(color(255, 254, 253, 0)),
+      StyleProperty.TextSize(rem(1.5f)),
+    ),
+    "set-style-number-limits"   -> setStyle(
+      StyleProperty.Width(length(defPx(-0f))),
+      StyleProperty.Width(length(defPx(0.1f))),
+      StyleProperty.Width(length(defPx(Float.MaxValue))),
+      StyleProperty.Width(length(defPx(Float.MinValue))),
+      StyleProperty.Width(length(defPx(Float.MinPositiveValue))),
+      StyleProperty.FlexGrow(factor(Float.MaxValue)),
+      StyleProperty.FlexGrow(factor(-0f)),
+    ),
+    "clear-style"               -> List(
+      Command.ClearStyle(node(1), StyleState.Base, StylePropertyName.values.toList)
+    ),
+    "set-listeners"             -> List(
+      Command.SetListeners(node(1), Set(EventKind.Click)),
+      Command.SetListeners(node(1), Set.empty),
+    ),
+    "open-window"               -> List(
+      Command.OpenWindow(window(1), WindowOptions("Counter 카운터", Pixels(480f), Pixels(320f)), node(7))
+    ),
+    "close-window"              -> List(Command.CloseWindow(window(1))),
+    "set-window-title"          -> List(Command.SetWindowTitle(window(1), "New title")),
+    "quit"                      -> List(Command.Quit),
+    "id-and-index-limits"       -> List(
+      Command.RemoveNode(node(0L)),
+      Command.RemoveNode(node(-1L)),
+      Command.RemoveNode(node(Long.MaxValue)),
+      Command.RemoveNode(node(Long.MinValue)),
+      Command.RemoveNode(node(0x0102030405060708L)),
+      Command.MoveChild(node(1), index(0), index(Int.MaxValue)),
+    ),
+    "several-messages"          -> List(
+      Command.CreateNode(node(1), NodeKind.Div),
+      Command.SetStyle(node(1), StyleState.Base, List(StyleProperty.Display(Display.Flex))),
+      Command.CreateNode(node(2), NodeKind.Text),
+      Command.SetText(node(2), "0"),
+      Command.InsertChild(node(1), index(0), node(2)),
+      Command.Quit,
+    ),
+  )
+
+  private def click(source: ClickSource, x: Float, y: Float, count: Int, modifiers: ModifierKey*): Event =
+    Event.Click(
+      node(1),
+      source,
+      Position(Pixels.unsafeFrom(x), Pixels.unsafeFrom(y)),
+      modifiers.toSet,
+      ClickCount.unsafeFrom(count),
+    )
+
+  private lazy val eventCases: List[(String, List[Event])] = List(
+    "empty-batch"      -> List.empty,
+    "click-sources"    -> List(
+      click(ClickSource.Mouse, 160f, 100.5f, 1),
+      click(ClickSource.Keyboard, 0f, -0f, 1),
+      click(ClickSource.Touch, -1.5f, 2.25f, Int.MaxValue),
+    ),
+    "click-modifiers"  -> List(
+      click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Control),
+      click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Alt),
+      click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Shift),
+      click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Platform),
+      click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Function),
+      click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.values.toList*),
+    ),
+    "window-opened"    -> List(Event.WindowOpened(window(1))),
+    "window-closed"    -> List(Event.WindowClosed(window(-1L))),
+    "start-failed"     -> List(
+      Event.StartFailed(StartFailure.WindowNotOpened(window(1), "no display")),
+      Event.StartFailed(StartFailure.FontNotLoaded("not a font: 글꼴")),
+    ),
+    "several-messages" -> List(
+      Event.WindowOpened(window(1)),
+      click(ClickSource.Mouse, 3f, 4f, 1),
+      Event.WindowClosed(window(1)),
+    ),
+  )
+
+  private val MaxU32: Long = 0xffffffffL
+
+  private lazy val brokenCommandCases: List[(String, ProtocolError)] = List(
+    "no-bytes"                    -> ProtocolError.CutOff(4, 0, 0),
+    "magic-of-events"             -> ProtocolError.WrongMagic(0x45533447L),
+    "wrong-version"               -> ProtocolError.WrongVersion(2L),
+    "cut-off-header"              -> ProtocolError.CutOff(4, 2, 8),
+    "count-too-large"             -> ProtocolError.LengthTooLarge(MaxU32, 6, 8),
+    "missing-message"             -> ProtocolError.CutOff(2, 0, 26),
+    "bytes-after-last-message"    -> ProtocolError.TrailingBytes(2, 18),
+    "payload-length-too-large"    -> ProtocolError.LengthTooLarge(1L, 0, 14),
+    "payload-too-short"           -> ProtocolError.CutOff(8, 7, 18),
+    "payload-too-long"            -> ProtocolError.TrailingBytes(1, 18),
+    "string-length-too-large"     -> ProtocolError.LengthTooLarge(MaxU32, 1, 26),
+    "invalid-utf8"                -> ProtocolError.InvalidUtf8(30),
+    "cut-off-utf8"                -> ProtocolError.InvalidUtf8(30),
+    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 2L, 26),
+    "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 1L, 26),
+    "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
+    "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 39L, 31),
+    "unknown-style-property-name" -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 0L, 32),
+    "unknown-display"             -> ProtocolError.UnknownCode(CodeKind.Display, 3L, 32),
+    "unknown-flex-direction"      -> ProtocolError.UnknownCode(CodeKind.FlexDirection, 4L, 32),
+    "unknown-flex-wrap"           -> ProtocolError.UnknownCode(CodeKind.FlexWrap, 3L, 32),
+    "unknown-align-items"         -> ProtocolError.UnknownCode(CodeKind.AlignItems, 7L, 32),
+    "unknown-align-content"       -> ProtocolError.UnknownCode(CodeKind.AlignContent, 255L, 32),
+    "unknown-length-unit"         -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 4L, 32),
+    "auto-as-padding"             -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 3L, 32),
+    "fraction-as-border-width"    -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 2L, 32),
+    "pixels-nan"                  -> ProtocolError.NumberOutOfRange(NumberKind.Pixels, 33),
+    "rems-infinity"               -> ProtocolError.NumberOutOfRange(NumberKind.Rems, 33),
+    "fraction-negative-infinity"  -> ProtocolError.NumberOutOfRange(NumberKind.Fraction, 33),
+    "flex-factor-negative"        -> ProtocolError.NumberOutOfRange(NumberKind.FlexFactor, 32),
+    "child-index-too-large"       -> ProtocolError.NumberOutOfRange(NumberKind.ChildIndex, 26),
+    "unknown-listener"            -> ProtocolError.UnknownCode(CodeKind.Listeners, 0x80000000L, 26),
+  )
+
+  private lazy val brokenEventCases: List[(String, ProtocolError)] = List(
+    "magic-of-commands"     -> ProtocolError.WrongMagic(0x43533447L),
+    "wrong-version"         -> ProtocolError.WrongVersion(MaxU32),
+    "unknown-click-source"  -> ProtocolError.UnknownCode(CodeKind.ClickSource, 3L, 26),
+    "position-nan"          -> ProtocolError.NumberOutOfRange(NumberKind.Pixels, 31),
+    "unknown-modifier"      -> ProtocolError.UnknownCode(CodeKind.Modifiers, 0xa0L, 35),
+    "click-count-too-large" -> ProtocolError.NumberOutOfRange(NumberKind.ClickCount, 36),
+    "unknown-start-failure" -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
+    "invalid-utf8"          -> ProtocolError.InvalidUtf8(23),
+    "payload-too-long"      -> ProtocolError.TrailingBytes(1, 26),
+  )
+
+  private val skipped: List[Int] = List(0x7fff, 0xffff)
+
+  def testUnknownCommands: Result = withFile("unknown-messages/commands") { bytes =>
+    CommandCodec.decode(bytes) ==== Right(Batch(List(Command.Quit), skipped))
+  }
+
+  def testUnknownEvents: Result = withFile("unknown-messages/events") { bytes =>
+    EventCodec.decode(bytes) ==== Right(Batch(List(Event.WindowOpened(window(1))), skipped))
+  }
+
+  def testFileNames: Result = {
+    def paths(category: String, names: List[String]): List[String] = names.map(name => s"$category/$name.hex")
+    val expected                                                   =
+      paths("commands", commandCases.map { case (name, _) => name }) ++
+        paths("events", eventCases.map { case (name, _) => name }) ++
+        paths("broken-commands", brokenCommandCases.map { case (name, _) => name }) ++
+        paths("broken-events", brokenEventCases.map { case (name, _) => name }) ++
+        paths("unknown-messages", List("commands", "events"))
+    FixtureFiles.all.keys.toList.sorted ==== expected.sorted
+  }
+
+  /** `ordinal` is the place of a case in its enum. So a new case without a file makes these tests fail. */
+  def testAllCommands: Result =
+    commandCases.flatMap { case (_, commands) => commands.map(_.ordinal) }.distinct.sorted ====
+      CommandCode.values.toList.map(_.ordinal)
+
+  def testAllEvents: Result =
+    eventCases.flatMap { case (_, events) => events.map(_.ordinal) }.distinct.sorted ====
+      EventCode.values.toList.map(_.ordinal)
+
+  def testAllStyleProperties: Result = {
+    val used = commandCases.flatMap {
+      case (_, commands) =>
+        commands.collect { case Command.SetStyle(_, _, properties) => properties.map(_.ordinal) }.flatten
+    }
+    used.distinct.sorted ==== StylePropertyName.values.toList.map(_.ordinal)
+  }
+
+}

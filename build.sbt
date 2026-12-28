@@ -85,6 +85,7 @@ lazy val coreJs     = core.js.settings(jsSettings)
 lazy val coreNative = core.native.settings(nativeSettings)
 
 lazy val protocol = module("protocol", crossProject(JSPlatform, NativePlatform))
+  .settings(ProtocolFixtures.settings)
   .dependsOn(core)
 
 lazy val protocolJs     = protocol.js.settings(jsSettings)

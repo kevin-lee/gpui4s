@@ -1,0 +1,165 @@
+package gpui4s.protocol
+
+import cats.syntax.all.*
+
+/** The codec of a batch of commands. In an app, Scala encodes and the Rust shim decodes.
+  * Both functions are pure, and `decode` does not throw.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+object CommandCodec {
+
+  def encode(commands: List[Command]): Array[Byte] =
+    BatchCodec.encode(Magic.Commands, commands)(write)
+
+  def decode(bytes: Array[Byte]): Either[ProtocolError, Batch[Command]] =
+    BatchCodec.decode(Magic.Commands, bytes) { code =>
+      CommandCode.values.find(_.code === code).map(payload)
+    }
+
+  private def bit(event: EventKind): Int = event match {
+    case EventKind.Click => 1
+  }
+
+  private val events: Decoder[Set[EventKind]] = {
+    val all = EventKind.values.toList
+    Decoder.mask(CodeKind.Listeners, Decoder.u32, all.map(bit).sum.toLong).map { mask =>
+      all.filter(event => (mask & bit(event).toLong) =!= 0L).toSet
+    }
+  }
+
+  private def write(writer: ByteWriter, command: Command): Unit = command match {
+    case Command.CreateNode(id, kind) =>
+      writer.message(CommandCode.CreateNode.code) { payload =>
+        payload.u64(id.value)
+        CodeTable.nodeKind.write(payload, kind)
+      }
+    case Command.RemoveNode(id) =>
+      writer.message(CommandCode.RemoveNode.code)(_.u64(id.value))
+    case Command.InsertChild(parent, index, child) =>
+      writer.message(CommandCode.InsertChild.code) { payload =>
+        payload.u64(parent.value)
+        payload.u32(index.value)
+        payload.u64(child.value)
+      }
+    case Command.MoveChild(parent, from, to) =>
+      writer.message(CommandCode.MoveChild.code) { payload =>
+        payload.u64(parent.value)
+        payload.u32(from.value)
+        payload.u32(to.value)
+      }
+    case Command.RemoveChild(parent, child) =>
+      writer.message(CommandCode.RemoveChild.code) { payload =>
+        payload.u64(parent.value)
+        payload.u64(child.value)
+      }
+    case Command.SetText(id, text) =>
+      writer.message(CommandCode.SetText.code) { payload =>
+        payload.u64(id.value)
+        payload.string(text)
+      }
+    case Command.SetStyle(id, state, properties) =>
+      writer.message(CommandCode.SetStyle.code) { payload =>
+        payload.u64(id.value)
+        CodeTable.styleState.write(payload, state)
+        payload.list(properties)(StyleCodec.write(payload, _))
+      }
+    case Command.ClearStyle(id, state, properties) =>
+      writer.message(CommandCode.ClearStyle.code) { payload =>
+        payload.u64(id.value)
+        CodeTable.styleState.write(payload, state)
+        payload.list(properties)(CodeTable.stylePropertyName.write(payload, _))
+      }
+    case Command.SetListeners(id, events) =>
+      writer.message(CommandCode.SetListeners.code) { payload =>
+        payload.u64(id.value)
+        payload.u32(events.toList.map(bit).sum)
+      }
+    case Command.OpenWindow(id, options, rootNode) =>
+      writer.message(CommandCode.OpenWindow.code) { payload =>
+        payload.u64(id.value)
+        payload.string(options.title)
+        payload.f32(options.width.value)
+        payload.f32(options.height.value)
+        payload.u64(rootNode.value)
+      }
+    case Command.CloseWindow(id) =>
+      writer.message(CommandCode.CloseWindow.code)(_.u64(id.value))
+    case Command.SetWindowTitle(id, title) =>
+      writer.message(CommandCode.SetWindowTitle.code) { payload =>
+        payload.u64(id.value)
+        payload.string(title)
+      }
+    case Command.Quit =>
+      writer.message(CommandCode.Quit.code)(_ => ())
+  }
+
+  private val nodeId: Decoder[NodeId]     = Decoder.u64.map(NodeId(_))
+  private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
+  private val index: Decoder[ChildIndex]  = Decoder.nonNegativeInt(NumberKind.ChildIndex)(ChildIndex.from)
+
+  private def payload(code: CommandCode): Decoder[Command] = code match {
+    case CommandCode.CreateNode =>
+      for {
+        id   <- nodeId
+        kind <- CodeTable.nodeKind.decoder
+      } yield Command.CreateNode(id, kind)
+    case CommandCode.RemoveNode => nodeId.map(Command.RemoveNode(_))
+    case CommandCode.InsertChild =>
+      for {
+        parent <- nodeId
+        at     <- index
+        child  <- nodeId
+      } yield Command.InsertChild(parent, at, child)
+    case CommandCode.MoveChild =>
+      for {
+        parent <- nodeId
+        from   <- index
+        to     <- index
+      } yield Command.MoveChild(parent, from, to)
+    case CommandCode.RemoveChild =>
+      for {
+        parent <- nodeId
+        child  <- nodeId
+      } yield Command.RemoveChild(parent, child)
+    case CommandCode.SetText =>
+      for {
+        id   <- nodeId
+        text <- Decoder.string
+      } yield Command.SetText(id, text)
+    case CommandCode.SetStyle =>
+      for {
+        id         <- nodeId
+        state      <- CodeTable.styleState.decoder
+        properties <- Decoder.list(StyleCodec.MinPropertySize)(StyleCodec.decoder)
+      } yield Command.SetStyle(id, state, properties)
+    case CommandCode.ClearStyle =>
+      for {
+        id         <- nodeId
+        state      <- CodeTable.styleState.decoder
+        properties <- Decoder.list(1)(CodeTable.stylePropertyName.decoder)
+      } yield Command.ClearStyle(id, state, properties)
+    case CommandCode.SetListeners =>
+      for {
+        id     <- nodeId
+        events <- events
+      } yield Command.SetListeners(id, events)
+    case CommandCode.OpenWindow =>
+      for {
+        id       <- windowId
+        title    <- Decoder.string
+        width    <- StyleCodec.pixels
+        height   <- StyleCodec.pixels
+        rootNode <- nodeId
+      } yield Command.OpenWindow(id, WindowOptions(title, width, height), rootNode)
+    case CommandCode.CloseWindow => windowId.map(Command.CloseWindow(_))
+    case CommandCode.SetWindowTitle =>
+      for {
+        id    <- windowId
+        title <- Decoder.string
+      } yield Command.SetWindowTitle(id, title)
+    case CommandCode.Quit => Decoder.pure(Command.Quit)
+  }
+
+}
