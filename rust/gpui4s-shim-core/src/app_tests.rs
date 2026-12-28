@@ -220,6 +220,91 @@ fn a_batch_from_inside_a_click_draws_the_window_again() {
     app.end();
 }
 
+/// The button app with the second button 4 under the button 3.
+fn two_buttons() -> Vec<Command> {
+    let mut commands = vec![
+        create(4, NodeKind::Div),
+        style(
+            4,
+            vec![
+                StyleProperty::Width(length(100.0)),
+                StyleProperty::Height(length(50.0)),
+            ],
+        ),
+        listen(4),
+    ];
+    commands.extend(button_app());
+    commands.push(insert(1, 2, 4));
+    commands
+}
+
+/// Presses the button 3, applies the batch, and releases the mouse over the node `released`. It
+/// gives the nodes that got a click.
+fn clicks_when_changed_while_pressed(batch: &[Command], released: u64) -> Vec<NodeId> {
+    let scala = Scala::new(&two_buttons(), no_reaction);
+    let mut app = TestApp::launch(&scala.shim);
+    let before = app.bounds(NodeId(3)).expect("the button shows");
+
+    assert!(app.press(NodeId(3)));
+    scala
+        .shim
+        .apply(&encode_commands(batch))
+        .expect("the batch is valid");
+    app.update(|cx| scala.shim.after_callback(cx));
+    let after = app.bounds(NodeId(released)).expect("the node shows");
+    assert_ne!(before.1, after.1);
+    assert!(app.release(NodeId(released)));
+
+    let clicks = scala
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Click { node, .. } => Some(*node),
+            _ => None,
+        })
+        .collect();
+    app.end();
+    clicks
+}
+
+/// GPUI keeps the pressed button in the state of the element. The state belongs to the ID of the
+/// element and not to its place.
+#[test]
+fn a_moved_node_keeps_its_gpui_state() {
+    let index = |value| ChildIndex::new(value).expect("a valid index");
+    let moved = Command::MoveChild {
+        parent: NodeId(1),
+        from: index(1),
+        to: index(2),
+    };
+
+    assert_eq!(clicks_when_changed_while_pressed(&[moved], 3), [NodeId(3)]);
+}
+
+/// The same change without `MoveChild`: the button comes back at its new place with a new ID.
+#[test]
+fn a_node_that_was_created_again_has_no_gpui_state() {
+    let created_again = [
+        Command::RemoveChild {
+            parent: NodeId(1),
+            child: NodeId(3),
+        },
+        Command::RemoveNode { id: NodeId(3) },
+        create(5, NodeKind::Div),
+        style(
+            5,
+            vec![
+                StyleProperty::Width(length(100.0)),
+                StyleProperty::Height(length(50.0)),
+            ],
+        ),
+        listen(5),
+        insert(1, 2, 5),
+    ];
+
+    assert_eq!(clicks_when_changed_while_pressed(&created_again, 5), []);
+}
+
 #[test]
 fn a_batch_from_inside_window_opened_draws_the_window_again() {
     let scala = Scala::new(&button_app(), |event| match event {

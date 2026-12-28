@@ -22,7 +22,8 @@ object Runtime {
     * The app handles no more messages after its window is closed, after `Cmd.quit`, after the backend rejects a batch
     * of commands, and after a failed start.
     *
-    * @param onError gets each problem that occurs after the start, on the User Interface (UI) thread. A failed start that
+    * @param onError gets each problem that occurs after the start, on the User Interface (UI) thread. It gets the
+    *                duplicate keys of the first view before the backend starts. A failed start that
     *                the backend reports with an event goes to `onError` too, because on the web this function can
     *                return before the event. An exception of `onError` is ignored
     */
@@ -39,9 +40,10 @@ object Runtime {
                 )
       first  <- Loop.start(program, window).leftMap(StartError.ViewFailed(_))
       result <- {
-        val (state, commands) = first
-        val runner            = new Runner(program, backend, onError, new AtomicReference(state))
-        val started           = backend.start(CommandCodec.encode(commands), Backend.Callbacks(runner.onEvent))
+        val runner  = new Runner(program, backend, onError, new AtomicReference(first.state))
+        // On the desktop, `backend.start` returns when the app ends.
+        runner.report(first.errors)
+        val started = backend.start(CommandCodec.encode(first.commands), Backend.Callbacks(runner.onEvent))
         // The event `StartFailed` says more than the error of the backend, so it comes first.
         startResult(runner.phase).flatMap(_ => started.leftMap(StartError.BackendFailed(_)))
       }
@@ -70,6 +72,8 @@ object Runtime {
 
     def phase: Phase = state.get.phase
 
+    def report(errors: List[RuntimeError]): Unit = errors.foreach(reportOne)
+
     def onEvent(bytes: Array[Byte]): Unit = {
       put(Inbound.Events(EventCodec.decode(bytes)))
       drain()
@@ -93,7 +97,7 @@ object Runtime {
       val inbound = inbox.getAndSet(Queue.empty)
       val step    = Loop.pass(program, state.get, inbound.toList)
       state.set(step.state)
-      step.errors.foreach(report)
+      report(step.errors)
       send(step.commands)
       step.cmd.actions.iterator.foreach(run)
     }
@@ -104,7 +108,7 @@ object Runtime {
           case Right(()) => ()
           case Left(error) =>
             end(EndReason.BatchRejected(error))
-            report(RuntimeError.BatchRejected(error))
+            reportOne(RuntimeError.BatchRejected(error))
         }
       } else {
         ()
@@ -130,7 +134,7 @@ object Runtime {
         }
     }
 
-    private def report(error: RuntimeError): Unit = {
+    private def reportOne(error: RuntimeError): Unit = {
       val _ = Either.catchNonFatal(onError(error))
     }
   }

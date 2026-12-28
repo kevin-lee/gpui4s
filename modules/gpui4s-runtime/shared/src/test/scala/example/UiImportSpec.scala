@@ -42,6 +42,7 @@ object UiImportSpec extends Properties {
         .px(8.px)(
           text(model.toString),
           button("+").onClickWith((_: ClickEvent) => Some(1)),
+          memo(model)(count => text(count.toString)).key(Key("count")),
         )
     }
   }
@@ -49,8 +50,8 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, children) => children.length ==== 2
-      case Element.Text(_) | Element.Mapped(_, _) => Result.failure
+      case Element.Div(_, _, children) => children.length ==== 3
+      case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => Result.failure
     }
   }
 

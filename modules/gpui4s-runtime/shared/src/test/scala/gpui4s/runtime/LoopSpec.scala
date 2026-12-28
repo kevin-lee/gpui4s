@@ -39,8 +39,8 @@ object LoopSpec extends Properties {
     Event.Click(NodeId(1L), ClickSource.Mouse, Position(0.px, 0.px), Set.empty, ClickCount(1))
 
   private def run(events: Event*): Either[Throwable, Loop.Step[Id, List[Int], Int]] =
-    Loop.start(simple, window).map {
-      case (state, _) => Loop.pass(simple, state, List(Inbound.Events(Batch(events.toList, List.empty).asRight)))
+    Loop.start(simple, window).map { started =>
+      Loop.pass(simple, started.state, List(Inbound.Events(Batch(events.toList, List.empty).asRight)))
     }
 
   private def summary(
@@ -52,7 +52,7 @@ object LoopSpec extends Properties {
 
   def testWindowOpened: Result = Result.all(
     List(
-      Loop.start(simple, window).toOption.map { case (state, _) => state.phase } ==== Some(Phase.Starting),
+      Loop.start(simple, window).toOption.map(_.state.phase) ==== Some(Phase.Starting),
       summary(run(Event.WindowOpened(Loop.MainWindow))) ====
         Some((Phase.Running, List.empty, 0, 1, List.empty)),
       summary(run(Event.WindowOpened(Loop.MainWindow), Event.WindowOpened(Loop.MainWindow))) ====
@@ -93,7 +93,7 @@ object LoopSpec extends Properties {
         text(model.length.show)
       }
       val inbound = List.fill(count)(Inbound.EffectDone(() => 1))
-      val models = Loop.start(counted, window).map { case (state, _) => Loop.pass(counted, state, inbound).state.model }
+      val models  = Loop.start(counted, window).map(started => Loop.pass(counted, started.state, inbound).state.model)
       Result.all(List(models.map(_.length) ==== Right(count), calls.get ==== (if (count > 0) 2 else 1)))
     }
 
@@ -114,6 +114,8 @@ object LoopSpec extends Properties {
       RuntimeError.BatchRejected(BackendError.BatchRejected("why")),
       RuntimeError.AppFailed(AppFunction.Update, cause),
       RuntimeError.EffectFailed(cause),
+      RuntimeError.DuplicateKey(NodeId(1L), Key("row")),
+      RuntimeError.DuplicateKey(NodeId(1L), Key.Number(5L)),
     ).map(_.message)
     val back  = List(
       BackendError.Panicked,
@@ -141,6 +143,8 @@ object LoopSpec extends Properties {
           "The backend rejected a batch of commands: why",
           "Update of the app failed: java.lang.RuntimeException: boom",
           "An effect failed: java.lang.RuntimeException: boom",
+          "2 or more children of the node 1 have the key \"row\". Only the first one keeps it",
+          "2 or more children of the node 1 have the key 5. Only the first one keeps it",
         ),
         Result.assert(back.distinct.length === back.length && back.forall(_.nonEmpty)),
       )

@@ -2,7 +2,9 @@
 
 use std::rc::Rc;
 
-use gpui::{Modifiers, TestAppContext, TestDispatcher, VisualTestContext};
+use gpui::{
+    App, Modifiers, MouseButton, Pixels, Point, TestAppContext, TestDispatcher, VisualTestContext,
+};
 
 use crate::app::Shim;
 use crate::element::debug_selector;
@@ -40,6 +42,43 @@ impl TestApp {
         });
         self.cx.run_until_parked();
         clicked
+    }
+
+    /// Presses the left mouse button at the center of a node, and does not release it. `false` means
+    /// that no window shows the node.
+    pub fn press(&mut self, node: NodeId) -> bool {
+        self.at_center(node, |window, center| {
+            window.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+        })
+    }
+
+    /// Releases the left mouse button at the center of a node.
+    pub fn release(&mut self, node: NodeId) -> bool {
+        self.at_center(node, |window, center| {
+            window.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+        })
+    }
+
+    fn at_center(
+        &mut self,
+        node: NodeId,
+        act: impl FnOnce(&mut VisualTestContext, Point<Pixels>),
+    ) -> bool {
+        let found = self.window().is_some_and(|mut window| {
+            let bounds = window.debug_bounds(selector(node));
+            if let Some(bounds) = bounds {
+                act(&mut window, bounds.center());
+            }
+            bounds.is_some()
+        });
+        self.cx.run_until_parked();
+        found
+    }
+
+    /// Runs a function with the GPUI context, and draws what it changed.
+    pub fn update(&self, change: impl FnOnce(&mut App)) {
+        self.cx.update(change);
+        self.cx.run_until_parked();
     }
 
     /// Where the window shows the node, as `(x, y, width, height)` in pixels.

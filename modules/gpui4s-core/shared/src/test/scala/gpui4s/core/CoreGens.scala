@@ -1,7 +1,10 @@
 package gpui4s.core
 
+import cats.Eq
+import cats.derived.*
 import cats.syntax.all.*
 import hedgehog.*
+import hedgehog.core.Seed
 
 /** Generators for the types of `gpui4s-core`. The tests of the other modules use them too.
   *
@@ -144,29 +147,72 @@ object CoreGens {
                  )
     } yield handler
 
-  /** An element with at most `depth` levels of children. */
+  /** If 2 children of one random parent can have the same key. */
+  enum SiblingKeys derives Eq {
+    case Unique
+    case CanRepeat
+  }
+
+  /** An element with at most `depth` levels of children. Some elements have a key or are in a memo.
+    * The keys of the children of one parent are different.
+    */
+  def genElement(depth: Int): Gen[Element[Int]] = genElementWith(depth, SiblingKeys.Unique)
+
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
-  def genElement(depth: Int): Gen[Element[Int]] = {
+  def genElementWith(depth: Int, siblingKeys: SiblingKeys): Gen[Element[Int]] = {
     val genText: Gen[Element[Int]] = Gen.string(Gen.alphaNum, Range.linear(0, 5)).map(text)
     if (depth <= 0)
       genText
     else
       Gen.frequency1(
         2 -> genText,
-        5 -> genDiv(depth),
+        5 -> genDivWith(depth, siblingKeys),
         1 -> (for {
-          element <- genElement(depth - 1)
+          element <- genElementWith(depth - 1, siblingKeys)
           n       <- Gen.int(Range.linear(1, 10))
         } yield element.map(_ + n)),
+        2 -> genMemo(depth, siblingKeys),
       )
   }
 
+  /** The dependency of a random memo. It decides the whole element, as the rule of `memo` says. */
+  final case class MemoPart(depth: Int, siblingKeys: SiblingKeys, seed: Int) derives Eq
+
+  /** It has few different seeds, so an equal memo is often at the same place of the next element. */
+  private def genMemo(depth: Int, siblingKeys: SiblingKeys): Gen[Element[Int]] =
+    for {
+      seed <- Gen.int(Range.constant(0, 3))
+    } yield memo(MemoPart(depth - 1, siblingKeys, seed))(elementOf)
+
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
-  def genDiv(depth: Int): Gen[Element[Int]] =
+  private def elementOf(part: MemoPart): Element[Int] = {
+    val (_, element) =
+      genElementWith(part.depth, part.siblingKeys).run(Size(20), Seed.fromLong(part.seed.toLong)).value
+    element.getOrElse(text("no element"))
+  }
+
+  def genKey: Gen[Key] =
+    for {
+      n   <- Gen.long(Range.constant(0L, 6L))
+      key <- Gen.element1(Key.Number(n), Key.from(s"key ${n.show}").getOrElse(Key.Number(n)))
+    } yield key
+
+  def genDiv(depth: Int): Gen[Element[Int]] = genDivWith(depth, SiblingKeys.Unique)
+
+  @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
+  private def genDivWith(depth: Int, siblingKeys: SiblingKeys): Gen[Element[Int]] =
     for {
       style    <- genStyle
       handler  <- genHandler.option
-      children <- Gen.list(genElement(depth - 1), Range.linear(0, 4))
-    } yield Element.Div(style, handler, children)
+      elements <- Gen.list(genElementWith(depth - 1, siblingKeys), Range.linear(0, 5))
+      keys     <- Gen.list(genKey.option, Range.singleton(elements.length))
+    } yield {
+      val (_, children) = elements.zip(keys).mapAccumulate(Set.empty[Key]) {
+        case (used, (element, Some(key))) if siblingKeys === SiblingKeys.CanRepeat || !used.contains(key) =>
+          (used + key, element.key(key))
+        case (used, (element, _)) => (used, element)
+      }
+      Element.Div(style, handler, children)
+    }
 
 }

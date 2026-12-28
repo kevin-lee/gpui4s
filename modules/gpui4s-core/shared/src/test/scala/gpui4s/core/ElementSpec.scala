@@ -17,6 +17,10 @@ object ElementSpec extends Properties {
     example("onClick replaces the handler, and children are added at the end", testBuilder),
     property("onClickWith gives the event to the handler", testOnClickWith),
     example("button is a div with a text and no style", testButton),
+    example("key puts a number or a text around the element", testKey),
+    example("memo keeps the dependency and does not call render", testMemo),
+    example("2 calls of memo have 2 places, and 1 call has 1 place", testMemoSite),
+    example("a generic function with memo needs a MemoSite", testGenericMemo),
   )
 
   /** What the runtime can see of an element. Functions cannot be compared, so this has their results for some events. */
@@ -32,6 +36,8 @@ object ElementSpec extends Properties {
         Observed.Div(style, handler.map(f => events.map(f(_).map(toMsg))), children.map(go(_, toMsg)))
       case Element.Text(content) => Observed.Text(content)
       case Element.Mapped(inner, f) => go(inner, f.andThen(toMsg))
+      case Element.Keyed(_, inner) => go(inner, toMsg)
+      case Element.Memo(_, dependency, _, render) => go(render(dependency), toMsg)
     }
     go(element, identity)
   }
@@ -93,5 +99,93 @@ object ElementSpec extends Properties {
 
   def testButton: Result =
     observe(button("+"), List.empty) ==== Observed.Div(Style.empty, None, List(Observed.Text("+")))
+
+  private def keyOf(element: Element[Int]): Option[Key] = element match {
+    case Element.Keyed(key, _) => key.some
+    case Element.Div(_, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) => none
+  }
+
+  final case class RowId(value: Long)
+  given toKeyRowId: ToKey[RowId] with {
+    override def toKey(a: RowId): Key = Key.Number(a.value)
+  }
+
+  def testKey: Result = Result.all(
+    List(
+      keyOf(div.key(3)) ==== Some(Key.Number(3L)),
+      keyOf(text("a").key(4L)) ==== Some(Key.Number(4L)),
+      keyOf(div.onClick(1).key(Key("header"))) ==== Key.from("header").toOption,
+      keyOf(div.key(RowId(5L))) ==== Some(Key.Number(5L)),
+      Result.assert(!scala.compiletime.testing.typeChecks("""div.key(1).flex""")).log("a style after the key"),
+      Result.assert(!scala.compiletime.testing.typeChecks("""div.key("a")""")).log("a String as a key"),
+    )
+  )
+
+  private def siteOf(element: Element[Int]): Option[MemoSite[?]] = element match {
+    case Element.Memo(site, _, _, _) => site.some
+    case Element.Div(_, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) => none
+  }
+
+  def testMemo: Result = {
+    val calls   = new java.util.concurrent.atomic.AtomicInteger(0)
+    val element = memo(7) { n =>
+      val _ = calls.incrementAndGet()
+      button(n.show).onClick(n)
+    }
+    val before  = calls.get
+    Result.all(
+      List(
+        before ==== 0,
+        observe(element, List.empty) ==== observe(button("7").onClick(7), List.empty),
+        calls.get ==== 1,
+      )
+    )
+  }
+
+  private def samePlace(a: Element[Int], b: Element[Int]): Option[Boolean] =
+    (siteOf(a), siteOf(b)).mapN(_.isSamePlace(_))
+
+  def testMemoSite: Result = {
+    def row(n: Int): Element[Int] = memo(n)(n => text(n.show))
+    Result.all(
+      List(
+        samePlace(row(1), row(2)) ==== Some(true),
+        samePlace(memo(1)(n => text(n.show)), memo(1)(n => text(n.show))) ==== Some(false),
+      )
+    )
+  }
+
+  private def generic[A](a: A)(using cats.Eq[A], MemoSite[A]): Element[Int] = memo(a)(_ => text("generic"))
+
+  def testGenericMemo: Result = Result.all(
+    List(
+      samePlace(generic(1), generic("a")) ==== Some(false),
+      // The same function with a `MemoSite` compiles, so the 2 checks after it fail only because of the missing one.
+      Result
+        .assert(
+          scala
+            .compiletime
+            .testing
+            .typeChecks("def f[A](a: A)(using cats.Eq[A], MemoSite[A]): Element[Int] = memo(a)(_ => text(\"a\"))")
+        )
+        .log("a memo with a MemoSite"),
+      Result
+        .assert(
+          !scala
+            .compiletime
+            .testing
+            .typeChecks("def f[A](a: A)(using cats.Eq[A]): Element[Int] = memo(a)(_ => text(\"a\"))")
+        )
+        .log("a memo of a type parameter without a MemoSite"),
+      Result
+        .assert(
+          !scala
+            .compiletime
+            .testing
+            .typeChecks("def f[A](a: List[A])(using cats.Eq[A]): Element[Int] = memo(a)(_ => text(\"a\"))")
+        )
+        .log("a memo of a list of a type parameter without a MemoSite"),
+    )
+  )
 
 }

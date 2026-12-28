@@ -5,6 +5,8 @@ import gpui4s.protocol.*
 import hedgehog.*
 import hedgehog.runner.*
 
+import scala.annotation.tailrec
+
 /** @author Kevin Lee
   * @since 2026-12-29
   */
@@ -31,10 +33,30 @@ object RenderedTreeSpec extends Properties {
   private def update(from: Element[Int], to: Element[Int]): RenderedTree.Rendering[Int] =
     RenderedTree.update(RenderedTree.create(from).tree, to)
 
-  private def children(tree: RenderedTree[Int], id: NodeId): Vector[NodeId] = tree.nodes.get(id) match {
-    case Some(RenderedNode.Div(_, _, children)) => children
-    case Some(RenderedNode.Text(_)) | None => Vector.empty
+  /** What a node shows, with the IDs of its children. */
+  enum Shown {
+    case Div(style: Style, listens: Boolean, children: Vector[NodeId])
+    case Text(content: String)
   }
+
+  private def nodes(tree: RenderedTree[Int]): Map[NodeId, Shown] = {
+    @tailrec
+    def go(waiting: List[Rendered[Any]], done: Map[NodeId, Shown]): Map[NodeId, Shown] = waiting match {
+      case Nil => done
+      case Rendered.Memo(_, _, _, inner, _) :: rest => go(inner :: rest, done)
+      case Rendered.Text(id, content) :: rest => go(rest, done.updated(id, Shown.Text(content)))
+      case Rendered.Div(id, style, handler, _, children) :: rest =>
+        go(children ::: rest, done.updated(id, Shown.Div(style, handler.isDefined, children.map(_.id).toVector)))
+    }
+    go(List(tree.node), Map.empty)
+  }
+
+  private def children(tree: RenderedTree[Int], id: NodeId): Vector[NodeId] = nodes(tree).get(id) match {
+    case Some(Shown.Div(_, _, children)) => children
+    case Some(Shown.Text(_)) | None => Vector.empty
+  }
+
+  private def handlerCount(tree: RenderedTree[Int]): Int = nodes(tree).keys.count(tree.click(_).isDefined)
 
   def testCreate: Result = {
     val rendering = RenderedTree.create(div.flex.onClick(1)(text("a"), div(text("b"))))
@@ -68,7 +90,7 @@ object RenderedTreeSpec extends Properties {
       Result.all(
         List(
           second.commands ==== List.empty,
-          second.tree.nodes ==== first.tree.nodes,
+          nodes(second.tree) ==== nodes(first.tree),
           second.tree.nextId ==== first.tree.nextId,
         )
       )
@@ -83,7 +105,7 @@ object RenderedTreeSpec extends Properties {
     Result.all(
       List(
         rendering.commands ==== List.empty,
-        rendering.tree.handlers.click(id(1L)).flatMap(_(event)) ==== Some(2),
+        rendering.tree.click(id(1L)).flatMap(_(event)) ==== Some(2),
       )
     )
   }
@@ -94,7 +116,7 @@ object RenderedTreeSpec extends Properties {
       List(
         update(div, div.onClick(1)).commands ==== List(Command.SetListeners(id(1L), Set(EventKind.Click))),
         gone.commands ==== List(Command.SetListeners(id(1L), Set.empty)),
-        gone.tree.handlers.clicks.size ==== 0,
+        handlerCount(gone.tree) ==== 0,
       )
     )
   }
@@ -136,8 +158,8 @@ object RenderedTreeSpec extends Properties {
     Result.all(
       List(
         rendering.commands ==== List(Command.RemoveChild(id(1L), id(2L)), Command.RemoveNode(id(2L))),
-        rendering.tree.nodes.keySet ==== Set(id(1L)),
-        rendering.tree.handlers.clicks.size ==== 0,
+        nodes(rendering.tree).keySet ==== Set(id(1L)),
+        handlerCount(rendering.tree) ==== 0,
       )
     )
   }
@@ -181,7 +203,7 @@ object RenderedTreeSpec extends Properties {
     } yield {
       val element = div(button("x").onClick(n).map(_ + a), button("y").onClick(n)).map(_ * b)
       val tree    = RenderedTree.create(element).tree
-      children(tree, id(1L)).toList.map(child => tree.handlers.click(child).flatMap(_(event))) ====
+      children(tree, id(1L)).toList.map(child => tree.click(child).flatMap(_(event))) ====
         List(Some((n + a) * b), Some(n * b))
     }
 

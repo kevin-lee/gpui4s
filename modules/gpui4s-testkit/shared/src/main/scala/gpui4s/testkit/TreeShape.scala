@@ -42,6 +42,8 @@ object TreeShape {
     def go(waiting: List[(Int, Element[Any])], done: List[Node]): List[Node] = waiting match {
       case Nil => done.reverse
       case (depth, Element.Mapped(inner, _)) :: rest => go((depth, inner) :: rest, done)
+      case (depth, Element.Keyed(_, inner)) :: rest => go((depth, inner) :: rest, done)
+      case (depth, Element.Memo(_, dependency, _, render)) :: rest => go((depth, render(dependency)) :: rest, done)
       case (depth, Element.Text(content)) :: rest => go(rest, Node(depth, Content.Text(content)) :: done)
       case (depth, Element.Div(style, handler, children)) :: rest =>
         val listeners = handler.fold(Set.empty[EventKind])(_ => Set(EventKind.Click))

@@ -25,6 +25,7 @@ object NativeBackendSpec extends Properties {
     example("the first command waits for WindowOpened, and its message changes the window", testFirstCommand),
     example("a batch from inside a click callback draws the window again", testClick),
     property("random elements: the window shows view(model) after each click", testRandomElements),
+    example("a row with a key and a memo keeps its node after a move, and gets its click", testMovedRow),
     example("closing the window sends WindowClosed and ends the app", testClose),
     example("Cmd.quit ends the app", testQuit),
     example("a quit of the process sends WindowClosed first", testQuitProcess),
@@ -112,6 +113,47 @@ object NativeBackendSpec extends Properties {
         )
       }
     }
+
+  /** A row sends its place and its name, so a click shows the node, the handler and the function around the memo. */
+  def testMovedRow: Result = {
+    def row(name: String): Element[String] = button(name).w(200.px).h(30.px).onClick(name)
+    val program                            = Program[Id, (List[String], String), String](
+      init = ((List("a", "b", "c"), "none"), Cmd.none),
+      update = {
+        case ("rotate", (names, clicked)) => ((names.drop(1) ::: names.take(1), clicked), Cmd.none)
+        case (clicked, (names, _)) => ((names, clicked), Cmd.none)
+      },
+      view = {
+        case (names, clicked) =>
+          div(
+            button("rotate").w(200.px).h(30.px).onClick("rotate"),
+            div(names.zipWithIndex.map {
+              case (name, index) =>
+                memo(name)(row).map(name => s"${index.show}$name").key(Key.from(name).getOrElse(Key("no name")))
+            }*),
+            text(clicked),
+          )
+      },
+      subscriptions = _ => Sub.none,
+    )
+    run(program) { app =>
+      val before  = app.button("a")
+      val rotated = app.click("rotate")
+      val after   = app.button("a")
+      val order   = app.drawnTexts
+      val clicked = after.map(app.clickNode(_, 0))
+      Result.all(
+        List(
+          Result.assert(before.isDefined),
+          rotated ==== Right(()),
+          after ==== before,
+          order ==== List("rotate", "b", "c", "a", "none"),
+          clicked ==== Some(Right(())),
+          app.drawnTexts ==== List("rotate", "b", "c", "a", "2a"),
+        )
+      )
+    }
+  }
 
   def testClose: Result = run(counter(add, Cmd.none)) { app =>
     val before = app.hasEnded
