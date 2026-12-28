@@ -37,7 +37,9 @@ object CoreDependenciesSpec extends Properties {
   final case class Sample(id: SampleId, name: String) derives Eq, Show
 
   def testNewtype: Property =
-    Gen.long(Range.linearFrom(0L, Long.MinValue, Long.MaxValue)).log("n").map { n =>
+    for {
+      n <- Gen.long(Range.linearFrom(0L, Long.MinValue, Long.MaxValue)).log("n")
+    } yield {
       val id = SampleId(n)
       Result.all(
         List(
@@ -49,7 +51,9 @@ object CoreDependenciesSpec extends Properties {
     }
 
   def testRefined: Property =
-    Gen.int(Range.linearFrom(50, -1000, 1000)).log("n").map { n =>
+    for {
+      n <- Gen.int(Range.linearFrom(50, -1000, 1000)).log("n")
+    } yield {
       val expected = Option.when(n >= 0 && n <= 100)(n)
       Percent.from(n).toOption.map(_.value) ==== expected
     }
@@ -71,19 +75,18 @@ object CoreDependenciesSpec extends Properties {
   }
 
   def testExtrasCats: Property =
-    Gen
-      .choice1(
-        Gen.int(Range.linear(0, 100)).map(_.asRight[String]),
-        Gen.string(Gen.alpha, Range.linear(1, 5)).map(_.asLeft[Int]),
-      )
-      .log("either")
-      .map { either =>
-        either.eitherT[Option].value ==== Some(either)
-      }
+    for {
+      either <- Gen
+                  .choice1(
+                    Gen.int(Range.linear(0, 100)).map(_.asRight[String]),
+                    Gen.string(Gen.alpha, Range.linear(1, 5)).map(_.asLeft[Int]),
+                  )
+                  .log("either")
+    } yield either.eitherT[Option].value ==== Some(either)
 
   def testExtrasCore: Property =
-    Gen.string(Gen.alphaNum, Range.linear(0, 20)).log("s").map { s =>
-      s.encodeToUnicode.length ==== (s.length * 6)
-    }
+    for {
+      s <- Gen.string(Gen.alphaNum, Range.linear(0, 20)).log("s")
+    } yield s.encodeToUnicode.length ==== (s.length * 6)
 
 }

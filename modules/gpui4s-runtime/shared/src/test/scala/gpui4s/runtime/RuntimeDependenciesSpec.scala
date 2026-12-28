@@ -29,12 +29,14 @@ object RuntimeDependenciesSpec extends Properties {
     } yield a + b
 
   def testFxWithTry: Property =
-    Gen.int(Range.linear(-1000, 1000)).log("n").map { n =>
-      addOne[Try](n) ==== Success(n + 1)
-    }
+    for {
+      n <- Gen.int(Range.linear(-1000, 1000)).log("n")
+    } yield addOne[Try](n) ==== Success(n + 1)
 
   def testCatchNonFatalThrowable: Property =
-    Gen.string(Gen.alphaNum, Range.linear(1, 10)).log("message").map { message =>
+    for {
+      message <- Gen.string(Gen.alphaNum, Range.linear(1, 10)).log("message")
+    } yield {
       val error = new RuntimeException(message)
       errorOf[Try][Int](error).catchNonFatalThrowable ==== Success(Left(error))
     }

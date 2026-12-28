@@ -36,14 +36,14 @@ object ShimErrorSpec extends Properties {
     )
 
   def testUnknownStatus: Property =
-    genUnknownStatus.log("status").map { status =>
-      ShimError.fromStatus(status) ==== Left(ShimError.UnknownStatus(status))
-    }
+    for {
+      status <- genUnknownStatus.log("status")
+    } yield ShimError.fromStatus(status) ==== Left(ShimError.UnknownStatus(status))
 
   def testUnknownStatusMessage: Property =
-    genUnknownStatus.log("status").map { status =>
-      ShimError.UnknownStatus(status).message ==== s"The shim returned the unknown status ${status.toString}."
-    }
+    for {
+      status <- genUnknownStatus.log("status")
+    } yield ShimError.UnknownStatus(status).message ==== s"The shim returned the unknown status ${status.toString}."
 
   def testMessages: Result = {
     val messages = List(

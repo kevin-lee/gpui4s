@@ -21,7 +21,9 @@ object ProtocolDependenciesSpec extends Properties {
   object SampleVersion extends Newtype[Int], CatsEqShow[Int]
 
   def testCoreLibraries: Property =
-    Gen.int(Range.linear(0, Int.MaxValue)).log("n").map { n =>
+    for {
+      n <- Gen.int(Range.linear(0, Int.MaxValue)).log("n")
+    } yield {
       val version = SampleVersion(n)
       val same    = SampleVersion(n)
       Result.all(
