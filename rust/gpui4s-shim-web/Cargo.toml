@@ -1,0 +1,23 @@
+[package]
+name = "gpui4s-shim-web"
+description = "The web front end of the gpui4s shim: the `wasm-bindgen` functions that Scala.js calls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Adds the function `testPanic`, which the browser test calls.
+test-support = []
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui4s-shim-core.workspace = true
+# Without the default feature `multithreaded`, the web build of GPUI is single-threaded and
+# compiles with stable Rust.
+gpui_platform = { workspace = true, default-features = false }
+js-sys.workspace = true
+wasm-bindgen.workspace = true

@@ -17,5 +17,8 @@ test-support = ["gpui/test-support"]
 [dependencies]
 gpui.workspace = true
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen.workspace = true
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

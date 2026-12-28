@@ -1994,6 +1994,17 @@ name = "gpui4s-shim-core"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "gpui4s-shim-web"
+version = "0.1.0"
+dependencies = [
+ "gpui4s-shim-core",
+ "gpui_platform",
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
