@@ -1,0 +1,188 @@
+package gpui4s.runtime
+
+import gpui4s.core.*
+import gpui4s.protocol.*
+import hedgehog.*
+import hedgehog.runner.*
+
+/** @author Kevin Lee
+  * @since 2026-12-29
+  */
+object RenderedTreeSpec extends Properties {
+
+  override def tests: List[Test] = List(
+    example("the first tree creates each node before it inserts it", testCreate),
+    property("the same element again gives no command and the same nodes", testSameElement),
+    example("a changed text sends 1 command and keeps the ID", testChangedText),
+    example("a new handler for the same event sends no command", testChangedHandler),
+    example("a handler that comes or goes changes the listeners", testListeners),
+    example("a child of a different kind gets a new ID, and its neighbours keep theirs", testDifferentKind),
+    example("children at the end come and go, and the others keep their IDs", testLength),
+    example("a removed subtree leaves no node and no handler", testRemovedSubtree),
+    property("an ID is never used again", testNewIds),
+    example("a root that is a text goes into a div, and the root keeps its ID", testTextRoot),
+    property("map changes the messages of the handlers below it", testMapped),
+  )
+
+  private val event: ClickEvent = ClickEvent(ClickSource.Mouse, Position(1.px, 2.px), Set.empty, ClickCount(1))
+
+  private def id(value: Long): NodeId = NodeId(value)
+
+  private def update(from: Element[Int], to: Element[Int]): RenderedTree.Rendering[Int] =
+    RenderedTree.update(RenderedTree.create(from).tree, to)
+
+  private def children(tree: RenderedTree[Int], id: NodeId): Vector[NodeId] = tree.nodes.get(id) match {
+    case Some(RenderedNode.Div(_, _, children)) => children
+    case Some(RenderedNode.Text(_)) | None => Vector.empty
+  }
+
+  def testCreate: Result = {
+    val rendering = RenderedTree.create(div.flex.onClick(1)(text("a"), div(text("b"))))
+    Result.all(
+      List(
+        rendering.commands ==== List(
+          Command.CreateNode(id(1L), NodeKind.Div),
+          Command.SetStyle(id(1L), StyleState.Base, List(StyleProperty.Display(Display.Flex))),
+          Command.SetListeners(id(1L), Set(EventKind.Click)),
+          Command.CreateNode(id(2L), NodeKind.Text),
+          Command.SetText(id(2L), "a"),
+          Command.InsertChild(id(1L), ChildIndex(0), id(2L)),
+          Command.CreateNode(id(3L), NodeKind.Div),
+          Command.InsertChild(id(1L), ChildIndex(1), id(3L)),
+          Command.CreateNode(id(4L), NodeKind.Text),
+          Command.SetText(id(4L), "b"),
+          Command.InsertChild(id(3L), ChildIndex(0), id(4L)),
+        ),
+        rendering.tree.root ==== id(1L),
+        rendering.tree.nextId ==== 5L,
+      )
+    )
+  }
+
+  def testSameElement: Property =
+    for {
+      element <- CoreGens.genElement(3).log("element")
+    } yield {
+      val first  = RenderedTree.create(element)
+      val second = RenderedTree.update(first.tree, element)
+      Result.all(
+        List(
+          second.commands ==== List.empty,
+          second.tree.nodes ==== first.tree.nodes,
+          second.tree.nextId ==== first.tree.nextId,
+        )
+      )
+    }
+
+  def testChangedText: Result =
+    update(div(text("a"), text("b")), div(text("a"), text("c"))).commands ====
+      List(Command.SetText(id(3L), "c"))
+
+  def testChangedHandler: Result = {
+    val rendering = update(div.onClick(1), div.onClick(2))
+    Result.all(
+      List(
+        rendering.commands ==== List.empty,
+        rendering.tree.handlers.click(id(1L)).flatMap(_(event)) ==== Some(2),
+      )
+    )
+  }
+
+  def testListeners: Result = {
+    val gone = update(div.onClick(1), div)
+    Result.all(
+      List(
+        update(div, div.onClick(1)).commands ==== List(Command.SetListeners(id(1L), Set(EventKind.Click))),
+        gone.commands ==== List(Command.SetListeners(id(1L), Set.empty)),
+        gone.tree.handlers.clicks.size ==== 0,
+      )
+    )
+  }
+
+  def testDifferentKind: Result = {
+    val rendering = update(div(text("a"), text("b"), text("c")), div(text("a"), div, text("c")))
+    Result.all(
+      List(
+        rendering.commands ==== List(
+          Command.RemoveChild(id(1L), id(3L)),
+          Command.RemoveNode(id(3L)),
+          Command.CreateNode(id(5L), NodeKind.Div),
+          Command.InsertChild(id(1L), ChildIndex(1), id(5L)),
+        ),
+        children(rendering.tree, id(1L)) ==== Vector(id(2L), id(5L), id(4L)),
+      )
+    )
+  }
+
+  def testLength: Result = {
+    val longer  = update(div(text("a")), div(text("a"), text("b"), text("c")))
+    val shorter = RenderedTree.update(longer.tree, div(text("a")))
+    Result.all(
+      List(
+        children(longer.tree, id(1L)) ==== Vector(id(2L), id(3L), id(4L)),
+        shorter.commands ==== List(
+          Command.RemoveChild(id(1L), id(3L)),
+          Command.RemoveNode(id(3L)),
+          Command.RemoveChild(id(1L), id(4L)),
+          Command.RemoveNode(id(4L)),
+        ),
+        children(shorter.tree, id(1L)) ==== Vector(id(2L)),
+      )
+    )
+  }
+
+  def testRemovedSubtree: Result = {
+    val rendering = update(div(div(button("a").onClick(1), button("b").onClick(2))), div)
+    Result.all(
+      List(
+        rendering.commands ==== List(Command.RemoveChild(id(1L), id(2L)), Command.RemoveNode(id(2L))),
+        rendering.tree.nodes.keySet ==== Set(id(1L)),
+        rendering.tree.handlers.clicks.size ==== 0,
+      )
+    )
+  }
+
+  def testNewIds: Property =
+    for {
+      elements <- Gen.list(CoreGens.genElement(3), Range.linear(1, 6)).log("elements")
+    } yield {
+      val first            = RenderedTree.create(elements.headOption.getOrElse(text("")))
+      val (_, allCommands) = elements.drop(1).foldLeft((first.tree, first.commands)) {
+        case ((tree, commands), element) =>
+          val rendering = RenderedTree.update(tree, element)
+          (rendering.tree, commands ::: rendering.commands)
+      }
+      val created          = allCommands.collect { case Command.CreateNode(id, _) => id }
+      created.distinct.length ==== created.length
+    }
+
+  def testTextRoot: Result = {
+    val toText = update(div.flex.onClick(1), text("a"))
+    Result.all(
+      List(
+        toText.tree.root ==== id(1L),
+        toText.commands ==== List(
+          Command.ClearStyle(id(1L), StyleState.Base, List(StylePropertyName.Display)),
+          Command.SetListeners(id(1L), Set.empty),
+          Command.CreateNode(id(2L), NodeKind.Text),
+          Command.SetText(id(2L), "a"),
+          Command.InsertChild(id(1L), ChildIndex(0), id(2L)),
+        ),
+        RenderedTree.update(toText.tree, text("b")).commands ==== List(Command.SetText(id(2L), "b")),
+      )
+    )
+  }
+
+  def testMapped: Property =
+    for {
+      n <- Gen.int(Range.linear(-100, 100)).log("n")
+      a <- Gen.int(Range.linear(-100, 100)).log("a")
+      b <- Gen.int(Range.linear(-100, 100)).log("b")
+    } yield {
+      val element = div(button("x").onClick(n).map(_ + a), button("y").onClick(n)).map(_ * b)
+      val tree    = RenderedTree.create(element).tree
+      children(tree, id(1L)).toList.map(child => tree.handlers.click(child).flatMap(_(event))) ====
+        List(Some((n + a) * b), Some(n * b))
+    }
+
+}
