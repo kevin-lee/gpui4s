@@ -1,0 +1,543 @@
+package gpui4s.testkit
+
+import cats.Id
+import cats.syntax.all.*
+import gpui4s.core.*
+import gpui4s.protocol.*
+import gpui4s.runtime.*
+import hedgehog.*
+import hedgehog.runner.*
+
+import java.util.concurrent.atomic.AtomicReference
+
+/** Runs whole apps with the reference backend.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+object RuntimeSpec extends Properties {
+
+  override def tests: List[Test] = List(
+    example("the counter: clicks as bytes change the count in the tree", testCounter),
+    property("the counter: the tree is equal to view(model) after each message", testCounterMessages),
+    property("random elements: the tree is equal to view(model) after each message", testRandomElements),
+    property("all clicks of one batch are handled in one pass, with one batch of commands", testOnePass),
+    example("a message that changes nothing sends no batch", testNoBatch),
+    example("a different protocol version stops the start before the backend starts", testVersion),
+    example("a view that fails for the first model stops the start", testFirstViewFails),
+    example("an error of the backend at the start is the result of start", testBackendFails),
+    example("StartFailed during the start is the result of start, and goes to onError", testStartFailed),
+    example("StartFailed after the start goes to onError, and ends the app", testStartFailedLater),
+    example("WindowClosed ends the app, and the clicks after it change nothing", testWindowClosed),
+    example("a batch that does not decode is reported, and the app continues", testNotDecoded),
+    example("a skipped message is reported, and the other events are handled", testSkipped),
+    example("a click on a node that was removed is reported, and the app continues", testRemovedNode),
+    example("an event during a pass is handled after the pass", testEventDuringPass),
+    example("a rejected batch is reported one time, and ends the updates", testRejected),
+    example("an exception in each function of the app is reported, and the app continues", testAppFails),
+    example("an exception of onError is ignored", testOnErrorFails),
+    example("the first command starts when the window is open", testInitCommand),
+    example("Cmd.attempt gives the result and the failure to its function", testAttempt),
+    example("Cmd.quit sends Quit one time, and ends the app", testQuit),
+    example("Cmd.quit after WindowClosed in the same batch sends nothing", testQuitAfterClose),
+    example("50000 effects that finish at once do not overflow the stack", testEffectChain),
+    example("a tree with 100000 levels does not overflow the stack", testDeepTree),
+  )
+
+  private val main: WindowId         = WindowId(1L)
+  private val options: WindowOptions = WindowOptions("test", 300.px, 200.px)
+
+  /** Collects the errors of a runtime. */
+  final private class Errors {
+    private val all: AtomicReference[List[RuntimeError]] = new AtomicReference(List.empty)
+
+    def add(error: RuntimeError): Unit = {
+      val _ = all.updateAndGet(error :: _)
+    }
+
+    def toList: List[RuntimeError] = all.get.reverse
+  }
+
+  /** A backend whose `start` and `apply` a test can change. */
+  final private class ChangedBackend(
+    reference: ReferenceBackend,
+    version: Int,
+    onStart: Backend.Callbacks => Either[BackendError, Unit],
+    onApply: () => Either[BackendError, Unit],
+  ) extends Backend {
+    override def protocolVersion: Int = version
+
+    override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] =
+      reference.start(config, callbacks).flatMap(_ => onStart(callbacks))
+
+    override def apply(batch: Array[Byte]): Either[BackendError, Unit] =
+      onApply().flatMap(_ => reference.apply(batch))
+  }
+
+  final private case class App(backend: ReferenceBackend, errors: Errors, started: Either[StartError, Unit])
+
+  private def startWith[Model, Msg](
+    program: Program[Id, Model, Msg]
+  )(backendOf: ReferenceBackend => Backend): App = {
+    val reference = ReferenceBackend.create()
+    val errors    = new Errors
+    App(reference, errors, Runtime.start(program, options, backendOf(reference))(errors.add))
+  }
+
+  /** Starts an app and opens its window. */
+  private def open[Model, Msg](program: Program[Id, Model, Msg]): App = {
+    val app = startWith(program)(identity)
+    app.backend.send(List(Event.WindowOpened(main)))
+    app
+  }
+
+  private def simple[Model, Msg](first: Model)(
+    update: (Msg, Model) => (Model, Cmd[Id, Msg])
+  )(view: Model => Element[Msg]): Program[Id, Model, Msg] =
+    Program((first, Cmd.none), update, view, _ => Sub.none)
+
+  private def click(node: NodeId): Event =
+    Event.Click(node, ClickSource.Mouse, Position(1.px, 1.px), Set.empty, ClickCount(1))
+
+  /** The nodes that listen to clicks and have a text with this label as a child. */
+  private def buttons(backend: ReferenceBackend, label: String): List[NodeId] =
+    backend.tree.nodes.toList.collect {
+      case (id, ReferenceNode.Div(_, listeners, children))
+           if listeners.contains(EventKind.Click) &&
+             children.exists(backend.tree.nodes.get(_).contains(ReferenceNode.Text(label))) =>
+        id
+    }
+
+  private def clickButton(backend: ReferenceBackend, label: String): Unit =
+    backend.send(buttons(backend, label).map(click))
+
+  private def texts(backend: ReferenceBackend): List[String] =
+    backend.shape(main).toList.flatMap(_.nodes).collect {
+      case TreeShape.Node(_, TreeShape.Content.Text(content)) => content
+    }
+
+  /** The window shows the element, and the backend has no other node. */
+  private def shows[Msg](backend: ReferenceBackend, element: Element[Msg]): Result = {
+    val expected = TreeShape.ofView(element)
+    Result.all(
+      List(
+        backend.shape(main) ==== Some(expected),
+        backend.tree.nodes.size ==== expected.nodes.length,
+        backend.unusedNodes ==== Set.empty[NodeId],
+      )
+    )
+  }
+
+  private def noErrors(app: App): Result =
+    Result.all(List(app.started ==== Right(()), app.errors.toList ==== List.empty))
+
+  def testCounter: Result = {
+    val app    = open(Counter.program)
+    val first  = texts(app.backend)
+    val plus   = buttons(app.backend, "+")
+    app.backend.sendBytes(EventCodec.encode(plus.map(click)))
+    val second = texts(app.backend)
+    app.backend.sendBytes(EventCodec.encode(plus.map(click)))
+    app.backend.sendBytes(EventCodec.encode(plus.map(click)))
+    val third  = texts(app.backend)
+    clickButton(app.backend, "-")
+    Result.all(
+      List(
+        noErrors(app),
+        plus.length ==== 1,
+        first ==== List("Count: 0", "+", "-"),
+        second ==== List("Count: 1", "+", "-"),
+        third ==== List("Count: 3", "+", "-"),
+        texts(app.backend) ==== List("Count: 2", "+", "-"),
+        buttons(app.backend, "+") ==== plus,
+        app.backend.tree.windows.get(main).map(_.title) ==== Some("test"),
+      )
+    )
+  }
+
+  def testCounterMessages: Property =
+    for {
+      msgs <- Gen.list(CoreGens.genOf(Counter.Msg.values), Range.linear(0, 30)).log("msgs")
+    } yield {
+      val app          = open(Counter.program)
+      val (_, results) = msgs.foldLeft((Counter.Model(0), List(shows(app.backend, Counter.view(Counter.Model(0)))))) {
+        case ((model, results), msg) =>
+          val (next, _) = Counter.update[Id](msg, model)
+          val label     = msg match {
+            case Counter.Msg.Increment => "+"
+            case Counter.Msg.Decrement => "-"
+          }
+          clickButton(app.backend, label)
+          (next, shows(app.backend, Counter.view(next)) :: results)
+      }
+      Result.all(noErrors(app) :: results)
+    }
+
+  /** Each message is the index of the next element, so the tree changes from each random element to the next one.
+    * The button on top of each element sends the message.
+    */
+  def testRandomElements: Property =
+    for {
+      elements <- Gen.list(CoreGens.genElement(3), Range.linear(1, 8)).log("elements")
+    } yield {
+      def view(index: Int): Element[Int] =
+        div(button("next").onClick(-1), elements.lift(index.toLong.toInt).getOrElse(text("end")))
+      val app     = open(simple[Int, Int](0)((msg, model) => (if (msg < 0) model + 1 else model, Cmd.none))(view))
+      val results = (0 to elements.length).toList.map { index =>
+        val result = shows(app.backend, view(index)).log(s"element ${index.show}")
+        app.backend.send(buttons(app.backend, "next").sortBy(_.value).take(1).map(click))
+        result
+      }
+      Result.all(noErrors(app) :: results)
+    }
+
+  def testOnePass: Property =
+    for {
+      count <- Gen.int(Range.linear(1, 50)).log("count")
+    } yield {
+      val app    = open(Counter.program)
+      val before = app.backend.batches
+      app.backend.send(List.fill(count)(buttons(app.backend, "+").map(click)).flatten)
+      Result.all(
+        List(
+          noErrors(app),
+          texts(app.backend).take(1) ==== List(s"Count: ${count.show}"),
+          app.backend.batches - before ==== 1,
+        )
+      )
+    }
+
+  def testNoBatch: Result = {
+    val app    = open(simple[Int, Int](0)((_, model) => (model, Cmd.none))(_ => button("a").onClick(1)))
+    val before = app.backend.batches
+    clickButton(app.backend, "a")
+    Result.all(List(noErrors(app), app.backend.batches ==== before))
+  }
+
+  def testVersion: Result = {
+    val app = startWith(Counter.program)(new ChangedBackend(_, 2, _ => ().asRight, () => ().asRight))
+    Result.all(
+      List(
+        app.started ==== Left(StartError.WrongProtocolVersion(1, 2)),
+        app.backend.batches ==== 0,
+        app.errors.toList ==== List.empty,
+      )
+    )
+  }
+
+  def testFirstViewFails: Result = {
+    val app = startWith(simple[Int, Int](0)((_, model) => (model, Cmd.none))(_ => sys.error("boom")))(identity)
+    Result.all(
+      List(
+        app.started.leftMap(_.message) ====
+          Left("The view function failed for the first model: java.lang.RuntimeException: boom"),
+        app.backend.batches ==== 0,
+      )
+    )
+  }
+
+  def testBackendFails: Result = {
+    val app = startWith(Counter.program)(
+      new ChangedBackend(_, ProtocolVersion.Current, _ => BackendError.Panicked.asLeft, () => ().asRight)
+    )
+    app.started ==== Left(StartError.BackendFailed(BackendError.Panicked))
+  }
+
+  private val fontFailure: StartFailure = StartFailure.FontNotLoaded("no font")
+
+  def testStartFailed: Result = {
+    val app = startWith(Counter.program)(
+      new ChangedBackend(
+        _,
+        ProtocolVersion.Current,
+        callbacks => callbacks.onEvent(EventCodec.encode(List(Event.StartFailed(fontFailure)))).asRight,
+        () => ().asRight,
+      )
+    )
+    Result.all(
+      List(
+        app.started ==== Left(StartError.StartFailed(fontFailure)),
+        app.errors.toList ==== List(RuntimeError.StartFailed(fontFailure)),
+      )
+    )
+  }
+
+  def testStartFailedLater: Result = {
+    val app    = startWith(Counter.program)(identity)
+    app.backend.send(List(Event.StartFailed(fontFailure)))
+    val before = app.backend.batches
+    clickButton(app.backend, "+")
+    Result.all(
+      List(
+        app.started ==== Right(()),
+        app.errors.toList ==== List(RuntimeError.StartFailed(fontFailure)),
+        app.backend.batches ==== before,
+      )
+    )
+  }
+
+  def testWindowClosed: Result = {
+    val app    = open(Counter.program)
+    app.backend.send(List(Event.WindowClosed(main)))
+    val before = app.backend.batches
+    clickButton(app.backend, "+")
+    Result.all(List(noErrors(app), app.backend.batches ==== before))
+  }
+
+  def testNotDecoded: Result = {
+    val app = open(Counter.program)
+    app.backend.sendBytes(Array.empty)
+    app.backend.sendBytes(EventCodec.encode(List(Event.WindowOpened(main))).updated(4, 2.toByte))
+    clickButton(app.backend, "+")
+    Result.all(
+      List(
+        app.errors.toList ==== List(
+          RuntimeError.EventsNotDecoded(ProtocolError.CutOff(4, 0, 0)),
+          RuntimeError.EventsNotDecoded(ProtocolError.WrongVersion(2L)),
+        ),
+        texts(app.backend).take(1) ==== List("Count: 1"),
+      )
+    )
+  }
+
+  def testSkipped: Result = {
+    val app     = open(Counter.program)
+    val bytes   = EventCodec.encode(buttons(app.backend, "+").map(click))
+    // A second message with the unknown operation code 0x7fff and no payload.
+    val unknown = bytes.updated(8, 2.toByte) ++ Array[Byte](0xff.toByte, 0x7f, 0, 0, 0, 0)
+    app.backend.sendBytes(unknown)
+    Result.all(
+      List(
+        app.errors.toList ==== List(RuntimeError.MessagesSkipped(List(0x7fff))),
+        texts(app.backend).take(1) ==== List("Count: 1"),
+      )
+    )
+  }
+
+  def testRemovedNode: Result = {
+    val app  = open(
+      simple[Int, Int](0)((msg, model) => (model + msg, Cmd.none)) { model =>
+        val rest = if (model === 0) List(button("once").onClick(1)) else List.empty
+        div(text(model.show) :: button("+").onClick(10) :: rest*)
+      }
+    )
+    val once = buttons(app.backend, "once")
+    app.backend.send(once.map(click))
+    app.backend.send(once.map(click))
+    clickButton(app.backend, "+")
+    Result.all(
+      List(
+        once.length ==== 1,
+        app.errors.toList ==== once.map(RuntimeError.HandlerNotFound(_)),
+        texts(app.backend).take(1) ==== List("11"),
+      )
+    )
+  }
+
+  /** The backend sends 1 more click from inside `apply`, while the runtime is in a pass. */
+  def testEventDuringPass: Result = {
+    val callbacks               = new AtomicReference(Option.empty[Backend.Callbacks])
+    val waiting                 = new AtomicReference(List.empty[Event])
+    val log                     = new AtomicReference(List.empty[String])
+    def add(line: String): Unit = {
+      val _ = log.updateAndGet(line :: _)
+    }
+    val app                     = startWith(
+      simple[Int, Int](0) { (_, model) =>
+        add(s"update ${model.show}")
+        (model + 1, Cmd.none)
+      }(model => div(text(model.show), button("+").onClick(1)))
+    )(
+      new ChangedBackend(
+        _,
+        ProtocolVersion.Current,
+        started => {
+          callbacks.set(started.some)
+          ().asRight
+        },
+        () => {
+          add("apply starts")
+          val events = waiting.getAndSet(List.empty)
+          if (events.nonEmpty) callbacks.get.foreach(_.onEvent(EventCodec.encode(events))) else ()
+          add("apply ends")
+          ().asRight
+        },
+      )
+    )
+    waiting.set(buttons(app.backend, "+").map(click))
+    clickButton(app.backend, "+")
+    Result.all(
+      List(
+        noErrors(app),
+        log.get.reverse ====
+          List("update 0", "apply starts", "apply ends", "update 1", "apply starts", "apply ends"),
+        texts(app.backend).take(1) ==== List("2"),
+      )
+    )
+  }
+
+  def testRejected: Result = {
+    val error = BackendError.BatchRejected("test")
+    val app   = startWith(Counter.program)(
+      new ChangedBackend(_, ProtocolVersion.Current, _ => ().asRight, () => error.asLeft)
+    )
+    clickButton(app.backend, "+")
+    clickButton(app.backend, "+")
+    Result.all(
+      List(
+        app.started ==== Right(()),
+        app.errors.toList ==== List(RuntimeError.BatchRejected(error)),
+        texts(app.backend).take(1) ==== List("Count: 0"),
+      )
+    )
+  }
+
+  private enum Failing {
+    case InHandler
+    case InUpdate
+    case InView
+    case InToMsg
+    case InEffect
+    case Count
+  }
+
+  private val failingProgram: Program[Id, (Int, Boolean), Failing] =
+    simple[(Int, Boolean), Failing]((0, false)) {
+      case (Failing.InHandler | Failing.InToMsg, model) => (model, Cmd.none)
+      case (Failing.InUpdate, _) => sys.error("update")
+      case (Failing.InView, (count, _)) => ((count, true), Cmd.attempt[Id, Int, Failing](1)(_ => Failing.Count))
+      case (Failing.InEffect, model) =>
+        (
+          model,
+          Cmd.effect[Id, Failing](sys.error("effect")) |+| Cmd.attempt[Id, Int, Failing](1)(_ => sys.error("toMsg"))
+        )
+      case (Failing.Count, (count, _)) => ((count + 1, false), Cmd.none)
+    } {
+      case (_, true) => sys.error("view")
+      case (count, false) =>
+        div(
+          text(count.show),
+          button("handler").onClickWith(_ => sys.error("handler")),
+          button("update").onClick(Failing.InUpdate),
+          button("view").onClick(Failing.InView),
+          button("effect").onClick(Failing.InEffect),
+          button("count").onClick(Failing.Count),
+        )
+    }
+
+  def testAppFails: Result = {
+    val app    = open(failingProgram)
+    List("handler", "update", "view", "effect", "count").foreach(clickButton(app.backend, _))
+    val errors = app.errors.toList.map {
+      case RuntimeError.AppFailed(function, cause) => (function.show, cause.getMessage)
+      case RuntimeError.EffectFailed(cause) => ("Effect", cause.getMessage)
+      case other => ("other", other.message)
+    }
+    Result.all(
+      List(
+        errors ==== List(
+          ("Handler", "handler"),
+          ("Update", "update"),
+          ("View", "view"),
+          ("Effect", "effect"),
+          ("AttemptToMsg", "toMsg"),
+        ),
+        texts(app.backend).take(1) ==== List("2"),
+      )
+    )
+  }
+
+  def testOnErrorFails: Result = {
+    val backend = ReferenceBackend.create()
+    val started = Runtime.start(Counter.program, options, backend)(error => sys.error(error.message))
+    backend.sendBytes(Array.empty)
+    clickButton(backend, "+")
+    Result.all(List(started ==== Right(()), texts(backend).take(1) ==== List("Count: 1")))
+  }
+
+  def testInitCommand: Result = {
+    val program = simple[Int, Int](0)((msg, model) => (model + msg, Cmd.none))(model => text(model.show))
+    val app     = startWith(program.copy(init = (0, Cmd.effect(5))))(identity)
+    val before  = texts(app.backend)
+    app.backend.send(List(Event.WindowOpened(main)))
+    Result.all(List(noErrors(app), before ==== List("0"), texts(app.backend) ==== List("5")))
+  }
+
+  def testAttempt: Result = {
+    val app = open(
+      simple[String, String]("") {
+        case ("start", _) =>
+          val toMsg = (result: Either[Throwable, Int]) => result.fold(_.getMessage, _.show)
+          ("", Cmd.attempt[Id, Int, String](7)(toMsg) |+| Cmd.attempt[Id, Int, String](sys.error("boom"))(toMsg))
+        case (msg, model) => (s"$model[$msg]", Cmd.none)
+      }(model => div(text(model), button("start").onClick("start")))
+    )
+    clickButton(app.backend, "start")
+    Result.all(List(noErrors(app), texts(app.backend).take(1) ==== List("[7][boom]")))
+  }
+
+  private val quitting: Program[Id, Int, Int] =
+    simple[Int, Int](0)((msg, model) => (model + msg, Cmd.quit |+| Cmd.quit))(model =>
+      div(text(model.show), button("quit").onClick(1))
+    )
+
+  def testQuit: Result = {
+    val app    = open(quitting)
+    val before = app.backend.batches
+    clickButton(app.backend, "quit")
+    clickButton(app.backend, "quit")
+    Result.all(
+      List(
+        noErrors(app),
+        app.backend.tree.app ==== AppState.Quit,
+        // The change of the text, and `Quit`.
+        app.backend.batches - before ==== 2,
+        texts(app.backend).take(1) ==== List("1"),
+      )
+    )
+  }
+
+  def testQuitAfterClose: Result = {
+    val app    = open(quitting)
+    val before = app.backend.batches
+    app.backend.send(buttons(app.backend, "quit").map(click) ::: List(Event.WindowClosed(main)))
+    Result.all(
+      List(noErrors(app), app.backend.tree.app ==== AppState.Open, app.backend.batches ==== before)
+    )
+  }
+
+  def testEffectChain: Result = {
+    val count = 50000
+    val app   = open(
+      simple[Int, Int](0)((msg, _) => (msg, if (msg < count) Cmd.effect(msg + 1) else Cmd.none))(model =>
+        div(text(model.show), button("start").onClick(1))
+      )
+    )
+    clickButton(app.backend, "start")
+    Result.all(List(noErrors(app), texts(app.backend).take(1) ==== List(count.show)))
+  }
+
+  /** Each level has a `map`, so the handler at the end goes through 100000 functions. */
+  def testDeepTree: Result = {
+    val depth                             = 100000
+    def deep(label: String): Element[Int] =
+      (1 to depth).foldLeft[Element[Int]](button(label).onClick(0))((element, _) => div(element.map(_ + 1)))
+    def view(model: Int): Element[Int]    =
+      if (model > depth) text("end") else deep(model.show)
+    val app                               = open(simple[Int, Int](0)((msg, model) => (model + msg, Cmd.none))(view))
+    clickButton(app.backend, "0")
+    val second                            = texts(app.backend)
+    val nodes                             = app.backend.tree.nodes.size
+    clickButton(app.backend, depth.show)
+    Result.all(
+      List(
+        noErrors(app),
+        second ==== List(depth.show),
+        nodes ==== depth + 2,
+        texts(app.backend) ==== List("end"),
+        app.backend.tree.nodes.size ==== 2,
+      )
+    )
+  }
+
+}

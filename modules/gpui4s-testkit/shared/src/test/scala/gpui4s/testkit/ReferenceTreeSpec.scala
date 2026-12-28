@@ -1,0 +1,249 @@
+package gpui4s.testkit
+
+import cats.syntax.all.*
+import gpui4s.core.*
+import gpui4s.protocol.*
+import hedgehog.*
+import hedgehog.runner.*
+
+/** @author Kevin Lee
+  * @since 2026-12-29
+  */
+object ReferenceTreeSpec extends Properties {
+
+  override def tests: List[Test] = List(
+    example("each command that is not valid gives its error", testErrors),
+    example("InsertChild accepts each index up to the number of children", testInsert),
+    property("MoveChild takes the child out first, and then uses the second index", testMove),
+    example("RemoveChild keeps the node, and RemoveNode removes everything below it", testRemove),
+    example("SetStyle keeps the other properties, and ClearStyle removes the named ones", testStyle),
+    example("SetText and SetListeners replace the earlier value", testReplace),
+    example("the window commands and Quit change the state", testWindows),
+    example("a batch that does not decode, or has an unknown message, gives an error", testBatch),
+    property("random commands give a tree or an error, and no exception", testRandom),
+  )
+
+  private def id(value: Long): NodeId = NodeId(value)
+
+  private val window: WindowId       = WindowId(1L)
+  private val options: WindowOptions = WindowOptions("title", 10.px, 20.px)
+
+  /** 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`) has no parent.
+    * The window shows 1.
+    */
+  private val setup: List[Command] = List(
+    Command.CreateNode(id(1L), NodeKind.Div),
+    Command.CreateNode(id(2L), NodeKind.Div),
+    Command.CreateNode(id(3L), NodeKind.Text),
+    Command.CreateNode(id(4L), NodeKind.Div),
+    Command.CreateNode(id(5L), NodeKind.Div),
+    Command.InsertChild(id(1L), ChildIndex(0), id(2L)),
+    Command.InsertChild(id(1L), ChildIndex(1), id(3L)),
+    Command.InsertChild(id(2L), ChildIndex(0), id(4L)),
+    Command.OpenWindow(window, options, id(1L)),
+  )
+
+  private def after(commands: Command*): ReferenceTree.Applied[ReferenceTree] =
+    ReferenceTree.empty.applyAll(setup ::: commands.toList)
+
+  private def children(tree: ReferenceTree, id: NodeId): Vector[Long] = tree.nodes.get(id) match {
+    case Some(ReferenceNode.Div(_, _, children)) => children.map(_.value)
+    case Some(ReferenceNode.Text(_)) | None => Vector.empty
+  }
+
+  def testErrors: Result = {
+    val unknown = id(99L)
+    val zero    = ChildIndex(0)
+    val cases   = List[(Command, ReferenceError)](
+      Command.CreateNode(id(1L), NodeKind.Text)             -> ReferenceError.DuplicateNode(id(1L)),
+      Command.RemoveNode(unknown)                           -> ReferenceError.UnknownNode(unknown),
+      Command.RemoveNode(id(2L))                            -> ReferenceError.NodeInUse(id(2L)),
+      Command.RemoveNode(id(1L))                            -> ReferenceError.NodeInUse(id(1L)),
+      Command.InsertChild(unknown, zero, id(5L))            -> ReferenceError.UnknownNode(unknown),
+      Command.InsertChild(id(1L), zero, unknown)            -> ReferenceError.UnknownNode(unknown),
+      Command.InsertChild(id(3L), zero, id(5L))             -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.InsertChild(id(1L), ChildIndex(3), id(5L))    ->
+        ReferenceError.IndexOutOfRange(id(1L), ChildIndex(3), 2),
+      Command.InsertChild(id(5L), zero, id(4L))             -> ReferenceError.NodeInUse(id(4L)),
+      Command.InsertChild(id(5L), zero, id(1L))             -> ReferenceError.NodeInUse(id(1L)),
+      Command.InsertChild(id(5L), zero, id(5L))             -> ReferenceError.Cycle(id(5L), id(5L)),
+      Command.InsertChild(id(4L), zero, id(1L))             -> ReferenceError.Cycle(id(4L), id(1L)),
+      Command.MoveChild(id(1L), ChildIndex(2), zero)        -> ReferenceError.IndexOutOfRange(id(1L), ChildIndex(2), 2),
+      Command.MoveChild(id(1L), zero, ChildIndex(2))        -> ReferenceError.IndexOutOfRange(id(1L), ChildIndex(2), 2),
+      Command.MoveChild(id(3L), zero, zero)                 -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.RemoveChild(id(1L), id(4L))                   -> ReferenceError.NotAChild(id(1L), id(4L)),
+      Command.RemoveChild(id(1L), unknown)                  -> ReferenceError.UnknownNode(unknown),
+      Command.SetText(id(1L), "a")                          -> ReferenceError.WrongKind(id(1L), NodeKind.Text),
+      Command.SetText(unknown, "a")                         -> ReferenceError.UnknownNode(unknown),
+      Command.SetStyle(id(3L), StyleState.Base, List.empty) -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.ClearStyle(unknown, StyleState.Base, List.empty) -> ReferenceError.UnknownNode(unknown),
+      Command.SetListeners(id(3L), Set.empty)                  -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.OpenWindow(window, options, id(5L))              -> ReferenceError.DuplicateWindow(window),
+      Command.OpenWindow(WindowId(2L), options, id(4L))        -> ReferenceError.NodeInUse(id(4L)),
+      Command.OpenWindow(WindowId(2L), options, id(1L))        -> ReferenceError.NodeInUse(id(1L)),
+      Command.OpenWindow(WindowId(2L), options, unknown)       -> ReferenceError.UnknownNode(unknown),
+      Command.CloseWindow(WindowId(2L))                        -> ReferenceError.UnknownWindow(WindowId(2L)),
+      Command.SetWindowTitle(WindowId(2L), "a")                -> ReferenceError.UnknownWindow(WindowId(2L)),
+    )
+    Result.all(
+      Result.assert(after().isRight).log("the setup is valid") ::
+        cases.map { case (command, error) => (after(command) ==== Left(error)).log(command.show) }
+    )
+  }
+
+  def testInsert: Result =
+    Result.all(
+      List(0 -> Vector(5L, 2L, 3L), 1 -> Vector(2L, 5L, 3L), 2 -> Vector(2L, 3L, 5L)).map {
+        case (index, expected) =>
+          after(Command.InsertChild(id(1L), ChildIndex.unsafeFrom(index), id(5L))).map(children(_, id(1L))) ====
+            Right(expected)
+      }
+    )
+
+  def testMove: Property =
+    for {
+      size <- Gen.int(Range.linear(1, 8)).log("size")
+      from <- Gen.int(Range.constant(0, size - 1)).log("from")
+      to   <- Gen.int(Range.constant(0, size - 1)).log("to")
+    } yield {
+      val ids      = (0 until size).toVector.map(_.toLong + 10L)
+      val commands = Command.CreateNode(id(1L), NodeKind.Div) ::
+        ids.zipWithIndex.toList.flatMap {
+          case (child, index) =>
+            List(
+              Command.CreateNode(id(child), NodeKind.Text),
+              Command.InsertChild(id(1L), ChildIndex.unsafeFrom(index), id(child)),
+            )
+        }
+      val move     = Command.MoveChild(id(1L), ChildIndex.unsafeFrom(from), ChildIndex.unsafeFrom(to))
+      val result   = ReferenceTree.empty.applyAll(commands ::: List(move)).map(children(_, id(1L)))
+      Result.all(
+        List(
+          result.map(_.lift(to)) ==== Right(ids.lift(from)),
+          result.map(_.filterNot(ids.lift(from).contains)) ==== Right(ids.filterNot(ids.lift(from).contains)),
+        )
+      )
+    }
+
+  def testRemove: Result = {
+    val detached = after(Command.RemoveChild(id(1L), id(2L)))
+    val removed  = after(Command.RemoveChild(id(1L), id(2L)), Command.RemoveNode(id(2L)))
+    Result.all(
+      List(
+        detached.map(tree => (children(tree, id(1L)), tree.nodes.size)) ==== Right((Vector(3L), 5)),
+        after(
+          Command.RemoveChild(id(1L), id(2L)),
+          Command.InsertChild(id(5L), ChildIndex(0), id(2L)),
+        ).map(children(_, id(5L))) ==== Right(Vector(2L)),
+        removed.map(tree => (tree.nodes.keySet, tree.parents)) ====
+          Right((Set(id(1L), id(3L), id(5L)), Map(id(3L) -> id(1L)))),
+      )
+    )
+  }
+
+  private def style(tree: ReferenceTree): Set[StyleProperty] = tree.nodes.get(id(1L)) match {
+    case Some(ReferenceNode.Div(style, _, _)) => style.values.toSet
+    case Some(ReferenceNode.Text(_)) | None => Set.empty
+  }
+
+  def testStyle: Result = {
+    val flex    = StyleProperty.Display(Display.Flex)
+    val block   = StyleProperty.Display(Display.Block)
+    val row     = StyleProperty.FlexDirection(FlexDirection.Row)
+    val set     = Command.SetStyle(id(1L), StyleState.Base, List(flex, row))
+    val replace = Command.SetStyle(id(1L), StyleState.Base, List(block))
+    val clear   = Command.ClearStyle(id(1L), StyleState.Base, List(StylePropertyName.Display))
+    Result.all(
+      List(
+        after(set, replace).map(style) ==== Right(Set(block, row)),
+        after(set, clear).map(style) ==== Right(Set(row)),
+        after(clear).map(style) ==== Right(Set.empty[StyleProperty]),
+      )
+    )
+  }
+
+  def testReplace: Result = {
+    val listening = Command.SetListeners(id(1L), Set(EventKind.Click))
+    Result.all(
+      List(
+        after(Command.SetText(id(3L), "a"), Command.SetText(id(3L), "b")).map(_.nodes.get(id(3L))) ====
+          Right(Some(ReferenceNode.Text("b"))),
+        after(listening).map(_.nodes.get(id(1L))) ====
+          Right(Some(ReferenceNode.Div(Map.empty, Set(EventKind.Click), Vector(id(2L), id(3L))))),
+        after(listening, Command.SetListeners(id(1L), Set.empty)).map(_.nodes.get(id(1L))) ====
+          Right(Some(ReferenceNode.Div(Map.empty, Set.empty, Vector(id(2L), id(3L))))),
+      )
+    )
+  }
+
+  def testWindows: Result =
+    Result.all(
+      List(
+        after().map(_.windows) ==== Right(Map(window -> ReferenceWindow("title", 10.px, 20.px, id(1L)))),
+        after(Command.SetWindowTitle(window, "new")).map(_.windows.get(window).map(_.title)) ==== Right(Some("new")),
+        after(Command.CloseWindow(window)).map(tree => (tree.windows.size, tree.nodes.size)) ==== Right((0, 5)),
+        after(Command.CloseWindow(window), Command.RemoveNode(id(1L))).map(_.nodes.keySet) ==== Right(Set(id(5L))),
+        after().map(_.app) ==== Right(AppState.Open),
+        after(Command.Quit).map(_.app) ==== Right(AppState.Quit),
+      )
+    )
+
+  def testBatch: Result = {
+    val header  = CommandCodec.encode(List.empty)
+    // One message with the unknown operation code 0x7fff and no payload.
+    val skipped = header.updated(8, 1.toByte) ++ Array[Byte](0xff.toByte, 0x7f, 0, 0, 0, 0)
+    Result.all(
+      List(
+        ReferenceTree.empty.applyBatch(CommandCodec.encode(setup)) ==== after(),
+        ReferenceTree.empty.applyBatch(Array.empty) ====
+          Left(ReferenceError.NotDecoded(ProtocolError.CutOff(4, 0, 0))),
+        ReferenceTree.empty.applyBatch(skipped) ==== Left(ReferenceError.UnknownMessages(List(0x7fff))),
+      )
+    )
+  }
+
+  /** The IDs are from a small range, so that many commands are valid. */
+  private def genCommand: Gen[Command] = {
+    val genId    = Gen.long(Range.constant(1L, 6L)).map(NodeId(_))
+    val genIndex = Gen.int(Range.constant(0, 3)).map(ChildIndex.unsafeFrom)
+    Gen.choice1(
+      for {
+        id   <- genId
+        kind <- CoreGens.genOf(NodeKind.values)
+      } yield Command.CreateNode(id, kind),
+      genId.map(Command.RemoveNode(_)),
+      for {
+        parent <- genId
+        index  <- genIndex
+        child  <- genId
+      } yield Command.InsertChild(parent, index, child),
+      for {
+        parent <- genId
+        from   <- genIndex
+        to     <- genIndex
+      } yield Command.MoveChild(parent, from, to),
+      for {
+        parent <- genId
+        child  <- genId
+      } yield Command.RemoveChild(parent, child),
+      ProtocolGens.genCommand,
+    )
+  }
+
+  /** Each accepted command must keep the 2 directions of the tree equal. */
+  def testRandom: Property =
+    for {
+      commands <- Gen.list(genCommand, Range.linear(0, 60)).log("commands")
+    } yield {
+      val tree = commands.foldLeft(ReferenceTree.empty)((tree, command) => tree.applyCommand(command).getOrElse(tree))
+      val parents = tree.nodes.toList.flatMap { case (id, _) => children(tree, id).map(child => (NodeId(child), id)) }
+      Result.all(
+        List(
+          parents.toMap ==== tree.parents,
+          parents.length ==== tree.parents.size,
+          Result.assert(tree.nodes.keySet.forall(TreeShape.ofReference(tree, _).isDefined)),
+        )
+      )
+    }
+
+}
