@@ -1,0 +1,106 @@
+package gpui4s.runtime
+
+import cats.derived.*
+import cats.syntax.all.*
+import cats.{Eq, Show}
+import gpui4s.protocol.*
+
+/** The function of an app that threw an exception. */
+enum AppFunction derives Eq, Show {
+  case Handler
+  case Update
+  case View
+
+  /** The function that `Cmd.attempt` gets. */
+  case AttemptToMsg
+}
+
+/** Why an app did not start.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+enum StartError {
+
+  /** The backend has a different version of the protocol. */
+  case WrongProtocolVersion(expected: Int, found: Int)
+
+  /** `view` threw an exception for the first model. */
+  case ViewFailed(cause: Throwable)
+
+  case BackendFailed(error: BackendError)
+
+  /** The backend started, but it has nothing to show. */
+  case StartFailed(failure: StartFailure)
+}
+object StartError {
+
+  /* An exception has no `Eq`. It is equal only to itself. */
+  given startErrorEq: Eq[StartError]     = Eq.fromUniversalEquals
+  given startErrorShow: Show[StartError] = Show.show(_.message)
+
+  extension (startError: StartError) {
+    def message: String = startError match {
+      case StartError.WrongProtocolVersion(expected, found) =>
+        s"The backend has the protocol version ${found.show}, but the runtime needs ${expected.show}"
+      case StartError.ViewFailed(cause) => s"The view function failed for the first model: ${cause.toString}"
+      case StartError.BackendFailed(error) => error.message
+      case StartError.StartFailed(failure) => startFailureMessage(failure)
+    }
+  }
+
+  private[runtime] def startFailureMessage(failure: StartFailure): String = failure match {
+    case StartFailure.WindowNotOpened(id, message) => s"The window ${id.show} did not open: $message"
+    case StartFailure.FontNotLoaded(message) => s"The font did not load: $message"
+  }
+}
+
+/** A problem that occurred while the app runs. Only `BatchRejected` and `StartFailed` end the updates.
+  * After each other problem, the app continues.
+  */
+enum RuntimeError {
+
+  /** A batch of events could not be read, so its events are lost. */
+  case EventsNotDecoded(error: ProtocolError)
+
+  /** The backend sent messages that this version does not know. The other messages of the batch are handled. */
+  case MessagesSkipped(codes: List[Int])
+
+  /** An event came for a node that has no handler now, for example because the node was removed. */
+  case HandlerNotFound(node: NodeId)
+
+  /** An event came for a window that the runtime did not open. */
+  case UnknownWindow(id: WindowId)
+
+  /** The backend started, but it has nothing to show. */
+  case StartFailed(failure: StartFailure)
+
+  /** The backend did not accept a batch of commands, so its tree is not the tree of the runtime any more. */
+  case BatchRejected(error: BackendError)
+
+  /** A function of the app threw an exception. */
+  case AppFailed(function: AppFunction, cause: Throwable)
+
+  /** An effect of `Cmd.effect` failed. */
+  case EffectFailed(cause: Throwable)
+}
+object RuntimeError {
+
+  /* An exception has no `Eq`. It is equal only to itself. */
+  given runtimeErrorEq: Eq[RuntimeError]     = Eq.fromUniversalEquals
+  given runtimeErrorShow: Show[RuntimeError] = Show.show(_.message)
+
+  extension (runtimeError: RuntimeError) {
+    def message: String = runtimeError match {
+      case RuntimeError.EventsNotDecoded(error) => s"A batch of events is not valid: ${error.message}"
+      case RuntimeError.MessagesSkipped(codes) =>
+        s"The runtime does not know the events with these codes: ${codes.mkString_(", ")}"
+      case RuntimeError.HandlerNotFound(node) => s"The node ${node.show} has no handler for an event"
+      case RuntimeError.UnknownWindow(id) => s"An event has the unknown window ${id.show}"
+      case RuntimeError.StartFailed(failure) => StartError.startFailureMessage(failure)
+      case RuntimeError.BatchRejected(error) => error.message
+      case RuntimeError.AppFailed(function, cause) => s"${function.show} of the app failed: ${cause.toString}"
+      case RuntimeError.EffectFailed(cause) => s"An effect failed: ${cause.toString}"
+    }
+  }
+}

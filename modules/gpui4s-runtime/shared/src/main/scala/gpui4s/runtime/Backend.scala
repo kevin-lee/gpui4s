@@ -1,0 +1,74 @@
+package gpui4s.runtime
+
+import cats.derived.*
+import cats.syntax.all.*
+import cats.{Eq, Show}
+
+/** Moves bytes to and from the code that draws the User Interface (UI). It knows nothing about messages and models.
+  *
+  * No function throws. The runtime calls each function on the UI thread, and the backend calls the callbacks there.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+trait Backend {
+
+  /** The version of the protocol on the other side. */
+  def protocolVersion: Int
+
+  /** Opens the first window and starts to send events.
+    *
+    * On the desktop it returns when the app ends. On the web it returns at once.
+    *
+    * @param config the first batch of commands. It makes the first tree and opens the window
+    */
+  def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit]
+
+  /** Applies a batch of commands. A batch with an error changes nothing.
+    * The runtime can call it while the backend calls `onEvent`.
+    */
+  def apply(batch: Array[Byte]): Either[BackendError, Unit]
+}
+object Backend {
+
+  /** @param onEvent gets a batch of events. It does not throw */
+  final case class Callbacks(onEvent: Array[Byte] => Unit)
+}
+
+/** Why a function of a [[Backend]] did not complete. */
+enum BackendError derives Eq, Show {
+
+  /** The other side stopped a panic. */
+  case Panicked
+
+  /** The callbacks were not set before the start. */
+  case CallbacksNotSet
+
+  /** An argument is not valid. */
+  case InvalidArgument
+
+  case WindowNotOpened
+
+  /** `start` was called before. */
+  case AlreadyStarted
+
+  /** A batch of commands was not valid, so nothing changed. */
+  case BatchRejected(reason: String)
+
+  /** A status that this version does not know. */
+  case UnknownStatus(status: Int)
+}
+object BackendError {
+
+  extension (backendError: BackendError) {
+    def message: String = backendError match {
+      case BackendError.Panicked => "The backend stopped a panic"
+      case BackendError.CallbacksNotSet => "The callbacks were not set before the start of the backend"
+      case BackendError.InvalidArgument => "An argument of a backend function is not valid"
+      case BackendError.WindowNotOpened => "The backend could not open the window"
+      case BackendError.AlreadyStarted => "The backend was started before"
+      case BackendError.BatchRejected(reason) => s"The backend rejected a batch of commands: $reason"
+      case BackendError.UnknownStatus(status) => s"The backend returned the unknown status ${status.show}"
+    }
+  }
+}

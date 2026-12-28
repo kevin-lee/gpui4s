@@ -1,0 +1,198 @@
+package gpui4s.runtime
+
+import cats.data.Chain
+import cats.derived.*
+import cats.syntax.all.*
+import cats.{Eq, Show}
+import gpui4s.core.*
+import gpui4s.protocol.*
+
+/** Where an app is in its life.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+private[gpui4s] enum Phase derives Eq, Show {
+
+  /** The window is not open yet. */
+  case Starting
+  case Running
+
+  /** The runtime handles no more messages and sends no more commands. */
+  case Ended(reason: EndReason)
+}
+
+private[gpui4s] enum EndReason derives Eq, Show {
+  case WindowClosed
+
+  /** The app used `Cmd.quit`. */
+  case Quit
+  case StartFailed(failure: StartFailure)
+  case BatchRejected(error: BackendError)
+}
+
+/** Something that waits for the next pass. */
+private[gpui4s] enum Inbound[Msg] {
+  case Events(batch: Either[ProtocolError, Batch[Event]])
+
+  /** The result of an effect. The app's function can throw, so the pass calls it. */
+  case EffectDone(toMsg: () => Msg)
+  case EffectFailed(cause: Throwable)
+}
+
+final private[gpui4s] case class LoopState[Model, Msg](phase: Phase, model: Model, tree: RenderedTree[Msg])
+
+/** The Model-View-Update (MVU) loop as pure functions. [[Runtime]] does the side effects that they describe.
+  *
+  * The functions of the app can throw, although they must not. The loop catches that, and gives it as an error.
+  */
+private[gpui4s] object Loop {
+
+  /** The first version has one window for each app. */
+  val MainWindow: WindowId = WindowId(1L)
+
+  /** The result of a pass.
+    *
+    * @param commands go to the backend first, as one batch
+    * @param cmd      starts after the commands
+    */
+  final case class Step[F[*], Model, Msg](
+    state: LoopState[Model, Msg],
+    commands: List[Command],
+    cmd: Cmd[F, Msg],
+    errors: List[RuntimeError],
+  )
+
+  /** The state before the window is open, and the commands that make the first tree and open the window. */
+  def start[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    window: WindowOptions,
+  ): Either[Throwable, (LoopState[Model, Msg], List[Command])] = {
+    val (model, _) = program.init
+    Either.catchNonFatal(program.view(model)).map { element =>
+      val rendering = RenderedTree.create(element)
+      (
+        LoopState(Phase.Starting, model, rendering.tree),
+        rendering.commands ::: List(Command.OpenWindow(MainWindow, window, rendering.tree.root)),
+      )
+    }
+  }
+
+  /** Handles everything that waits: `update` runs for each message, and then `view` runs one time.
+    *
+    * All events of a pass use the handlers of the tree that the user saw.
+    */
+  def pass[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    state: LoopState[Model, Msg],
+    inbound: List[Inbound[Msg]],
+  ): Step[F, Model, Msg] = {
+    val start    = Progress[F, Model, Msg](state.phase, state.model, Rendered.Same, Cmd.none, Chain.empty)
+    val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree.handlers))
+    val next     = LoopState(progress.phase, progress.model, state.tree)
+    (progress.phase, progress.rendered) match {
+      case (Phase.Ended(_), _) | (_, Rendered.Same) =>
+        Step(next, List.empty, progress.cmd, progress.errors.toList)
+      case (Phase.Starting | Phase.Running, Rendered.Old) =>
+        Either.catchNonFatal(program.view(progress.model)) match {
+          case Right(element) =>
+            val rendering = RenderedTree.update(state.tree, element)
+            Step(next.copy(tree = rendering.tree), rendering.commands, progress.cmd, progress.errors.toList)
+          case Left(cause) =>
+            val error = RuntimeError.AppFailed(AppFunction.View, cause)
+            Step(next, List.empty, progress.cmd, progress.errors.append(error).toList)
+        }
+    }
+  }
+
+  /** If the tree still shows the model. */
+  private enum Rendered {
+    case Same
+    case Old
+  }
+
+  final private case class Progress[F[*], Model, Msg](
+    phase: Phase,
+    model: Model,
+    rendered: Rendered,
+    cmd: Cmd[F, Msg],
+    errors: Chain[RuntimeError],
+  )
+
+  private enum Signal[Msg] {
+    case OfEvent(event: Event)
+    case OfEffect(toMsg: () => Msg)
+    case OfError(error: RuntimeError)
+  }
+
+  private def signals[Msg](inbound: Inbound[Msg]): List[Signal[Msg]] = inbound match {
+    case Inbound.Events(Left(error)) => List(Signal.OfError(RuntimeError.EventsNotDecoded(error)))
+    case Inbound.Events(Right(Batch(events, skipped))) =>
+      Option
+        .when(skipped.nonEmpty)(Signal.OfError[Msg](RuntimeError.MessagesSkipped(skipped)))
+        .toList ::: events.map(Signal.OfEvent(_))
+    case Inbound.EffectDone(toMsg) => List(Signal.OfEffect(toMsg))
+    case Inbound.EffectFailed(cause) => List(Signal.OfError(RuntimeError.EffectFailed(cause)))
+  }
+
+  private def handle[F[*], Model, Msg](program: Program[F, Model, Msg], handlers: HandlerTable[Msg])(
+    progress: Progress[F, Model, Msg],
+    signal: Signal[Msg],
+  ): Progress[F, Model, Msg] = (progress.phase, signal) match {
+    case (_, Signal.OfError(error)) => fail(progress, error)
+    case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_)) => progress
+    case (Phase.Starting | Phase.Running, Signal.OfEvent(event)) => handleEvent(program, handlers, progress, event)
+    case (Phase.Starting | Phase.Running, Signal.OfEffect(toMsg)) =>
+      Either.catchNonFatal(toMsg()) match {
+        case Right(msg) => update(program, progress, msg)
+        case Left(cause) => fail(progress, RuntimeError.AppFailed(AppFunction.AttemptToMsg, cause))
+      }
+  }
+
+  private def handleEvent[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    handlers: HandlerTable[Msg],
+    progress: Progress[F, Model, Msg],
+    event: Event,
+  ): Progress[F, Model, Msg] = event match {
+    case Event.Click(node, source, position, modifiers, count) =>
+      handlers.click(node) match {
+        case Some(handler) =>
+          Either.catchNonFatal(handler(ClickEvent(source, position, modifiers, count))) match {
+            case Right(msg) => msg.fold(progress)(update(program, progress, _))
+            case Left(cause) => fail(progress, RuntimeError.AppFailed(AppFunction.Handler, cause))
+          }
+        case None => fail(progress, RuntimeError.HandlerNotFound(node))
+      }
+    case Event.WindowOpened(MainWindow) =>
+      progress.phase match {
+        case Phase.Starting =>
+          val (_, cmd) = program.init
+          progress.copy(phase = Phase.Running, cmd = progress.cmd |+| cmd)
+        case Phase.Running | Phase.Ended(_) => progress
+      }
+    case Event.WindowClosed(MainWindow) => progress.copy(phase = Phase.Ended(EndReason.WindowClosed))
+    case Event.WindowOpened(id) => fail(progress, RuntimeError.UnknownWindow(id))
+    case Event.WindowClosed(id) => fail(progress, RuntimeError.UnknownWindow(id))
+    case Event.StartFailed(failure) =>
+      fail(progress.copy(phase = Phase.Ended(EndReason.StartFailed(failure))), RuntimeError.StartFailed(failure))
+  }
+
+  private def update[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    progress: Progress[F, Model, Msg],
+    msg: Msg,
+  ): Progress[F, Model, Msg] =
+    Either.catchNonFatal(program.update(msg, progress.model)) match {
+      case Right((model, cmd)) =>
+        progress.copy(model = model, rendered = Rendered.Old, cmd = progress.cmd |+| cmd)
+      case Left(cause) => fail(progress, RuntimeError.AppFailed(AppFunction.Update, cause))
+    }
+
+  private def fail[F[*], Model, Msg](
+    progress: Progress[F, Model, Msg],
+    error: RuntimeError,
+  ): Progress[F, Model, Msg] =
+    progress.copy(errors = progress.errors.append(error))
+
+}
