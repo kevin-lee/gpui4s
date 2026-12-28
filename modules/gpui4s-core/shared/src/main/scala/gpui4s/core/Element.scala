@@ -16,7 +16,9 @@ import cats.syntax.all.*
 enum Element[+Msg] {
 
   /** A container. `clickHandler` is `None` when the element does not listen to clicks. */
-  case Div(style: Style, clickHandler: Option[ClickEvent => Option[Msg]], children: List[Element[Msg]])
+  case Div[+Msg](style: Style, clickHandler: Option[ClickEvent => Option[Msg]], children: List[Element[Msg]])
+      extends Element[Msg],
+      HasStyle
 
   /** GPUI takes the style of a text from the `div` around it. */
   case Text(content: String)
