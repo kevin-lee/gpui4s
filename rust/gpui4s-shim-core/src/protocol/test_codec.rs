@@ -1,0 +1,218 @@
+//! The opposite directions of the codecs, which only the tests need: the encoder for commands and
+//! the decoder for events. In an app, Scala has them.
+
+use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
+use super::command::{Command, code as command_code};
+use super::error::{CodeKind, ProtocolError};
+use super::event::{
+    ClickSource, Event, Modifiers, Position, StartFailure, code as event_code, start_failure,
+};
+use super::number::{ClickCount, NodeId, Pixels, WindowId};
+use super::reader::{Read, Reader, Result};
+use super::style::{AbsoluteLength, Color, DefiniteLength, Length};
+use super::writer::{Write, Writer};
+
+pub fn encode_commands(commands: &[Command]) -> Vec<u8> {
+    encode(COMMAND_MAGIC, commands, write_command)
+}
+
+pub fn decode_events(bytes: &[u8]) -> Result<Batch<Event>> {
+    decode(bytes, EVENT_MAGIC, read_event)
+}
+
+impl Write for Color {
+    fn write(&self, writer: &mut Writer) {
+        for channel in [self.red, self.green, self.blue, self.alpha] {
+            writer.u8(channel);
+        }
+    }
+}
+
+impl Write for AbsoluteLength {
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            AbsoluteLength::InPixels(pixels) => {
+                writer.u8(0);
+                pixels.write(writer);
+            }
+            AbsoluteLength::InRems(rems) => {
+                writer.u8(1);
+                rems.write(writer);
+            }
+        }
+    }
+}
+
+impl Write for DefiniteLength {
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            DefiniteLength::Absolute(length) => length.write(writer),
+            DefiniteLength::Relative(fraction) => {
+                writer.u8(2);
+                fraction.write(writer);
+            }
+        }
+    }
+}
+
+impl Write for Length {
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            Length::Definite(length) => length.write(writer),
+            Length::Auto => writer.u8(3),
+        }
+    }
+}
+
+fn write_list<A: Write>(writer: &mut Writer, items: &[A]) {
+    writer.length(items.len());
+    for item in items {
+        item.write(writer);
+    }
+}
+
+fn write_command(command: &Command, writer: &mut Writer) {
+    match command {
+        Command::CreateNode { id, kind } => writer.message(command_code::CREATE_NODE, |payload| {
+            id.write(payload);
+            kind.write(payload);
+        }),
+        Command::RemoveNode { id } => {
+            writer.message(command_code::REMOVE_NODE, |payload| id.write(payload));
+        }
+        Command::InsertChild {
+            parent,
+            index,
+            child,
+        } => writer.message(command_code::INSERT_CHILD, |payload| {
+            parent.write(payload);
+            index.write(payload);
+            child.write(payload);
+        }),
+        Command::MoveChild { parent, from, to } => {
+            writer.message(command_code::MOVE_CHILD, |payload| {
+                parent.write(payload);
+                from.write(payload);
+                to.write(payload);
+            });
+        }
+        Command::RemoveChild { parent, child } => {
+            writer.message(command_code::REMOVE_CHILD, |payload| {
+                parent.write(payload);
+                child.write(payload);
+            });
+        }
+        Command::SetText { id, text } => writer.message(command_code::SET_TEXT, |payload| {
+            id.write(payload);
+            payload.string(text);
+        }),
+        Command::SetStyle {
+            id,
+            state,
+            properties,
+        } => writer.message(command_code::SET_STYLE, |payload| {
+            id.write(payload);
+            state.write(payload);
+            write_list(payload, properties);
+        }),
+        Command::ClearStyle {
+            id,
+            state,
+            properties,
+        } => writer.message(command_code::CLEAR_STYLE, |payload| {
+            id.write(payload);
+            state.write(payload);
+            write_list(payload, properties);
+        }),
+        Command::SetListeners { id, events } => {
+            writer.message(command_code::SET_LISTENERS, |payload| {
+                id.write(payload);
+                payload.u32(events.mask());
+            });
+        }
+        Command::OpenWindow {
+            id,
+            options,
+            root_node,
+        } => writer.message(command_code::OPEN_WINDOW, |payload| {
+            id.write(payload);
+            payload.string(&options.title);
+            options.width.write(payload);
+            options.height.write(payload);
+            root_node.write(payload);
+        }),
+        Command::CloseWindow { id } => {
+            writer.message(command_code::CLOSE_WINDOW, |payload| id.write(payload));
+        }
+        Command::SetWindowTitle { id, title } => {
+            writer.message(command_code::SET_WINDOW_TITLE, |payload| {
+                id.write(payload);
+                payload.string(title);
+            });
+        }
+        Command::Quit => writer.message(command_code::QUIT, |_payload| ()),
+    }
+}
+
+fn read_modifiers(reader: &mut Reader<'_>) -> Result<Modifiers> {
+    let position = reader.position();
+    let mask = reader.u8()?;
+    match mask & !0b1_1111 {
+        0 => Ok(Modifiers {
+            control: mask & 1 != 0,
+            alt: mask & 2 != 0,
+            shift: mask & 4 != 0,
+            platform: mask & 8 != 0,
+            function: mask & 16 != 0,
+        }),
+        unknown => Err(ProtocolError::UnknownCode {
+            kind: CodeKind::Modifiers,
+            code: u32::from(unknown),
+            position,
+        }),
+    }
+}
+
+fn read_start_failure(reader: &mut Reader<'_>) -> Result<StartFailure> {
+    let position = reader.position();
+    match reader.u8()? {
+        start_failure::WINDOW_NOT_OPENED => Ok(StartFailure::WindowNotOpened {
+            id: WindowId::read(reader)?,
+            message: reader.string()?,
+        }),
+        start_failure::FONT_NOT_LOADED => Ok(StartFailure::FontNotLoaded {
+            message: reader.string()?,
+        }),
+        code => Err(ProtocolError::UnknownCode {
+            kind: CodeKind::StartFailure,
+            code: u32::from(code),
+            position,
+        }),
+    }
+}
+
+fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
+    let event = match code {
+        event_code::CLICK => Event::Click {
+            node: NodeId::read(reader)?,
+            source: ClickSource::read(reader)?,
+            position: Position {
+                x: Pixels::read(reader)?,
+                y: Pixels::read(reader)?,
+            },
+            modifiers: read_modifiers(reader)?,
+            count: ClickCount::read(reader)?,
+        },
+        event_code::WINDOW_OPENED => Event::WindowOpened {
+            id: WindowId::read(reader)?,
+        },
+        event_code::WINDOW_CLOSED => Event::WindowClosed {
+            id: WindowId::read(reader)?,
+        },
+        event_code::START_FAILED => Event::StartFailed {
+            failure: read_start_failure(reader)?,
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some(event))
+}

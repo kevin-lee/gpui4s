@@ -1,0 +1,250 @@
+use proptest::collection::vec;
+use proptest::prelude::*;
+
+use super::style::any_style_property;
+use super::test_codec::{decode_events, encode_commands};
+use super::*;
+
+/// Gives each bit pattern of an `f32` that is finite, and the limits more often.
+fn any_finite() -> impl Strategy<Value = f32> {
+    prop_oneof![
+        8 => any::<u32>()
+            .prop_map(f32::from_bits)
+            .prop_filter("the number must be finite", |value| value.is_finite()),
+        1 => prop::sample::select(vec![0.0, -0.0, f32::MAX, f32::MIN, f32::from_bits(1)]),
+    ]
+}
+
+/// Implements `Arbitrary`, which `any::<Type>()` uses.
+macro_rules! arbitrary {
+    ($($name:ty => $strategy:expr;)*) => {$(
+        impl Arbitrary for $name {
+            type Parameters = ();
+            type Strategy = BoxedStrategy<Self>;
+
+            fn arbitrary_with(_: ()) -> BoxedStrategy<Self> {
+                $strategy.boxed()
+            }
+        }
+    )*};
+}
+
+fn valid<A>(value: Option<A>) -> A {
+    value.expect("the strategy must give valid numbers")
+}
+
+fn one_of<A: Copy + std::fmt::Debug + 'static>(values: &'static [A]) -> impl Strategy<Value = A> {
+    prop::sample::select(values)
+}
+
+arbitrary! {
+    NodeId => any::<u64>().prop_map(NodeId);
+    WindowId => any::<u64>().prop_map(WindowId);
+    Pixels => any_finite().prop_map(|value| valid(Pixels::new(value)));
+    Rems => any_finite().prop_map(|value| valid(Rems::new(value)));
+    Fraction => any_finite().prop_map(|value| valid(Fraction::new(value)));
+    FlexFactor => any_finite().prop_map(|value| valid(FlexFactor::new(value.abs())));
+    ChildIndex => (0..=ChildIndex::MAX).prop_map(|value| valid(ChildIndex::new(value)));
+    ClickCount => (0..=ClickCount::MAX).prop_map(|value| valid(ClickCount::new(value)));
+    Display => one_of(Display::ALL);
+    FlexDirection => one_of(FlexDirection::ALL);
+    FlexWrap => one_of(FlexWrap::ALL);
+    AlignItems => one_of(AlignItems::ALL);
+    AlignContent => one_of(AlignContent::ALL);
+    Color => any::<[u8; 4]>()
+        .prop_map(|[red, green, blue, alpha]| Color { red, green, blue, alpha });
+    AbsoluteLength => prop_oneof![
+        any::<Pixels>().prop_map(AbsoluteLength::InPixels),
+        any::<Rems>().prop_map(AbsoluteLength::InRems),
+    ];
+    DefiniteLength => prop_oneof![
+        any::<AbsoluteLength>().prop_map(DefiniteLength::Absolute),
+        any::<Fraction>().prop_map(DefiniteLength::Relative),
+    ];
+    Length => prop_oneof![
+        4 => any::<DefiniteLength>().prop_map(Length::Definite),
+        1 => Just(Length::Auto),
+    ];
+    Listeners => one_of(&[true, false])
+        .prop_map(|click| Listeners::new(if click { &[EventKind::Click] } else { &[] }));
+    Modifiers => any::<[bool; 5]>().prop_map(|[control, alt, shift, platform, function]| {
+        Modifiers { control, alt, shift, platform, function }
+    });
+    Command => prop_oneof![
+        (any::<NodeId>(), one_of(NodeKind::ALL))
+            .prop_map(|(id, kind)| Command::CreateNode { id, kind }),
+        any::<NodeId>().prop_map(|id| Command::RemoveNode { id }),
+        any::<(NodeId, ChildIndex, NodeId)>()
+            .prop_map(|(parent, index, child)| Command::InsertChild { parent, index, child }),
+        any::<(NodeId, ChildIndex, ChildIndex)>()
+            .prop_map(|(parent, from, to)| Command::MoveChild { parent, from, to }),
+        any::<(NodeId, NodeId)>()
+            .prop_map(|(parent, child)| Command::RemoveChild { parent, child }),
+        any::<(NodeId, String)>().prop_map(|(id, text)| Command::SetText { id, text }),
+        (any::<NodeId>(), one_of(StyleState::ALL), vec(any_style_property(), 0..20))
+            .prop_map(|(id, state, properties)| Command::SetStyle { id, state, properties }),
+        (any::<NodeId>(), one_of(StyleState::ALL), vec(one_of(StylePropertyName::ALL), 0..20))
+            .prop_map(|(id, state, properties)| Command::ClearStyle { id, state, properties }),
+        any::<(NodeId, Listeners)>()
+            .prop_map(|(id, events)| Command::SetListeners { id, events }),
+        any::<(WindowId, String, Pixels, Pixels, NodeId)>().prop_map(
+            |(id, title, width, height, root_node)| Command::OpenWindow {
+                id,
+                options: WindowOptions { title, width, height },
+                root_node,
+            }
+        ),
+        any::<WindowId>().prop_map(|id| Command::CloseWindow { id }),
+        any::<(WindowId, String)>()
+            .prop_map(|(id, title)| Command::SetWindowTitle { id, title }),
+        Just(Command::Quit),
+    ];
+    Event => prop_oneof![
+        (
+            any::<NodeId>(),
+            one_of(ClickSource::ALL),
+            any::<(Pixels, Pixels)>(),
+            any::<Modifiers>(),
+            any::<ClickCount>(),
+        )
+            .prop_map(|(node, source, (x, y), modifiers, count)| Event::Click {
+                node,
+                source,
+                position: Position { x, y },
+                modifiers,
+                count,
+            }),
+        any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
+        any::<WindowId>().prop_map(|id| Event::WindowClosed { id }),
+        any::<(WindowId, String)>().prop_map(|(id, message)| Event::StartFailed {
+            failure: StartFailure::WindowNotOpened { id, message },
+        }),
+        any::<String>().prop_map(|message| Event::StartFailed {
+            failure: StartFailure::FontNotLoaded { message },
+        }),
+    ];
+}
+
+fn batch<A>(messages: Vec<A>) -> Batch<A> {
+    Batch {
+        messages,
+        skipped: Vec::new(),
+    }
+}
+
+/// One change of a batch: put a byte at a place, and cut the batch after a place.
+fn change(mut bytes: Vec<u8>, at: prop::sample::Index, byte: u8, cut: Option<usize>) -> Vec<u8> {
+    let at = at.index(bytes.len());
+    bytes[at] = byte;
+    if let Some(cut) = cut {
+        bytes.truncate(cut);
+    }
+    bytes
+}
+
+proptest! {
+    #[test]
+    fn a_batch_of_commands_round_trips(commands in vec(any::<Command>(), 0..20)) {
+        let bytes = encode_commands(&commands);
+        let decoded = decode_commands(&bytes);
+
+        prop_assert_eq!(&decoded, &Ok(batch(commands)));
+        // `==` says that 0.0 and -0.0 are equal, and the bytes do not.
+        prop_assert_eq!(encode_commands(&decoded.unwrap().messages), bytes);
+    }
+
+    #[test]
+    fn a_batch_of_events_round_trips(events in vec(any::<Event>(), 0..20)) {
+        let bytes = encode_events(&events);
+        let decoded = decode_events(&bytes);
+
+        prop_assert_eq!(&decoded, &Ok(batch(events)));
+        prop_assert_eq!(encode_events(&decoded.unwrap().messages), bytes);
+    }
+
+    #[test]
+    fn each_cut_off_batch_gives_an_error(
+        commands in vec(any::<Command>(), 1..5),
+        cut in any::<prop::sample::Index>(),
+    ) {
+        let bytes = encode_commands(&commands);
+        let cut = cut.index(bytes.len());
+
+        let is_typed = matches!(
+            decode_commands(&bytes[..cut]),
+            Err(ProtocolError::CutOff { .. } | ProtocolError::LengthTooLarge { .. })
+        );
+        prop_assert!(is_typed);
+    }
+
+    #[test]
+    fn a_changed_batch_never_makes_the_decoder_panic(
+        commands in vec(any::<Command>(), 1..5),
+        at in any::<prop::sample::Index>(),
+        byte in any::<u8>(),
+        cut in prop::option::of(0_usize..200),
+    ) {
+        let bytes = change(encode_commands(&commands), at, byte, cut);
+
+        if let Ok(decoded) = decode_commands(&bytes) {
+            prop_assert!(decoded.messages.len() + decoded.skipped.len() <= commands.len());
+        }
+    }
+
+    #[test]
+    fn random_bytes_after_the_header_never_make_the_decoder_panic(
+        count in 0_u32..4,
+        code in 0_u16..0x34,
+        payload in vec(any::<u8>(), 0..64),
+        rest in vec(any::<u8>(), 0..32),
+    ) {
+        let mut bytes = b"G4SC\x01\0\0\0".to_vec();
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&code.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(&rest);
+
+        let _ = decode_commands(&bytes);
+    }
+
+    #[test]
+    fn random_bytes_never_make_the_decoder_panic(bytes in vec(any::<u8>(), 0..64)) {
+        prop_assert!(decode_commands(&bytes).is_err());
+    }
+}
+
+#[test]
+fn the_number_types_accept_only_the_numbers_of_their_range() {
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(Pixels::new(value), None);
+        assert_eq!(Rems::new(value), None);
+        assert_eq!(Fraction::new(value), None);
+        assert_eq!(FlexFactor::new(value), None);
+    }
+    assert_eq!(FlexFactor::new(-1.0), None);
+    assert_eq!(FlexFactor::new(1.5).map(FlexFactor::value), Some(1.5));
+    assert_eq!(Pixels::new(-1.0).map(Pixels::value), Some(-1.0));
+    assert_eq!(ChildIndex::new(ChildIndex::MAX + 1), None);
+    assert_eq!(ClickCount::new(2).map(ClickCount::value), Some(2));
+}
+
+#[test]
+fn listeners_contain_the_events_that_were_given() {
+    assert!(Listeners::new(&[EventKind::Click]).contains(EventKind::Click));
+    assert!(!Listeners::default().contains(EventKind::Click));
+}
+
+#[test]
+fn an_error_says_what_is_wrong_and_where() {
+    let error = ProtocolError::UnknownCode {
+        kind: CodeKind::NodeKind,
+        code: 9,
+        position: 26,
+    };
+
+    assert_eq!(
+        error.to_string(),
+        "NodeKind has the unknown code 9 at byte 26"
+    );
+}
