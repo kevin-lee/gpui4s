@@ -22,9 +22,3 @@ type ChildIndex = ChildIndex.Type
 object ChildIndex extends InlinedNumericMin[Int], CatsEqShow[Int] {
   override inline def minValue: Int = 0
 }
-
-/** The number of clicks that follow each other. A double click has 2. */
-type ClickCount = ClickCount.Type
-object ClickCount extends InlinedNumericMin[Int], CatsEqShow[Int] {
-  override inline def minValue: Int = 0
-}

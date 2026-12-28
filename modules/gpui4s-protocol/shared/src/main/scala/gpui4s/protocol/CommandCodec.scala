@@ -1,6 +1,7 @@
 package gpui4s.protocol
 
 import cats.syntax.all.*
+import gpui4s.core.WindowOptions
 
 /** The codec of a batch of commands. In an app, Scala encodes and the Rust shim decodes.
   * Both functions are pure, and `decode` does not throw.

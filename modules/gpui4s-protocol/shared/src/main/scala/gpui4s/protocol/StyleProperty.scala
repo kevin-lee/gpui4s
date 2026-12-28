@@ -60,6 +60,49 @@ object StyleProperty {
    */
   given stylePropertyEq: Eq[StyleProperty]     = Eq.fromUniversalEquals
   given stylePropertyShow: Show[StyleProperty] = Show.fromToString
+
+  extension (property: StyleProperty) {
+    def name: StylePropertyName = property match {
+      case StyleProperty.Display(_) => StylePropertyName.Display
+      case StyleProperty.FlexDirection(_) => StylePropertyName.FlexDirection
+      case StyleProperty.FlexWrap(_) => StylePropertyName.FlexWrap
+      case StyleProperty.FlexGrow(_) => StylePropertyName.FlexGrow
+      case StyleProperty.FlexShrink(_) => StylePropertyName.FlexShrink
+      case StyleProperty.FlexBasis(_) => StylePropertyName.FlexBasis
+      case StyleProperty.AlignItems(_) => StylePropertyName.AlignItems
+      case StyleProperty.AlignSelf(_) => StylePropertyName.AlignSelf
+      case StyleProperty.AlignContent(_) => StylePropertyName.AlignContent
+      case StyleProperty.JustifyContent(_) => StylePropertyName.JustifyContent
+      case StyleProperty.Width(_) => StylePropertyName.Width
+      case StyleProperty.Height(_) => StylePropertyName.Height
+      case StyleProperty.MinWidth(_) => StylePropertyName.MinWidth
+      case StyleProperty.MinHeight(_) => StylePropertyName.MinHeight
+      case StyleProperty.MaxWidth(_) => StylePropertyName.MaxWidth
+      case StyleProperty.MaxHeight(_) => StylePropertyName.MaxHeight
+      case StyleProperty.PaddingTop(_) => StylePropertyName.PaddingTop
+      case StyleProperty.PaddingRight(_) => StylePropertyName.PaddingRight
+      case StyleProperty.PaddingBottom(_) => StylePropertyName.PaddingBottom
+      case StyleProperty.PaddingLeft(_) => StylePropertyName.PaddingLeft
+      case StyleProperty.MarginTop(_) => StylePropertyName.MarginTop
+      case StyleProperty.MarginRight(_) => StylePropertyName.MarginRight
+      case StyleProperty.MarginBottom(_) => StylePropertyName.MarginBottom
+      case StyleProperty.MarginLeft(_) => StylePropertyName.MarginLeft
+      case StyleProperty.ColumnGap(_) => StylePropertyName.ColumnGap
+      case StyleProperty.RowGap(_) => StylePropertyName.RowGap
+      case StyleProperty.BorderTopWidth(_) => StylePropertyName.BorderTopWidth
+      case StyleProperty.BorderRightWidth(_) => StylePropertyName.BorderRightWidth
+      case StyleProperty.BorderBottomWidth(_) => StylePropertyName.BorderBottomWidth
+      case StyleProperty.BorderLeftWidth(_) => StylePropertyName.BorderLeftWidth
+      case StyleProperty.TopLeftRadius(_) => StylePropertyName.TopLeftRadius
+      case StyleProperty.TopRightRadius(_) => StylePropertyName.TopRightRadius
+      case StyleProperty.BottomRightRadius(_) => StylePropertyName.BottomRightRadius
+      case StyleProperty.BottomLeftRadius(_) => StylePropertyName.BottomLeftRadius
+      case StyleProperty.Background(_) => StylePropertyName.Background
+      case StyleProperty.BorderColor(_) => StylePropertyName.BorderColor
+      case StyleProperty.TextColor(_) => StylePropertyName.TextColor
+      case StyleProperty.TextSize(_) => StylePropertyName.TextSize
+    }
+  }
 }
 
 /** The name of a property of a style. `code` is its number in the protocol. */
