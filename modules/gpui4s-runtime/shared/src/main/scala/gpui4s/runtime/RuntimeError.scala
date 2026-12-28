@@ -3,6 +3,7 @@ package gpui4s.runtime
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
+import gpui4s.core.Key
 import gpui4s.protocol.*
 
 /** The function of an app that threw an exception. */
@@ -81,6 +82,11 @@ enum RuntimeError {
   /** A function of the app threw an exception. */
   case AppFailed(function: AppFunction, cause: Throwable)
 
+  /** 2 or more children of the node `parent` have the same key. The first one keeps it, and the others match by their
+    * position. The runtime reports it when the duplicate appears, and not again while it stays.
+    */
+  case DuplicateKey(parent: NodeId, key: Key)
+
   /** An effect of `Cmd.effect` failed. */
   case EffectFailed(cause: Throwable)
 }
@@ -100,6 +106,8 @@ object RuntimeError {
       case RuntimeError.StartFailed(failure) => StartError.startFailureMessage(failure)
       case RuntimeError.BatchRejected(error) => error.message
       case RuntimeError.AppFailed(function, cause) => s"${function.show} of the app failed: ${cause.toString}"
+      case RuntimeError.DuplicateKey(parent, key) =>
+        s"2 or more children of the node ${parent.show} have the key ${key.show}. Only the first one keeps it"
       case RuntimeError.EffectFailed(cause) => s"An effect failed: ${cause.toString}"
     }
   }

@@ -42,6 +42,10 @@ object RuntimeSpec extends Properties {
     example("Cmd.quit after WindowClosed in the same batch sends nothing", testQuitAfterClose),
     example("50000 effects that finish at once do not overflow the stack", testEffectChain),
     example("a tree with 100000 levels does not overflow the stack", testDeepTree),
+    example("rows with keys and memos: the nodes keep their IDs and get their clicks after a move", testRows),
+    example("a duplicate key goes to onError once, in the first view and in a later one", testDuplicateKey),
+    example("an exception in the function of a memo is reported as one of view, and the old tree stays", testMemoFails),
+    example("an exception in the function of a memo of the first view stops the start", testFirstMemoFails),
   )
 
   private val main: WindowId         = WindowId(1L)
@@ -536,6 +540,106 @@ object RuntimeSpec extends Properties {
         nodes ==== depth + 2,
         texts(app.backend) ==== List("end"),
         app.backend.tree.nodes.size ==== 2,
+      )
+    )
+  }
+
+  /** The model has the rows and the messages of the clicks. A click on a row sends its place and its name. */
+  def testRows: Result = {
+    final case class Model(rows: List[String], clicks: List[(Int, String)])
+    enum Msg {
+      case Reverse
+      case Click(index: Int, row: String)
+    }
+    val renders                            = new java.util.concurrent.atomic.AtomicInteger(0)
+    def row(name: String): Element[String] = {
+      val _ = renders.incrementAndGet()
+      button(name).onClick(name)
+    }
+    val app                                = open(
+      simple[Model, Msg](Model(List("a", "b", "c"), List.empty)) {
+        case (Msg.Reverse, model) => (model.copy(rows = model.rows.reverse), Cmd.none)
+        case (Msg.Click(index, row), model) => (model.copy(clicks = (index, row) :: model.clicks), Cmd.none)
+      } { model =>
+        div(
+          button("reverse").onClick(Msg.Reverse),
+          div(model.rows.zipWithIndex.map {
+            case (name, index) =>
+              memo(name)(row).map(Msg.Click(index, _)).key(Key.from(name).getOrElse(Key("no name")))
+          }*),
+          text(model.clicks.map { case (index, row) => s"${index.show}$row" }.mkString(",")),
+        )
+      }
+    )
+    val before                             = buttons(app.backend, "a")
+    clickButton(app.backend, "a")
+    clickButton(app.backend, "reverse")
+    val after                              = buttons(app.backend, "a")
+    clickButton(app.backend, "a")
+    Result.all(
+      List(
+        noErrors(app),
+        before.length ==== 1,
+        after ==== before,
+        texts(app.backend) ==== List("reverse", "c", "b", "a", "2a,0a"),
+        renders.get ==== 3,
+      )
+    )
+  }
+
+  /** The last child has the key of its neighbour in the views 0 and 1, and the key of the button in the view 3. */
+  def testDuplicateKey: Result = {
+    def lastKey(model: Int): Int       = model match {
+      case 0 | 1 => 1
+      case 3 => 0
+      case _ => 2
+    }
+    def view(model: Int): Element[Int] =
+      div(button("next").onClick(1).key(0), text("a").key(1), text(model.show).key(lastKey(model)))
+    val app   = startWith(simple[Int, Int](0)((msg, model) => (model + msg, Cmd.none))(view))(identity)
+    val first = app.errors.toList
+    List.fill(3)("next").foreach(clickButton(app.backend, _))
+    val root  = NodeId(1L)
+    Result.all(
+      List(
+        first ==== List(RuntimeError.DuplicateKey(root, Key.Number(1L))),
+        app.errors.toList ==== first ::: List(RuntimeError.DuplicateKey(root, Key.Number(0L))),
+        texts(app.backend) ==== List("next", "a", "3"),
+      )
+    )
+  }
+
+  private def failingMemo(first: Int): Program[Id, Int, Int] =
+    simple[Int, Int](first)((msg, model) => (model + msg, Cmd.none)) { model =>
+      div(
+        button("next").onClick(1),
+        memo(model)(n => if (n === 1) sys.error("memo") else text(n.show)),
+      )
+    }
+
+  def testMemoFails: Result = {
+    val app    = open(failingMemo(0))
+    clickButton(app.backend, "next")
+    val old    = texts(app.backend)
+    val errors = app.errors.toList.map(_.message)
+    clickButton(app.backend, "next")
+    Result.all(
+      List(
+        old ==== List("next", "0"),
+        errors ==== List("View of the app failed: java.lang.RuntimeException: memo"),
+        app.errors.toList.length ==== 1,
+        texts(app.backend) ==== List("next", "2"),
+      )
+    )
+  }
+
+  def testFirstMemoFails: Result = {
+    val app = startWith(failingMemo(1))(identity)
+    Result.all(
+      List(
+        app.started.leftMap(_.message) ====
+          Left("The view function failed for the first model: java.lang.RuntimeException: memo"),
+        app.backend.batches ==== 0,
       )
     )
   }

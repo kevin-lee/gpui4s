@@ -1,234 +1,438 @@
 package gpui4s.runtime
 
-import cats.data.{AndThen, Chain}
+import cats.data.AndThen
 import cats.syntax.all.*
 import gpui4s.core.*
 import gpui4s.protocol.*
 
 import scala.annotation.tailrec
 
-/** The click handlers of a rendered tree, by node. The handlers never go to the backend.
+/** The tree that the backend has now, with the ID of each node.
   *
+  * @param node   the root. The protocol cannot change the root of a window, so a root that is a text goes into a `Div`
+  * @param nextId the ID of the next node. An ID is never used again
   * @author Kevin Lee
   * @since 2026-12-29
   */
-final private[gpui4s] case class HandlerTable[Msg](clicks: Map[NodeId, ClickEvent => Option[Msg]])
-private[gpui4s] object HandlerTable {
+final private[gpui4s] case class RenderedTree[Msg](node: Rendered[Msg], nextId: Long)
 
-  def empty[Msg]: HandlerTable[Msg] = HandlerTable(Map.empty)
-
-  extension [Msg](table: HandlerTable[Msg]) {
-    def click(id: NodeId): Option[ClickEvent => Option[Msg]] = table.clicks.get(id)
-
-    def withClick(id: NodeId, handler: Option[ClickEvent => Option[Msg]]): HandlerTable[Msg] =
-      HandlerTable(table.clicks.updatedWith(id)(_ => handler))
-
-    def without(ids: List[NodeId]): HandlerTable[Msg] = HandlerTable(table.clicks -- ids)
-  }
-}
-
-/** What the backend shows for one node. */
-private[gpui4s] enum RenderedNode {
-  case Div(style: Style, listeners: Set[EventKind], children: Vector[NodeId])
-  case Text(content: String)
-}
-
-/** The tree that the backend has now, with the ID of each node.
+/** The diff: it compares an element with the tree of the backend, and gives the commands that change the tree.
   *
-  * The nodes are in a table and not inside each other, so no function needs recursion.
-  *
-  * @param root     always a `Div`. The protocol cannot change the root of a window, so a root that is a text goes into a
-  *                 `Div`
-  * @param nextId   the ID of the next node. An ID is never used again
+  * An element can have a great depth, so each function is a loop, and the work that waits is in data.
   */
-final private[gpui4s] case class RenderedTree[Msg](
-  root: NodeId,
-  nodes: Map[NodeId, RenderedNode],
-  handlers: HandlerTable[Msg],
-  nextId: Long,
-)
 private[gpui4s] object RenderedTree {
 
-  /** The new tree, and the commands that make it. */
-  final case class Rendering[Msg](tree: RenderedTree[Msg], commands: List[Command])
+  /** The new tree, the commands that make it, and the problems of the element. */
+  final case class Rendering[Msg](tree: RenderedTree[Msg], commands: List[Command], errors: List[RuntimeError])
+
+  extension [Msg](tree: RenderedTree[Msg]) {
+    def root: NodeId                                         = tree.node.id
+    def click(id: NodeId): Option[ClickEvent => Option[Msg]] = tree.node.click(id)
+  }
 
   private val Root: NodeId = NodeId(1L)
 
-  /** Makes a tree for the first element. The caller opens a window with the root. */
-  def create[Msg](element: Element[Msg]): Rendering[Msg] = {
-    val start = RenderedTree[Msg](Root, Map.empty, HandlerTable.empty, Root.value + 1L)
-    run(Work(start, Chain.empty), List(Task.Create(Root, rootShape(element), none)))
-  }
+  /** Makes a tree for the first element. The caller opens a window with the root.
+    *
+    * It calls the functions of the memos, and they can throw.
+    */
+  def create[Msg](element: Element[Msg]): Rendering[Msg] =
+    renderRoot(none, element, Out(Root.value + 1L, List.empty, List.empty))
 
   /** Changes the tree to show `element`.
     *
-    * It matches children by their position. A node keeps its ID when the element at its position has the same kind.
-    * If not, the node is removed and a new node takes its place.
+    * A child with a key matches the child that had the same key. A child with no key matches by its position among the
+    * children with no key. A node keeps its ID when the matching element has the same kind. If not, the node is removed
+    * and a new node takes its place.
+    *
+    * It calls the function of a memo only when no equal memo was at its place. The functions can throw.
     */
   def update[Msg](tree: RenderedTree[Msg], element: Element[Msg]): Rendering[Msg] =
-    run(Work(tree, Chain.empty), List(Task.Update(tree.root, rootShape(element))))
+    renderRoot(tree.node.some, element, Out(tree.nextId, List.empty, List.empty))
 
-  /** An element with its handlers changed to the message type of the app. */
-  private enum Pending[Msg] {
-    case Of[A, Msg](element: Element[A], toMsg: AndThen[A, Msg]) extends Pending[Msg]
+  /** What the loop made until now. The last command and the last error come first. */
+  final private case class Out(nextId: Long, commands: List[Command], errors: List[RuntimeError])
+  private object Out {
+    extension (out: Out) {
+      def add(commands: List[Command]): Out =
+        if (commands.isEmpty) out else out.copy(commands = commands reverse_::: out.commands)
+    }
   }
 
-  /** One level of an element, with no `Mapped`. */
-  private enum Shape[Msg] {
-    case Div(style: Style, handler: Option[ClickEvent => Option[Msg]], children: List[Pending[Msg]])
+  // The elements
+
+  /** An element without its `Mapped` and `Keyed` levels. */
+  sealed private trait Core[Msg]
+
+  final private case class MemoCore[D, A, Msg](memo: Element.Memo[D, A], toMsg: AndThen[A, Msg]) extends Core[Msg]
+
+  /** An element that is a node. */
+  private enum NodeCore[Msg] extends Core[Msg] {
+    case Div(style: Style, handler: Option[ClickEvent => Option[Msg]], children: Children[Msg])
     case Text(content: String)
   }
 
-  private def shapeOf[Msg](pending: Pending[Msg]): Shape[Msg] = pending match {
-    case Pending.Of(element, toMsg) => shape(element, toMsg)
+  private enum Children[Msg] {
+    case Of[A, Msg](elements: List[Element[A]], toMsg: AndThen[A, Msg]) extends Children[Msg]
   }
 
-  /** `AndThen` composes the functions of many `Mapped` levels without a deep call. */
+  final private case class Peeled[Msg](key: Option[Key], core: Core[Msg])
+
+  /** `AndThen` composes the functions of many `Mapped` levels without a deep call. The first key is the outer one. */
   @tailrec
-  private def shape[A, Msg](element: Element[A], toMsg: AndThen[A, Msg]): Shape[Msg] = element match {
-    case Element.Mapped(inner, f) => shape(inner, AndThen(f).andThen(toMsg))
-    case Element.Text(content) => Shape.Text(content)
-    case Element.Div(style, handler, children) =>
-      Shape.Div(style, handler.map(_.andThen(_.map(toMsg))), children.map(Pending.Of(_, toMsg)))
-  }
-
-  private def rootShape[Msg](element: Element[Msg]): Shape[Msg] =
-    shape(element, AndThen(identity[Msg])) match {
-      case root @ Shape.Div(_, _, _) => root
-      case Shape.Text(content) =>
-        Shape.Div(Style.empty, none, List(Pending.Of(Element.Text(content), AndThen(identity[Msg]))))
+  private def peel[A, Msg](element: Element[A], toMsg: AndThen[A, Msg], key: Option[Key]): Peeled[Msg] =
+    element match {
+      case Element.Mapped(inner, f) => peel(inner, AndThen(f).andThen(toMsg), key)
+      case Element.Keyed(innerKey, inner) => peel(inner, toMsg, key.orElse(innerKey.some))
+      case Element.Text(content) => Peeled(key, NodeCore.Text(content))
+      case Element.Div(style, handler, children) =>
+        Peeled(key, NodeCore.Div(style, handler.map(_.andThen(_.map(toMsg))), Children.Of(children, toMsg)))
+      case memo @ Element.Memo(_, _, _, _) => Peeled(key, MemoCore(memo, toMsg))
     }
 
-  final private case class Place(parent: NodeId, index: ChildIndex)
-
-  private enum Task[Msg] {
-    case Create(id: NodeId, shape: Shape[Msg], place: Option[Place])
-    case Update(id: NodeId, shape: Shape[Msg])
+  private def peelAll[Msg](children: Children[Msg]): List[Peeled[Msg]] = children match {
+    case Children.Of(elements, toMsg) => elements.map(peel(_, toMsg, none))
   }
 
-  final private case class Work[Msg](tree: RenderedTree[Msg], commands: Chain[Command])
+  private def identityOf[A]: AndThen[A, A] = AndThen(identity[A])
+
+  // The memos
+
+  /** The memos around a node that must render again, from the inner one to the outer one. */
+  private enum Layers[A, Msg] {
+    case End[Msg]() extends Layers[Msg, Msg]
+    case Memo[D, A, B, Msg](site: MemoSite[D], dependency: D, toMsg: AndThen[A, B], outer: Layers[B, Msg])
+        extends Layers[A, Msg]
+  }
 
   @tailrec
-  private def run[Msg](work: Work[Msg], tasks: List[Task[Msg]]): Rendering[Msg] = tasks match {
-    case Nil => Rendering(work.tree, work.commands.toList)
-    case task :: rest =>
-      val (next, more) = step(work, task)
-      run(next, more ::: rest)
+  private def close[A, Msg](rendered: Rendered[A], layers: Layers[A, Msg]): Rendered[Msg] = layers match {
+    case Layers.End() => rendered
+    case Layers.Memo(site, dependency, toMsg, outer) =>
+      close(Rendered.Memo(rendered.id, site, dependency, rendered, toMsg), outer)
   }
 
-  private def step[Msg](work: Work[Msg], task: Task[Msg]): (Work[Msg], List[Task[Msg]]) = task match {
-    case Task.Create(id, Shape.Text(content), place) =>
-      val commands = List(Command.CreateNode(id, NodeKind.Text), Command.SetText(id, content))
-      (put(work, id, RenderedNode.Text(content), none, commands ::: insert(id, place)), List.empty)
+  /** What the diff does with one element. */
+  private enum Resolved[Msg] {
 
-    case Task.Create(id, Shape.Div(style, handler, children), place) =>
-      val events   = listeners(handler)
-      val commands =
-        Command.CreateNode(id, NodeKind.Div) ::
-          StyleProperties.commands(id, Style.empty, style) :::
-          Option.when(events.nonEmpty)(Command.SetListeners(id, events)).toList
-      val plan     = planChildren(work.tree, id, Vector.empty, children.map(shapeOf))
-      val node     = RenderedNode.Div(style, events, plan.ids)
-      (
-        put(work.copy(tree = plan.tree), id, node, handler, commands ::: insert(id, place)),
-        plan.tasks,
-      )
+    /** An equal memo was at the same place, so there is nothing below it to do. */
+    case Reused(rendered: Rendered[Msg])
 
-    case Task.Update(id, shape) =>
-      (work.tree.nodes.get(id), shape) match {
-        case (Some(RenderedNode.Div(oldStyle, oldEvents, oldChildren)), Shape.Div(style, handler, children)) =>
-          val events   = listeners(handler)
-          val plan     = planChildren(work.tree, id, oldChildren, children.map(shapeOf))
-          val commands =
-            StyleProperties.commands(id, oldStyle, style) :::
-              Option.when(events =!= oldEvents)(Command.SetListeners(id, events)).toList :::
-              plan.removals
-          val node     = RenderedNode.Div(style, events, plan.ids)
-          (put(work.copy(tree = plan.tree), id, node, handler, commands), plan.tasks)
+    /** `old` is a node of the same kind and not a memo. */
+    case Changed[A, Msg](core: NodeCore[A], old: Option[Rendered[Any]], layers: Layers[A, Msg]) extends Resolved[Msg]
+  }
 
-        case (Some(RenderedNode.Text(old)), Shape.Text(content)) =>
-          val commands = Option.when(old =!= content)(Command.SetText(id, content)).toList
-          (put(work, id, RenderedNode.Text(content), none, commands), List.empty)
+  /** Calls the functions of the memos that changed, until the kind of the node is known. */
+  @tailrec
+  private def resolve[A, Msg](core: Core[A], old: Option[Rendered[Any]], layers: Layers[A, Msg]): Resolved[Msg] =
+    core match {
+      case MemoCore(memo, toMsg) =>
+        old.flatMap(previousMemo(memo, _)) match {
+          case Some(previous) if memo.dependencyEq.eqv(previous.dependency, memo.dependency) =>
+            Resolved.Reused(
+              close(Rendered.Memo(previous.nodeId, previous.site, previous.dependency, previous.inner, toMsg), layers)
+            )
+          case Some(_) | None =>
+            val inner = peel(memo.render(memo.dependency), identityOf, none).core
+            resolve(inner, old.map(withoutMemo), Layers.Memo(memo.site, memo.dependency, toMsg, layers))
+        }
+      case node: NodeCore[A] =>
+        Resolved.Changed(node, old.map(withoutMemos).filter(isSameKind(_, node)), layers)
+    }
 
-        /* `planChildren` makes an update only for a node of the same kind, and the root is always a `Div`. */
-        case (Some(RenderedNode.Div(_, _, _)), Shape.Text(_)) | (Some(RenderedNode.Text(_)), Shape.Div(_, _, _)) |
-             (None, _) =>
-          (work, List.empty)
+  /** The memo of the same call of `memo` at this node.
+    *
+    * The cast is correct, because one place in the source code gives one type for the dependency. The macro of
+    * [[gpui4s.core.MemoSite]] does not accept a place where the type is a type parameter.
+    */
+  @SuppressWarnings(Array("org.wartremover.warts.AsInstanceOf"))
+  private def previousMemo[D, A](memo: Element.Memo[D, A], old: Rendered[Any]): Option[Rendered.Memo[D, A, Any]] =
+    old match {
+      case previous @ Rendered.Memo(_, site, _, _, _) if memo.site.isSamePlace(site) =>
+        previous.asInstanceOf[Rendered.Memo[D, A, Any]].some // scalafix:ok
+      case Rendered.Memo(_, _, _, _, _) | Rendered.Div(_, _, _, _, _) | Rendered.Text(_, _) => none
+    }
+
+  private def withoutMemo(rendered: Rendered[Any]): Rendered[Any] = rendered match {
+    case Rendered.Memo(_, _, _, inner, _) => inner
+    case Rendered.Div(_, _, _, _, _) | Rendered.Text(_, _) => rendered
+  }
+
+  @tailrec
+  private def withoutMemos(rendered: Rendered[Any]): Rendered[Any] = rendered match {
+    case Rendered.Memo(_, _, _, inner, _) => withoutMemos(inner)
+    case Rendered.Div(_, _, _, _, _) | Rendered.Text(_, _) => rendered
+  }
+
+  private def isSameKind[Msg](rendered: Rendered[Any], core: NodeCore[Msg]): Boolean = (rendered, core) match {
+    case (Rendered.Div(_, _, _, _, _), NodeCore.Div(_, _, _)) | (Rendered.Text(_, _), NodeCore.Text(_)) => true
+    case (Rendered.Div(_, _, _, _, _), NodeCore.Text(_)) | (Rendered.Text(_, _), NodeCore.Div(_, _, _)) |
+         (Rendered.Memo(_, _, _, _, _), _) =>
+      false
+  }
+
+  // The loop
+
+  final private case class Place(parent: NodeId, index: Int)
+
+  /** An element that has its node. */
+  private enum Planned[Msg] {
+    case Done(rendered: Rendered[Msg])
+
+    /** `place` is there for a new node. */
+    case Visit[A, Msg](
+      id: NodeId,
+      core: NodeCore[A],
+      old: Option[Rendered[Any]],
+      place: Option[Place],
+      layers: Layers[A, Msg],
+    ) extends Planned[Msg]
+  }
+
+  /** A `Div` whose children are not complete. `P` is the type of the messages around its memos. */
+  final private case class Open[Msg, P, R](
+    id: NodeId,
+    style: Style,
+    handler: Option[ClickEvent => Option[Msg]],
+    keys: List[ChildKey],
+    layers: Layers[Msg, P],
+    outer: Outer[P, R],
+  )
+
+  /** What is around a `Div`. `R` is the type of the messages of the root. */
+  private enum Outer[P, R] {
+    case Window[R]() extends Outer[R, R]
+
+    /** `done` has the children before the `Div`, the last one first. */
+    case Parent[P, Q, R](open: Open[P, Q, R], waiting: List[Planned[P]], done: List[Rendered[P]]) extends Outer[P, R]
+  }
+
+  private def renderRoot[Msg](old: Option[Rendered[Msg]], element: Element[Msg], out: Out): Rendering[Msg] =
+    resolve(peel(element, identityOf[Msg], none).core, old, Layers.End()) match {
+      case Resolved.Reused(rendered) => toRendering(rendered, out)
+      case Resolved.Changed(core, _, layers) =>
+        /* The old root is always a `Div`, also when the kind of the element is `Text`. */
+        openRoot(rootOf(core), old.map(withoutMemos), layers, out)
+    }
+
+  private def rootOf[A](core: NodeCore[A]): NodeCore[A] = core match {
+    case NodeCore.Text(content) =>
+      NodeCore.Div(Style.empty, none, Children.Of(List(Element.Text(content)), identityOf[A]))
+    case NodeCore.Div(_, _, _) => core
+  }
+
+  private def openRoot[A, Msg](
+    core: NodeCore[A],
+    old: Option[Rendered[Any]],
+    layers: Layers[A, Msg],
+    out: Out,
+  ): Rendering[Msg] = {
+    val visit = new Planned.Visit(Root, core, old, none, layers)
+    enter(visit, Outer.Window(), out) match {
+      case Entered.Leaf(rendered, next) => toRendering(rendered, next)
+      case Entered.Inside(open, waiting, next) => run(open, waiting, List.empty, next)
+    }
+  }
+
+  private def toRendering[Msg](node: Rendered[Msg], out: Out): Rendering[Msg] =
+    Rendering(RenderedTree(node, out.nextId), out.commands.reverse, out.errors.reverse)
+
+  /** Goes through the tree from the root down, and from the first child to the last. A `Div` is complete after its last
+    * child.
+    */
+  @tailrec
+  private def run[Msg, P, R](
+    open: Open[Msg, P, R],
+    waiting: List[Planned[Msg]],
+    done: List[Rendered[Msg]],
+    out: Out,
+  ): Rendering[R] = waiting match {
+    case Nil =>
+      val div = close(Rendered.Div(open.id, open.style, open.handler, open.keys, done.reverse), open.layers)
+      open.outer match {
+        case Outer.Window() => toRendering(div, out)
+        case Outer.Parent(parent, next, before) => run(parent, next, div :: before, out)
+      }
+    case Planned.Done(rendered) :: rest => run(open, rest, rendered :: done, out)
+    case (visit @ Planned.Visit(_, _, _, _, _)) :: rest =>
+      enter(visit, Outer.Parent(open, rest, done), out) match {
+        case Entered.Leaf(rendered, next) => run(open, rest, rendered :: done, next)
+        case Entered.Inside(inner, children, next) => run(inner, children, List.empty, next)
       }
   }
 
-  private def put[Msg](
-    work: Work[Msg],
-    id: NodeId,
-    node: RenderedNode,
-    handler: Option[ClickEvent => Option[Msg]],
-    commands: List[Command],
-  ): Work[Msg] =
-    Work(
-      work.tree.copy(nodes = work.tree.nodes.updated(id, node), handlers = work.tree.handlers.withClick(id, handler)),
-      work.commands ++ Chain.fromSeq(commands),
-    )
+  private enum Entered[P, R] {
+    case Leaf(rendered: Rendered[P], out: Out)
+    case Inside[Msg, P, R](open: Open[Msg, P, R], children: List[Planned[Msg]], out: Out) extends Entered[P, R]
+  }
+
+  /** Makes or changes one node, and plans its children. */
+  private def enter[A, P, R](visit: Planned.Visit[A, P], outer: Outer[P, R], out: Out): Entered[P, R] = {
+    val id = visit.id
+    visit.core match {
+      case NodeCore.Text(content) =>
+        val commands = visit.old match {
+          case Some(Rendered.Text(_, before)) =>
+            if (before === content) List.empty else List(Command.SetText(id, content))
+          case Some(Rendered.Div(_, _, _, _, _) | Rendered.Memo(_, _, _, _, _)) | None =>
+            Command.CreateNode(id, NodeKind.Text) :: Command.SetText(id, content) :: insert(id, visit.place)
+        }
+        Entered.Leaf(close(Rendered.Text(id, content), visit.layers), out.add(commands))
+
+      case NodeCore.Div(style, handler, children) =>
+        val events = listeners(handler)
+        visit.old match {
+          case Some(Rendered.Div(_, oldStyle, oldHandler, oldKeys, oldChildren)) =>
+            val listening = if (handler.isDefined === oldHandler.isDefined) List.empty else setListeners(id, events)
+            val changed   = out.add(StyleProperties.commands(id, oldStyle, style)).add(listening)
+            open(visit, style, handler, planChildren(id, oldChildren, oldKeys, peelAll(children), changed), outer)
+          case Some(Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _)) | None =>
+            val listening = if (handler.isEmpty) List.empty else setListeners(id, events)
+            val created   = out
+              .add(List(Command.CreateNode(id, NodeKind.Div)))
+              .add(StyleProperties.commands(id, Style.empty, style))
+              .add(listening)
+              .add(insert(id, visit.place))
+            open(visit, style, handler, planChildren(id, List.empty, List.empty, peelAll(children), created), outer)
+        }
+    }
+  }
+
+  private def open[A, P, R](
+    visit: Planned.Visit[A, P],
+    style: Style,
+    handler: Option[ClickEvent => Option[A]],
+    plan: ChildPlan[A],
+    outer: Outer[P, R],
+  ): Entered[P, R] =
+    Entered.Inside(Open(visit.id, style, handler, plan.keys, visit.layers, outer), plan.children, plan.out)
 
   private def insert(id: NodeId, place: Option[Place]): List[Command] =
-    place.map { case Place(parent, index) => Command.InsertChild(parent, index, id) }.toList
+    place.map { case Place(parent, index) => Command.InsertChild(parent, ChildIndex.unsafeFrom(index), id) }.toList
+
+  private def setListeners(id: NodeId, events: Set[EventKind]): List[Command] = List(Command.SetListeners(id, events))
 
   private def listeners[Msg](handler: Option[ClickEvent => Option[Msg]]): Set[EventKind] =
     handler.fold(Set.empty[EventKind])(_ => Set(EventKind.Click))
 
-  final private case class ChildPlan[Msg](
-    tree: RenderedTree[Msg],
-    ids: Vector[NodeId],
-    removals: List[Command],
-    tasks: List[Task[Msg]],
-  )
+  // The children of one node
 
-  /** Decides which children stay, go and come. All removals run before the first insertion, and the insertions run from
-    * the first place to the last. So each index is valid when the backend uses it.
+  final private case class ChildPlan[Msg](keys: List[ChildKey], children: List[Planned[Msg]], out: Out)
+
+  /** A child of the old tree, and its index there. */
+  final private case class OldChild(index: Int, rendered: Rendered[Any])
+
+  /** Decides which children stay, go, move and come.
+    *
+    * All removals run first. Then the children that stay move into their new order. Then the insertions run from the
+    * first place to the last. So each index is valid when the backend uses it.
     */
   private def planChildren[Msg](
-    tree: RenderedTree[Msg],
     parent: NodeId,
-    old: Vector[NodeId],
-    shapes: List[Shape[Msg]],
+    old: List[Rendered[Any]],
+    oldKeys: List[ChildKey],
+    elements: List[Peeled[Msg]],
+    out: Out,
   ): ChildPlan[Msg] = {
-    val (nextId, planned) = shapes.zipWithIndex.mapAccumulate(tree.nextId) {
-      case (nextId, (shape, index)) =>
-        old.lift(index).filter(id => tree.nodes.get(id).exists(sameKind(_, shape))) match {
-          case Some(id) => (nextId, (id, Task.Update(id, shape)))
-          case None =>
-            val id    = NodeId(nextId)
-            val place = Place(parent, ChildIndex.unsafeFrom(index))
-            (nextId + 1L, (id, Task.Create(id, shape, place.some)))
-        }
+    val oldChildren        = old.zipWithIndex.map { case (rendered, index) => OldChild(index, rendered) }
+    val matching           = matchChildren(parent, oldChildren, oldKeys, elements)
+    val resolved           = elements.zip(matching.old).map {
+      case (element, candidate) => (resolve(element.core, candidate.map(_.rendered), Layers.End[Msg]()), candidate)
     }
-    val ids               = planned.map { case (id, _) => id }.toVector
-    val kept              = ids.toSet
-    val removed           = old.filterNot(kept.contains).toList
-    val gone              = descendants(tree.nodes, removed, List.empty)
+    val kept               = resolved.flatMap {
+      case (Resolved.Reused(_) | Resolved.Changed(_, Some(_), _), candidate) => candidate.map(_.index).toList
+      case (Resolved.Changed(_, None, _), _) => List.empty
+    }.toArray
+    val isKept             = new Array[Boolean](oldChildren.length)
+    kept.foreach(index => isKept(index) = true)
+    val removals           =
+      if (kept.length === oldChildren.length)
+        List.empty
+      else
+        oldChildren.filterNot(child => isKept(child.index)).flatMap { child =>
+          List(Command.RemoveChild(parent, child.rendered.id), Command.RemoveNode(child.rendered.id))
+        }
+    val moves              = Moves.toSort(ranks(kept, isKept)).map { move =>
+      Command.MoveChild(parent, ChildIndex.unsafeFrom(move.from), ChildIndex.unsafeFrom(move.to))
+    }
+    val (nextId, children) = resolved.zipWithIndex.mapAccumulate(out.nextId) {
+      case (nextId, ((Resolved.Reused(rendered), _), _)) => (nextId, Planned.Done(rendered))
+      case (nextId, ((Resolved.Changed(core, Some(node), layers), _), _)) =>
+        (nextId, Planned.Visit(node.id, core, node.some, none, layers))
+      case (nextId, ((Resolved.Changed(core, None, layers), _), index)) =>
+        (nextId + 1L, Planned.Visit(NodeId(nextId), core, none, Place(parent, index).some, layers))
+    }
     ChildPlan(
-      tree.copy(nodes = tree.nodes -- gone, handlers = tree.handlers.without(gone), nextId = nextId),
-      ids,
-      removed.flatMap(id => List(Command.RemoveChild(parent, id), Command.RemoveNode(id))),
-      planned.map { case (_, task) => task },
+      matching.keys,
+      children,
+      out.add(removals).add(moves).copy(nextId = nextId, errors = matching.errors reverse_::: out.errors),
     )
   }
 
-  private def sameKind[Msg](node: RenderedNode, shape: Shape[Msg]): Boolean = (node, shape) match {
-    case (RenderedNode.Div(_, _, _), Shape.Div(_, _, _)) | (RenderedNode.Text(_), Shape.Text(_)) => true
-    case (RenderedNode.Div(_, _, _), Shape.Text(_)) | (RenderedNode.Text(_), Shape.Div(_, _, _)) => false
+  /** Changes the old indexes of the children that stay to their indexes after the removals. */
+  private def ranks(kept: Array[Int], isKept: Array[Boolean]): Array[Int] =
+    if (kept.length === isKept.length) {
+      kept
+    } else {
+      val before = isKept.scanLeft(0)((count, keeps) => if (keeps) count + 1 else count)
+      kept.map(before(_))
+    }
+
+  /** For each new child, its key and the old child at its place. */
+  final private case class Matching(keys: List[ChildKey], old: List[Option[OldChild]], errors: List[RuntimeError])
+
+  private def matchChildren[Msg](
+    parent: NodeId,
+    old: List[OldChild],
+    oldKeys: List[ChildKey],
+    elements: List[Peeled[Msg]],
+  ): Matching =
+    if (oldKeys.isEmpty && elements.forall(_.key.isEmpty))
+      Matching(List.empty, elements.zipAll(old.map(_.some), none, none).map { case (_, child) => child }, List.empty)
+    else if (hasSameKeys(oldKeys, elements))
+      Matching(oldKeys, old.map(_.some), List.empty)
+    else
+      matchByKey(parent, old, oldKeys, elements)
+
+  @tailrec
+  private def hasSameKeys[Msg](oldKeys: List[ChildKey], elements: List[Peeled[Msg]]): Boolean =
+    (oldKeys, elements) match {
+      case (Nil, Nil) => true
+      case (oldKey :: restKeys, element :: rest) =>
+        oldKey.declared === element.key && hasSameKeys(restKeys, rest)
+      case (Nil, _ :: _) | (_ :: _, Nil) => false
+    }
+
+  private def matchByKey[Msg](
+    parent: NodeId,
+    old: List[OldChild],
+    oldKeys: List[ChildKey],
+    elements: List[Peeled[Msg]],
+  ): Matching = {
+    val oldWithKeys = if (oldKeys.isEmpty) old.map((ChildKey.Absent, _)) else oldKeys.zip(old)
+    val byKey       = oldWithKeys.collect { case (ChildKey.Unique(key), child) => (key, child) }.toMap
+    val byPosition  = oldWithKeys.collect { case (ChildKey.Absent | ChildKey.Duplicate(_), child) => child }
+
+    val (_, keys) = elements.mapAccumulate(Set.empty[Key]) {
+      case (seen, element) =>
+        element.key match {
+          case Some(key) if seen.contains(key) => (seen, ChildKey.Duplicate(key))
+          case Some(key) => (seen + key, ChildKey.Unique(key))
+          case None => (seen, ChildKey.Absent)
+        }
+    }
+
+    val (_, matched) = keys.mapAccumulate(byPosition) {
+      case (waiting, ChildKey.Unique(key)) => (waiting, byKey.get(key))
+      case (waiting, ChildKey.Absent | ChildKey.Duplicate(_)) => (waiting.drop(1), waiting.headOption)
+    }
+
+    val reported = duplicates(oldKeys)
+    val errors   = duplicates(keys).filterNot(reported.contains).map(RuntimeError.DuplicateKey(parent, _))
+    Matching(keys, matched, errors)
   }
 
-  /** The given nodes and all nodes below them. */
-  @tailrec
-  private def descendants(nodes: Map[NodeId, RenderedNode], ids: List[NodeId], found: List[NodeId]): List[NodeId] =
-    ids match {
-      case Nil => found
-      case id :: rest =>
-        val children = nodes.get(id) match {
-          case Some(RenderedNode.Div(_, _, children)) => children.toList
-          case Some(RenderedNode.Text(_)) | None => List.empty
-        }
-        descendants(nodes, children ::: rest, id :: found)
-    }
+  private def duplicates(keys: List[ChildKey]): List[Key] =
+    keys.collect { case ChildKey.Duplicate(key) => key }.distinct
 
 }

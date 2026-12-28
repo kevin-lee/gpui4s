@@ -63,17 +63,27 @@ private[gpui4s] object Loop {
     errors: List[RuntimeError],
   )
 
-  /** The state before the window is open, and the commands that make the first tree and open the window. */
+  /** The state before the window is open.
+    *
+    * @param commands make the first tree and open the window
+    */
+  final case class Started[Model, Msg](
+    state: LoopState[Model, Msg],
+    commands: List[Command],
+    errors: List[RuntimeError],
+  )
+
   def start[F[*], Model, Msg](
     program: Program[F, Model, Msg],
     window: WindowOptions,
-  ): Either[Throwable, (LoopState[Model, Msg], List[Command])] = {
+  ): Either[Throwable, Started[Model, Msg]] = {
     val (model, _) = program.init
-    Either.catchNonFatal(program.view(model)).map { element =>
-      val rendering = RenderedTree.create(element)
-      (
+    // The functions of the memos are a part of `view`, and `create` calls them.
+    Either.catchNonFatal(RenderedTree.create(program.view(model))).map { rendering =>
+      Started(
         LoopState(Phase.Starting, model, rendering.tree),
         rendering.commands ::: List(Command.OpenWindow(MainWindow, window, rendering.tree.root)),
+        rendering.errors,
       )
     }
   }
@@ -88,16 +98,16 @@ private[gpui4s] object Loop {
     inbound: List[Inbound[Msg]],
   ): Step[F, Model, Msg] = {
     val start    = Progress[F, Model, Msg](state.phase, state.model, Rendered.Same, Cmd.none, Chain.empty)
-    val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree.handlers))
+    val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree))
     val next     = LoopState(progress.phase, progress.model, state.tree)
     (progress.phase, progress.rendered) match {
       case (Phase.Ended(_), _) | (_, Rendered.Same) =>
         Step(next, List.empty, progress.cmd, progress.errors.toList)
       case (Phase.Starting | Phase.Running, Rendered.Old) =>
-        Either.catchNonFatal(program.view(progress.model)) match {
-          case Right(element) =>
-            val rendering = RenderedTree.update(state.tree, element)
-            Step(next.copy(tree = rendering.tree), rendering.commands, progress.cmd, progress.errors.toList)
+        Either.catchNonFatal(RenderedTree.update(state.tree, program.view(progress.model))) match {
+          case Right(rendering) =>
+            val errors = progress.errors.toList ::: rendering.errors
+            Step(next.copy(tree = rendering.tree), rendering.commands, progress.cmd, errors)
           case Left(cause) =>
             val error = RuntimeError.AppFailed(AppFunction.View, cause)
             Step(next, List.empty, progress.cmd, progress.errors.append(error).toList)
@@ -135,13 +145,13 @@ private[gpui4s] object Loop {
     case Inbound.EffectFailed(cause) => List(Signal.OfError(RuntimeError.EffectFailed(cause)))
   }
 
-  private def handle[F[*], Model, Msg](program: Program[F, Model, Msg], handlers: HandlerTable[Msg])(
+  private def handle[F[*], Model, Msg](program: Program[F, Model, Msg], tree: RenderedTree[Msg])(
     progress: Progress[F, Model, Msg],
     signal: Signal[Msg],
   ): Progress[F, Model, Msg] = (progress.phase, signal) match {
     case (_, Signal.OfError(error)) => fail(progress, error)
     case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_)) => progress
-    case (Phase.Starting | Phase.Running, Signal.OfEvent(event)) => handleEvent(program, handlers, progress, event)
+    case (Phase.Starting | Phase.Running, Signal.OfEvent(event)) => handleEvent(program, tree, progress, event)
     case (Phase.Starting | Phase.Running, Signal.OfEffect(toMsg)) =>
       Either.catchNonFatal(toMsg()) match {
         case Right(msg) => update(program, progress, msg)
@@ -151,12 +161,12 @@ private[gpui4s] object Loop {
 
   private def handleEvent[F[*], Model, Msg](
     program: Program[F, Model, Msg],
-    handlers: HandlerTable[Msg],
+    tree: RenderedTree[Msg],
     progress: Progress[F, Model, Msg],
     event: Event,
   ): Progress[F, Model, Msg] = event match {
     case Event.Click(node, source, position, modifiers, count) =>
-      handlers.click(node) match {
+      tree.click(node) match {
         case Some(handler) =>
           Either.catchNonFatal(handler(ClickEvent(source, position, modifiers, count))) match {
             case Right(msg) => msg.fold(progress)(update(program, progress, _))

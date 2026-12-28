@@ -1,0 +1,111 @@
+package gpui4s.runtime
+
+import cats.data.AndThen
+import cats.syntax.all.*
+import gpui4s.core.*
+import gpui4s.protocol.*
+
+import scala.annotation.tailrec
+
+/** The key that a child has for its parent. */
+private[gpui4s] enum ChildKey {
+  case Absent
+
+  /** Only this child has the key, or it is the first one that has it. */
+  case Unique(key: Key)
+
+  /** A child before this one has the same key, so this child matches by its position. */
+  case Duplicate(key: Key)
+}
+private[gpui4s] object ChildKey {
+  extension (childKey: ChildKey) {
+
+    /** The key that the app gave. */
+    def declared: Option[Key] = childKey match {
+      case ChildKey.Absent => none
+      case ChildKey.Unique(key) => key.some
+      case ChildKey.Duplicate(key) => key.some
+    }
+  }
+}
+
+/** What the backend shows for one node, with everything below it.
+  *
+  * The tree can have a great depth, so each function that goes through it must be a loop. No code calls `==`,
+  * `hashCode` or `toString`, because Scala makes them recursive.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+private[gpui4s] enum Rendered[+Msg] {
+
+  /** `keys` has one item for each child. It is empty when no child has a key. */
+  case Div[+Msg](
+    nodeId: NodeId,
+    style: Style,
+    handler: Option[ClickEvent => Option[Msg]],
+    keys: List[ChildKey],
+    children: List[Rendered[Msg]],
+  ) extends Rendered[Msg]
+
+  case Text(nodeId: NodeId, content: String)
+
+  /** The result of a memo. It has the same node as `inner`.
+    *
+    * `inner` has the handlers without the functions around the memo. So a new `toMsg` changes the messages of the whole
+    * subtree, and the diff does not go into it.
+    *
+    * @param dependency the one that made `inner`
+    */
+  case Memo[D, A, +Msg](
+    nodeId: NodeId,
+    site: MemoSite[D],
+    dependency: D,
+    inner: Rendered[A],
+    toMsg: AndThen[A, Msg],
+  ) extends Rendered[Msg]
+}
+private[gpui4s] object Rendered {
+
+  extension [Msg](rendered: Rendered[Msg]) {
+
+    def id: NodeId = rendered match {
+      case Rendered.Div(id, _, _, _, _) => id
+      case Rendered.Text(id, _) => id
+      case Rendered.Memo(id, _, _, _, _) => id
+    }
+
+    /** The handler of the node with this ID, with its message changed to the type of the app.
+      *
+      * It goes through the tree, because an event is rare in comparison with the nodes that a table would need to
+      * update in each pass.
+      */
+    def click(id: NodeId): Option[ClickEvent => Option[Msg]] = find(List(Siblings.Of(List(rendered), identityOf)), id)
+  }
+
+  private def identityOf[A]: AndThen[A, A] = AndThen(identity[A])
+
+  /** Nodes that wait for the search, with the function that changes their messages to the type of the app. */
+  private enum Siblings[Msg] {
+    case Of[A, Msg](nodes: List[Rendered[A]], toMsg: AndThen[A, Msg]) extends Siblings[Msg]
+  }
+
+  @tailrec
+  private def find[Msg](waiting: List[Siblings[Msg]], id: NodeId): Option[ClickEvent => Option[Msg]] = waiting match {
+    case Nil => none
+    case Siblings.Of(Nil, _) :: rest => find(rest, id)
+    case Siblings.Of(node :: nodes, toMsg) :: rest =>
+      val others = if (nodes.isEmpty) rest else Siblings.Of(nodes, toMsg) :: rest
+      node match {
+        case Rendered.Div(nodeId, _, handler, _, children) =>
+          if (nodeId === id)
+            handler.map(_.andThen(_.map(toMsg)))
+          else
+            find(if (children.isEmpty) others else Siblings.Of(children, toMsg) :: others, id)
+        case Rendered.Text(_, _) => find(others, id)
+        case Rendered.Memo(_, _, _, inner, innerToMsg) =>
+          find(Siblings.Of(List(inner), innerToMsg.andThen(toMsg)) :: others, id)
+      }
+  }
+
+}
