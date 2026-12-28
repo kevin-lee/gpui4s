@@ -1,0 +1,30 @@
+package gpui4s.protocol
+
+/** The operation codes of the commands, in the order of the cases of [[Command]].
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+private[protocol] enum CommandCode(val code: Int) {
+  case CreateNode extends CommandCode(0x0001)
+  case RemoveNode extends CommandCode(0x0002)
+  case InsertChild extends CommandCode(0x0003)
+  case MoveChild extends CommandCode(0x0004)
+  case RemoveChild extends CommandCode(0x0005)
+  case SetText extends CommandCode(0x0010)
+  case SetStyle extends CommandCode(0x0011)
+  case ClearStyle extends CommandCode(0x0012)
+  case SetListeners extends CommandCode(0x0013)
+  case OpenWindow extends CommandCode(0x0020)
+  case CloseWindow extends CommandCode(0x0021)
+  case SetWindowTitle extends CommandCode(0x0022)
+  case Quit extends CommandCode(0x0030)
+}
+
+/** The operation codes of the events, in the order of the cases of [[Event]]. */
+private[protocol] enum EventCode(val code: Int) {
+  case Click extends EventCode(0x0001)
+  case WindowOpened extends EventCode(0x0020)
+  case WindowClosed extends EventCode(0x0021)
+  case StartFailed extends EventCode(0x0030)
+}
