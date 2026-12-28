@@ -5,9 +5,9 @@ import cats.{Eq, Monoid, Show}
 
 /** How a `div` looks. A property that is `None` keeps the default of GPUI.
   *
-  * Build it with the methods of [[Styled]], for example `Style.empty.flex.gap(8.px)`.
+  * Build it with the methods of [[HasStyle]], for example `Style.empty.flex.gap(8.px)`.
   *
-  * A field has the suffix `Value` when a method of [[Styled]] has the same name, because a field hides that method.
+  * A field has the suffix `Value` when a method of [[HasStyle]] has the same name, because a field hides that method.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -51,7 +51,7 @@ final case class Style(
   borderColorValue: Option[Color],
   textColorValue: Option[Color],
   textSizeValue: Option[AbsoluteLength],
-)
+) extends HasStyle
 object Style {
 
   val empty: Style = Style(

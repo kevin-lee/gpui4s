@@ -43,3 +43,14 @@ object FlexFactor extends Refined[Float], CatsEqShow[Float] {
   override inline def invalidReason(a: Float): String = expectedMessage("a finite number that is 0 or more")
   override inline def predicate(a: Float): Boolean    = a >= 0f && a <= Float.MaxValue
 }
+
+extension (number: Int) {
+
+  /** A length in pixels. Each `Int` gives a finite number, so it cannot fail.
+    * For a number with a fraction, use `Pixels(1.5f)`, or `Pixels.from` for a calculated number.
+    */
+  def px: Pixels = Pixels.unsafeFrom(number.toFloat)
+
+  /** A length that is relative to the font size of the root element. */
+  def rems: Rems = Rems.unsafeFrom(number.toFloat)
+}
