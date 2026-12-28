@@ -32,7 +32,7 @@ final class ReferenceBackend private (state: AtomicReference[ReferenceBackend.St
       case Right(tree) =>
         state.updateAndGet(current => current.copy(tree = tree, batches = current.batches + 1))
         ().asRight
-      case Left(error) => BackendError.BatchRejected(error.show).asLeft
+      case Left(error) => BackendError.BatchRejected(error.message).asLeft
     }
 
   def tree: ReferenceTree = state.get.tree

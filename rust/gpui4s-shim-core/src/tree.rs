@@ -1,0 +1,547 @@
+//! The retained tree: the nodes and the windows that Scala described with commands.
+//!
+//! `ReferenceTree` in `gpui4s-testkit` has the same rules, the same order of the checks and the
+//! same error texts. The files in `protocol-fixtures/trees/` and the headless tests of
+//! `test-gpui4s-runtime` compare the two.
+//!
+//! The nodes are in a table and not inside each other, so no function needs recursion.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+
+use crate::protocol::{
+    ChildIndex, Command, Listeners, NodeId, NodeKind, ProtocolError, StyleProperty, StyleState,
+    WindowId, WindowOptions, decode_commands,
+};
+
+/// Why the tree did not accept a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeError {
+    UnknownNode {
+        id: NodeId,
+    },
+    DuplicateNode {
+        id: NodeId,
+    },
+    /// The command needs a node of a different kind.
+    WrongKind {
+        id: NodeId,
+        expected: NodeKind,
+    },
+    /// `size` is the number of children that the parent has.
+    IndexOutOfRange {
+        parent: NodeId,
+        index: ChildIndex,
+        size: usize,
+    },
+    /// The node has a parent, or a window shows it, so it cannot be inserted, removed or shown
+    /// again.
+    NodeInUse {
+        id: NodeId,
+    },
+    NotAChild {
+        parent: NodeId,
+        child: NodeId,
+    },
+    /// The parent is the child, or is below the child.
+    Cycle {
+        parent: NodeId,
+        child: NodeId,
+    },
+    UnknownWindow {
+        id: WindowId,
+    },
+    DuplicateWindow {
+        id: WindowId,
+    },
+}
+
+/// Why a batch changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchError {
+    NotDecoded(ProtocolError),
+    /// The batch has messages that this version does not know. The batch comes from the same version
+    /// of gpui4s, so this is an error here.
+    UnknownMessages(Vec<u16>),
+    Tree(TreeError),
+}
+
+/// Scala shows an ID as a signed number.
+fn signed(id: u64) -> i64 {
+    id as i64
+}
+
+impl fmt::Display for TreeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TreeError::UnknownNode { id } => {
+                write!(formatter, "The node {} does not exist", signed(id.0))
+            }
+            TreeError::DuplicateNode { id } => {
+                write!(formatter, "The node {} exists already", signed(id.0))
+            }
+            TreeError::WrongKind { id, expected } => {
+                write!(formatter, "The node {} is not a {expected:?}", signed(id.0))
+            }
+            TreeError::IndexOutOfRange {
+                parent,
+                index,
+                size,
+            } => write!(
+                formatter,
+                "The index {} is not valid for the node {}, which has {size} children",
+                index.value(),
+                signed(parent.0)
+            ),
+            TreeError::NodeInUse { id } => write!(
+                formatter,
+                "The node {} has a parent, or a window shows it",
+                signed(id.0)
+            ),
+            TreeError::NotAChild { parent, child } => write!(
+                formatter,
+                "The node {} is not a child of the node {}",
+                signed(child.0),
+                signed(parent.0)
+            ),
+            TreeError::Cycle { parent, child } => write!(
+                formatter,
+                "The node {} cannot be inside the node {}, which is the same node or is below it",
+                signed(child.0),
+                signed(parent.0)
+            ),
+            TreeError::UnknownWindow { id } => {
+                write!(formatter, "The window {} does not exist", signed(id.0))
+            }
+            TreeError::DuplicateWindow { id } => {
+                write!(formatter, "The window {} exists already", signed(id.0))
+            }
+        }
+    }
+}
+
+impl std::error::Error for TreeError {}
+
+impl fmt::Display for BatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BatchError::NotDecoded(error) => error.fmt(formatter),
+            BatchError::UnknownMessages(codes) => {
+                let codes: Vec<String> = codes.iter().map(u16::to_string).collect();
+                write!(
+                    formatter,
+                    "The batch has messages with these unknown codes: {}",
+                    codes.join(", ")
+                )
+            }
+            BatchError::Tree(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for BatchError {}
+
+type Result<A> = std::result::Result<A, TreeError>;
+
+/// A container. The style is in the order of the codes of its properties.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DivNode {
+    pub style: BTreeMap<u8, StyleProperty>,
+    pub listeners: Listeners,
+    pub children: Vec<NodeId>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Node {
+    Div(DivNode),
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowNode {
+    pub options: WindowOptions,
+    pub root: NodeId,
+}
+
+/// Something that only GPUI can do, so the tree gives it to the caller.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WindowTask {
+    Open { id: WindowId },
+    Close { id: WindowId },
+    SetTitle { id: WindowId, title: String },
+    Quit,
+}
+
+/// What a batch changed.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Changes {
+    /// A window can look different now.
+    pub redraw: bool,
+    pub tasks: Vec<WindowTask>,
+}
+
+/// The state of an app as Scala described it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RetainedTree {
+    nodes: HashMap<NodeId, Node>,
+    /// The parent of each node that has one.
+    parents: HashMap<NodeId, NodeId>,
+    windows: HashMap<WindowId, WindowNode>,
+    quit: bool,
+}
+
+/// The values from before a batch. A value is saved before its first change, so a batch copies a
+/// node at most one time, also when it adds many children to it.
+#[derive(Default)]
+struct Saved {
+    nodes: HashMap<NodeId, Option<Node>>,
+    parents: HashMap<NodeId, Option<NodeId>>,
+    windows: HashMap<WindowId, Option<WindowNode>>,
+}
+
+fn restore<K: Eq + std::hash::Hash, V>(table: &mut HashMap<K, V>, saved: HashMap<K, Option<V>>) {
+    for (key, value) in saved {
+        match value {
+            Some(value) => table.insert(key, value),
+            None => table.remove(&key),
+        };
+    }
+}
+
+impl RetainedTree {
+    pub fn node(&self, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id)
+    }
+
+    pub fn window(&self, id: WindowId) -> Option<&WindowNode> {
+        self.windows.get(&id)
+    }
+
+    /// The app got the command `Quit`.
+    pub fn has_quit(&self) -> bool {
+        self.quit
+    }
+
+    /// Decodes a batch and applies it. A batch with an error changes nothing.
+    pub fn apply_batch(&mut self, bytes: &[u8]) -> std::result::Result<Changes, BatchError> {
+        let batch = decode_commands(bytes).map_err(BatchError::NotDecoded)?;
+        if !batch.skipped.is_empty() {
+            return Err(BatchError::UnknownMessages(batch.skipped));
+        }
+        self.apply_all(batch.messages).map_err(BatchError::Tree)
+    }
+
+    /// Applies all commands, or none of them when one has an error.
+    pub fn apply_all(&mut self, commands: Vec<Command>) -> Result<Changes> {
+        let mut saved = Saved::default();
+        let had_quit = self.quit;
+        let mut changes = Changes::default();
+        for command in commands {
+            if let Err(error) = self.apply(command, &mut saved, &mut changes) {
+                restore(&mut self.nodes, saved.nodes);
+                restore(&mut self.parents, saved.parents);
+                restore(&mut self.windows, saved.windows);
+                self.quit = had_quit;
+                return Err(error);
+            }
+        }
+        Ok(changes)
+    }
+
+    /// Each case makes all its checks before its first change.
+    fn apply(&mut self, command: Command, saved: &mut Saved, changes: &mut Changes) -> Result<()> {
+        match command {
+            Command::CreateNode { id, kind } => {
+                if self.nodes.contains_key(&id) {
+                    return Err(TreeError::DuplicateNode { id });
+                }
+                self.save_node(id, saved);
+                self.nodes.insert(
+                    id,
+                    match kind {
+                        NodeKind::Div => Node::Div(DivNode::default()),
+                        NodeKind::Text => Node::Text(String::new()),
+                    },
+                );
+            }
+            Command::RemoveNode { id } => {
+                self.existing(id)?;
+                self.free(id)?;
+                let mut waiting = vec![id];
+                while let Some(id) = waiting.pop() {
+                    self.save_node(id, saved);
+                    self.save_parent(id, saved);
+                    self.parents.remove(&id);
+                    if let Some(Node::Div(div)) = self.nodes.remove(&id) {
+                        waiting.extend(div.children);
+                    }
+                }
+            }
+            Command::InsertChild {
+                parent,
+                index,
+                child,
+            } => {
+                let size = self.div(parent)?.children.len();
+                self.existing(child)?;
+                if self.is_inside(child, parent) {
+                    return Err(TreeError::Cycle { parent, child });
+                }
+                self.free(child)?;
+                let at = check_index(parent, index, size, size + 1)?;
+                self.save_parent(child, saved);
+                self.div_mut(parent, saved)?.children.insert(at, child);
+                self.parents.insert(child, parent);
+                changes.redraw = true;
+            }
+            Command::MoveChild { parent, from, to } => {
+                let size = self.div(parent)?.children.len();
+                let from = check_index(parent, from, size, size)?;
+                let to = check_index(parent, to, size, size)?;
+                let children = &mut self.div_mut(parent, saved)?.children;
+                let child = children.remove(from);
+                children.insert(to, child);
+                changes.redraw = true;
+            }
+            Command::RemoveChild { parent, child } => {
+                let children = &self.div(parent)?.children;
+                self.existing(child)?;
+                let at = children
+                    .iter()
+                    .position(|id| *id == child)
+                    .ok_or(TreeError::NotAChild { parent, child })?;
+                self.save_parent(child, saved);
+                self.div_mut(parent, saved)?.children.remove(at);
+                self.parents.remove(&child);
+                changes.redraw = true;
+            }
+            Command::SetText { id, text } => {
+                if let Node::Div(_) = self.existing(id)? {
+                    return Err(TreeError::WrongKind {
+                        id,
+                        expected: NodeKind::Text,
+                    });
+                }
+                self.save_node(id, saved);
+                self.nodes.insert(id, Node::Text(text));
+                changes.redraw = true;
+            }
+            Command::SetStyle {
+                id,
+                state: StyleState::Base,
+                properties,
+            } => {
+                let style = &mut self.div_mut(id, saved)?.style;
+                for property in properties {
+                    style.insert(property.name().code(), property);
+                }
+                changes.redraw = true;
+            }
+            Command::ClearStyle {
+                id,
+                state: StyleState::Base,
+                properties,
+            } => {
+                let style = &mut self.div_mut(id, saved)?.style;
+                for name in properties {
+                    style.remove(&name.code());
+                }
+                changes.redraw = true;
+            }
+            Command::SetListeners { id, events } => {
+                self.div_mut(id, saved)?.listeners = events;
+                changes.redraw = true;
+            }
+            Command::OpenWindow {
+                id,
+                options,
+                root_node,
+            } => {
+                self.existing(root_node)?;
+                self.free(root_node)?;
+                if self.windows.contains_key(&id) {
+                    return Err(TreeError::DuplicateWindow { id });
+                }
+                self.save_window(id, saved);
+                self.windows.insert(
+                    id,
+                    WindowNode {
+                        options,
+                        root: root_node,
+                    },
+                );
+                changes.tasks.push(WindowTask::Open { id });
+            }
+            Command::CloseWindow { id } => {
+                self.existing_window(id)?;
+                self.save_window(id, saved);
+                self.windows.remove(&id);
+                changes.tasks.push(WindowTask::Close { id });
+            }
+            Command::SetWindowTitle { id, title } => {
+                self.existing_window(id)?;
+                self.save_window(id, saved);
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.options.title.clone_from(&title);
+                }
+                changes.tasks.push(WindowTask::SetTitle { id, title });
+            }
+            Command::Quit => {
+                self.quit = true;
+                changes.tasks.push(WindowTask::Quit);
+            }
+        }
+        Ok(())
+    }
+
+    fn save_node(&self, id: NodeId, saved: &mut Saved) {
+        saved
+            .nodes
+            .entry(id)
+            .or_insert_with(|| self.nodes.get(&id).cloned());
+    }
+
+    fn save_parent(&self, id: NodeId, saved: &mut Saved) {
+        saved
+            .parents
+            .entry(id)
+            .or_insert_with(|| self.parents.get(&id).copied());
+    }
+
+    fn save_window(&self, id: WindowId, saved: &mut Saved) {
+        saved
+            .windows
+            .entry(id)
+            .or_insert_with(|| self.windows.get(&id).cloned());
+    }
+
+    fn existing(&self, id: NodeId) -> Result<&Node> {
+        self.nodes.get(&id).ok_or(TreeError::UnknownNode { id })
+    }
+
+    fn existing_window(&self, id: WindowId) -> Result<&WindowNode> {
+        self.windows.get(&id).ok_or(TreeError::UnknownWindow { id })
+    }
+
+    fn div(&self, id: NodeId) -> Result<&DivNode> {
+        match self.existing(id)? {
+            Node::Div(div) => Ok(div),
+            Node::Text(_) => Err(TreeError::WrongKind {
+                id,
+                expected: NodeKind::Div,
+            }),
+        }
+    }
+
+    /// Gives a `Div` to change, and saves it first.
+    fn div_mut(&mut self, id: NodeId, saved: &mut Saved) -> Result<&mut DivNode> {
+        self.div(id)?;
+        self.save_node(id, saved);
+        match self.nodes.get_mut(&id) {
+            Some(Node::Div(div)) => Ok(div),
+            Some(Node::Text(_)) | None => Err(TreeError::UnknownNode { id }),
+        }
+    }
+
+    /// Accepts only a node with no parent that no window shows.
+    fn free(&self, id: NodeId) -> Result<()> {
+        if self.parents.contains_key(&id) || self.windows.values().any(|window| window.root == id) {
+            Err(TreeError::NodeInUse { id })
+        } else {
+            Ok(())
+        }
+    }
+
+    /// If `id` is `ancestor`, or is below it. A node with no children has nothing below it, so a
+    /// new node needs no walk to the root.
+    fn is_inside(&self, ancestor: NodeId, id: NodeId) -> bool {
+        let has_children = matches!(
+            self.nodes.get(&ancestor),
+            Some(Node::Div(div)) if !div.children.is_empty()
+        );
+        id == ancestor
+            || (has_children
+                && std::iter::successors(self.parents.get(&id), |id| self.parents.get(id))
+                    .any(|parent| *parent == ancestor))
+    }
+
+    /// The commands that make this tree from an empty one, in one fixed order. Two trees are equal
+    /// when their commands are equal. `ReferenceTree` has the same function.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn to_commands(&self) -> Vec<Command> {
+        let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
+        ids.sort_by_key(|id| signed(id.0));
+        let mut windows: Vec<_> = self.windows.iter().collect();
+        windows.sort_by_key(|(id, _)| signed(id.0));
+
+        let content = ids.iter().flat_map(|&id| match &self.nodes[&id] {
+            Node::Text(text) => vec![
+                Command::CreateNode {
+                    id,
+                    kind: NodeKind::Text,
+                },
+                Command::SetText {
+                    id,
+                    text: text.clone(),
+                },
+            ],
+            Node::Div(div) => vec![
+                Command::CreateNode {
+                    id,
+                    kind: NodeKind::Div,
+                },
+                Command::SetStyle {
+                    id,
+                    state: StyleState::Base,
+                    properties: div.style.values().copied().collect(),
+                },
+                Command::SetListeners {
+                    id,
+                    events: div.listeners,
+                },
+            ],
+        });
+        let children = ids.iter().flat_map(|&parent| {
+            let children = match &self.nodes[&parent] {
+                Node::Div(div) => div.children.as_slice(),
+                Node::Text(_) => &[],
+            };
+            (0_u32..).zip(children).filter_map(move |(index, &child)| {
+                ChildIndex::new(index).map(|index| Command::InsertChild {
+                    parent,
+                    index,
+                    child,
+                })
+            })
+        });
+        let windows = windows
+            .into_iter()
+            .map(|(&id, window)| Command::OpenWindow {
+                id,
+                options: window.options.clone(),
+                root_node: window.root,
+            });
+        content
+            .chain(children)
+            .chain(windows)
+            .chain(self.quit.then_some(Command::Quit))
+            .collect()
+    }
+}
+
+fn check_index(parent: NodeId, index: ChildIndex, size: usize, limit: usize) -> Result<usize> {
+    let at = index.value() as usize;
+    if at < limit {
+        Ok(at)
+    } else {
+        Err(TreeError::IndexOutOfRange {
+            parent,
+            index,
+            size,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "tree_tests.rs"]
+mod tests;

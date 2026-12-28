@@ -34,6 +34,31 @@ enum ReferenceError derives Eq, Show {
   case UnknownWindow(id: WindowId)
   case DuplicateWindow(id: WindowId)
 }
+object ReferenceError {
+
+  extension (referenceError: ReferenceError) {
+
+    /** The Rust shim gives the same text for the same error. */
+    def message: String = referenceError match {
+      case ReferenceError.NotDecoded(error) => error.message
+      case ReferenceError.UnknownMessages(codes) =>
+        s"The batch has messages with these unknown codes: ${codes.mkString_(", ")}"
+      case ReferenceError.UnknownNode(id) => s"The node ${id.value.show} does not exist"
+      case ReferenceError.DuplicateNode(id) => s"The node ${id.value.show} exists already"
+      case ReferenceError.WrongKind(id, expected) => s"The node ${id.value.show} is not a ${expected.show}"
+      case ReferenceError.IndexOutOfRange(parent, index, size) =>
+        s"The index ${index.value.show} is not valid for the node ${parent.value.show}, which has ${size.show} children"
+      case ReferenceError.NodeInUse(id) => s"The node ${id.value.show} has a parent, or a window shows it"
+      case ReferenceError.NotAChild(parent, child) =>
+        s"The node ${child.value.show} is not a child of the node ${parent.value.show}"
+      case ReferenceError.Cycle(parent, child) =>
+        s"The node ${child.value.show} cannot be inside the node ${parent.value.show}, " +
+          "which is the same node or is below it"
+      case ReferenceError.UnknownWindow(id) => s"The window ${id.value.show} does not exist"
+      case ReferenceError.DuplicateWindow(id) => s"The window ${id.value.show} exists already"
+    }
+  }
+}
 
 /** A node as the backend keeps it. The functions of the app are not here, because they never leave the runtime. */
 enum ReferenceNode {
@@ -156,6 +181,37 @@ object ReferenceTree {
         tree.window(id).map(window => tree.copy(windows = tree.windows.updated(id, window.copy(title = title))))
 
       case Command.Quit => tree.copy(app = AppState.Quit).asRight
+    }
+
+    /** The commands that make this tree from an empty one, in one fixed order. The retained tree of the Rust shim has
+      * the same function, so a test compares the 2 trees with it.
+      */
+    def toCommands: List[Command] = {
+      val nodes    = tree.nodes.toList.sortBy { case (id, _) => id.value }
+      val content  = nodes.flatMap {
+        case (id, ReferenceNode.Text(text)) => List(Command.CreateNode(id, NodeKind.Text), Command.SetText(id, text))
+        case (id, ReferenceNode.Div(style, listeners, _)) =>
+          List(
+            Command.CreateNode(id, NodeKind.Div),
+            Command.SetStyle(id, StyleState.Base, style.values.toList.sortBy(_.name.ordinal)),
+            Command.SetListeners(id, listeners),
+          )
+      }
+      val children = nodes.flatMap {
+        case (parent, _) =>
+          tree.childrenOf(parent).toList.zipWithIndex.map {
+            case (child, index) => Command.InsertChild(parent, ChildIndex.unsafeFrom(index), child)
+          }
+      }
+      val windows  = tree.windows.toList.sortBy { case (id, _) => id.value }.map {
+        case (id, ReferenceWindow(title, width, height, root)) =>
+          Command.OpenWindow(id, WindowOptions(title, width, height), root)
+      }
+      val quit     = tree.app match {
+        case AppState.Open => List.empty
+        case AppState.Quit => List(Command.Quit)
+      }
+      content ::: children ::: windows ::: quit
     }
 
     private def put(id: NodeId, node: ReferenceNode): ReferenceTree = tree.copy(nodes = tree.nodes.updated(id, node))

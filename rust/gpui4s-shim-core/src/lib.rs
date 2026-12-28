@@ -10,6 +10,7 @@
 //! The module [`protocol`] has the messages between Scala and the shim. The spike does not use it.
 
 pub mod protocol;
+pub mod tree;
 
 use std::borrow::Cow;
 #[cfg(not(target_family = "wasm"))]
