@@ -33,6 +33,7 @@ addCommandAlias(
     "protocolJS/test",
     "runtimeJS/test",
     "testkitJS/test",
+    "benchmarkJS/test",
     "spikeWebJS/test",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
@@ -66,6 +67,8 @@ lazy val root = (project in file("."))
     runtimeNative,
     testkitJs,
     testkitNative,
+    benchmarkJs,
+    benchmarkNative,
     testRuntimeNative,
     counterNative,
     spikeWebJs,
@@ -137,6 +140,30 @@ lazy val counterNative = counter
   .native
   .settings(nativeSettings)
   .settings(ShimBuild.settings)
+
+/* Measures `view`, the diff and the encoder. It is not published, and it needs no Cargo.
+ * `benchmarkNative/run` and `benchmarkJS/run` print the results. The tests link in the normal mode.
+ */
+lazy val benchmark = module("benchmark", crossProject(JSPlatform, NativePlatform))
+  .settings(noPublish)
+  .dependsOn(runtime)
+
+lazy val benchmarkJs = benchmark
+  .js
+  .settings(jsSettings)
+  .settings(
+    scalaJSUseMainModuleInitializer := true,
+    Compile / scalaJSStage := FullOptStage,
+  )
+
+lazy val benchmarkNative = benchmark
+  .native
+  .settings(nativeSettings)
+  .settings(
+    // Multithreading is on, as in an app with the shim.
+    nativeConfig ~= (_.withMultithreading(true)),
+    Compile / nativeConfig ~= (_.withMode(scala.scalanative.build.Mode.releaseFull)),
+  )
 
 /* The web spike of step 2 of the design: a Scala.js `main` that calls the Rust shim in a browser.
  * It is not published. Its unit tests need no Cargo. Its page and its browser test do (see `ShimWebBuild`).
