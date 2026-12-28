@@ -1,7 +1,7 @@
 use proptest::collection::vec;
 use proptest::prelude::*;
 
-use super::style::any_style_property;
+pub(crate) use super::style::any_style_property;
 use super::test_codec::{decode_events, encode_commands};
 use super::*;
 

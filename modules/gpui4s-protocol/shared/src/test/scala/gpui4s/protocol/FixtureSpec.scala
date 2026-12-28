@@ -319,7 +319,8 @@ object FixtureSpec extends Properties {
         paths("broken-commands", brokenCommandCases.map { case (name, _) => name }) ++
         paths("broken-events", brokenEventCases.map { case (name, _) => name }) ++
         paths("unknown-messages", List("commands", "events"))
-    FixtureFiles.all.keys.toList.sorted ==== expected.sorted
+    // `ReferenceTreeFixtureSpec` in `gpui4s-testkit` checks the files of the trees.
+    FixtureFiles.all.keys.toList.filterNot(_.startsWith("trees/")).sorted ==== expected.sorted
   }
 
   /** `ordinal` is the place of a case in its enum. So a new case without a file makes these tests fail. */

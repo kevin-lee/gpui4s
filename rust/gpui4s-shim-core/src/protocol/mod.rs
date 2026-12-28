@@ -18,8 +18,8 @@ mod writer;
 #[cfg(test)]
 mod fixture_tests;
 #[cfg(test)]
-mod property_tests;
-#[cfg(test)]
+pub(crate) mod property_tests;
+#[cfg(any(test, feature = "test-support"))]
 mod test_codec;
 
 pub use codec::{Batch, decode_commands, encode_events};
@@ -31,6 +31,8 @@ pub use style::{
     AbsoluteLength, AlignContent, AlignItems, Color, DefiniteLength, Display, FlexDirection,
     FlexWrap, Length, StyleProperty, StylePropertyName, StyleState,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use test_codec::{decode_events, encode_commands};
 
 /// The version of the byte layout and of the message set. `ProtocolVersion.Current` in
 /// `gpui4s-protocol` must have the same value.

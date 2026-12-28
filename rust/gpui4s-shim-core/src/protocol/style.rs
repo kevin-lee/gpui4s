@@ -1,7 +1,7 @@
 use super::error::{CodeKind, ProtocolError};
 use super::number::{FlexFactor, Fraction, Pixels, Rems};
 use super::reader::{Read, Reader, Result};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::writer::{Write, Writer};
 
 /// Makes an enum whose cases have a code of 1 byte in the protocol.
@@ -243,7 +243,7 @@ macro_rules! style_properties {
             }
         }
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         impl Write for StyleProperty {
             fn write(&self, writer: &mut Writer) {
                 self.name().write(writer);
@@ -255,7 +255,7 @@ macro_rules! style_properties {
 
         /// Gives each property with a value that `proptest` selects.
         #[cfg(test)]
-        pub(super) fn any_style_property() -> impl proptest::strategy::Strategy<Value = StyleProperty> {
+        pub(crate) fn any_style_property() -> impl proptest::strategy::Strategy<Value = StyleProperty> {
             use proptest::prelude::*;
             proptest::strategy::Union::new([
                 $(any::<$value>().prop_map(StyleProperty::$name).boxed(),)*

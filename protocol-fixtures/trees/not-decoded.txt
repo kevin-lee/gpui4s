@@ -1,0 +1,9 @@
+# batch
+# error The value at byte 0 needs 4 bytes, but 0 remain
+# tree
+47 34 53 43 01 00 00 00 00 00 00 00
+# batch
+47 34 53 43 01 00 00 00 01 00 00 00 ff 7f 00 00 00 00
+# error The batch has messages with these unknown codes: 32767
+# tree
+47 34 53 43 01 00 00 00 00 00 00 00

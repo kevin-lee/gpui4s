@@ -203,7 +203,7 @@ object ReferenceTreeSpec extends Properties {
   }
 
   /** The IDs are from a small range, so that many commands are valid. */
-  private def genCommand: Gen[Command] = {
+  private[gpui4s] def genCommand: Gen[Command] = {
     val genId    = Gen.long(Range.constant(1L, 6L)).map(NodeId(_))
     val genIndex = Gen.int(Range.constant(0, 3)).map(ChildIndex.unsafeFrom)
     Gen.choice1(
