@@ -1,6 +1,7 @@
 package gpui4s.protocol
 
 import cats.syntax.all.*
+import gpui4s.core.{ClickCount, ModifierKey, Position}
 
 /** The codec of a batch of events. In an app, the Rust shim encodes and Scala decodes.
   * Both functions are pure, and `decode` does not throw.

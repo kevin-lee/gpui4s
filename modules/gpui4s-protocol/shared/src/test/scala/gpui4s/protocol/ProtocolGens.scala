@@ -10,65 +10,12 @@ import hedgehog.*
   */
 object ProtocolGens {
 
-  def genFinite: Gen[Float] =
-    Gen.frequency1(
-      8 -> Gen
-        .int(Range.linearFrom(0, Int.MinValue, Int.MaxValue))
-        .map(java.lang.Float.intBitsToFloat)
-        .map(value => if (value.isNaN || value.isInfinite) 1f else value),
-      1 -> Gen.element1(0f, -0f, Float.MaxValue, Float.MinValue, Float.MinPositiveValue),
-    )
+  import CoreGens.*
 
-  def genId: Gen[Long]              = Gen.long(Range.linearFrom(0L, Long.MinValue, Long.MaxValue))
-  def genNodeId: Gen[NodeId]        = genId.map(NodeId(_))
-  def genWindowId: Gen[WindowId]    = genId.map(WindowId(_))
-  def genIndex: Gen[ChildIndex]     = Gen.int(Range.linear(0, Int.MaxValue)).map(ChildIndex.unsafeFrom)
-  def genPixels: Gen[Pixels]        = genFinite.map(Pixels.unsafeFrom)
-  def genFactor: Gen[FlexFactor]    = genFinite.map(value => FlexFactor.unsafeFrom(Math.abs(value)))
-  def genFraction: Gen[Fraction]    = genFinite.map(Fraction.unsafeFrom)
-  def genChannel: Gen[ColorChannel] = Gen.int(Range.linear(0, 255)).map(ColorChannel.unsafeFrom)
-
-  /** Text with characters of 1 to 4 bytes in UTF-8. */
-  def genText: Gen[String] =
-    Gen
-      .list(
-        Gen.choice1(
-          Gen.unicode.map(_.toString),
-          Gen.alphaNum.map(_.toString),
-          Gen.element1("\u0000", "é", "한", "😀"),
-        ),
-        Range.linear(0, 20),
-      )
-      .map(_.mkString)
-
-  def genColor: Gen[Color] =
-    for {
-      red   <- genChannel
-      green <- genChannel
-      blue  <- genChannel
-      alpha <- genChannel
-    } yield Color(red, green, blue, alpha)
-
-  def genAbsoluteLength: Gen[AbsoluteLength] =
-    Gen.choice1(
-      genPixels.map(AbsoluteLength.InPixels(_)),
-      genFinite.map(value => AbsoluteLength.InRems(Rems.unsafeFrom(value))),
-    )
-
-  def genDefiniteLength: Gen[DefiniteLength] =
-    Gen.choice1(
-      genAbsoluteLength.map(DefiniteLength.Absolute(_)),
-      genFraction.map(DefiniteLength.Relative(_)),
-    )
-
-  def genLength: Gen[Length] =
-    Gen.frequency1(
-      4 -> genDefiniteLength.map(Length.Definite(_)),
-      1 -> Gen.constant(Length.Auto),
-    )
-
-  private def genOf[A](values: Array[A]): Gen[A] =
-    Gen.elementUnsafe(values.toList)
+  def genId: Gen[Long]           = Gen.long(Range.linearFrom(0L, Long.MinValue, Long.MaxValue))
+  def genNodeId: Gen[NodeId]     = genId.map(NodeId(_))
+  def genWindowId: Gen[WindowId] = genId.map(WindowId(_))
+  def genIndex: Gen[ChildIndex]  = Gen.int(Range.linear(0, Int.MaxValue)).map(ChildIndex.unsafeFrom)
 
   /** The match has no wildcard, so a new property without a generator does not compile. */
   def genStyleProperty: Gen[StyleProperty] =
@@ -172,13 +119,9 @@ object ProtocolGens {
   def genEvent: Gen[Event] =
     Gen.choice1(
       for {
-        node      <- genNodeId
-        source    <- genOf(ClickSource.values)
-        x         <- genPixels
-        y         <- genPixels
-        modifiers <- Gen.list(genOf(ModifierKey.values), Range.linear(0, 5))
-        count     <- Gen.int(Range.linear(0, Int.MaxValue)).map(ClickCount.unsafeFrom)
-      } yield Event.Click(node, source, Position(x, y), modifiers.toSet, count),
+        node  <- genNodeId
+        click <- genClickEvent
+      } yield Event.Click(node, click.source, click.position, click.modifiers, click.count),
       genWindowId.map(Event.WindowOpened(_)),
       genWindowId.map(Event.WindowClosed(_)),
       for {

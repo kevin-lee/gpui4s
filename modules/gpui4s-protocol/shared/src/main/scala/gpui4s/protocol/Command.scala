@@ -2,7 +2,7 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.Pixels
+import gpui4s.core.WindowOptions
 
 /** What a node of the retained tree is. */
 enum NodeKind derives Eq, Show {
@@ -14,9 +14,6 @@ enum NodeKind derives Eq, Show {
 enum EventKind derives Eq, Show {
   case Click
 }
-
-/** How a new window looks. The size is the size of the window content. */
-final case class WindowOptions(title: String, width: Pixels, height: Pixels) derives Eq, Show
 
 /** A message from Scala to the Rust shim.
   *

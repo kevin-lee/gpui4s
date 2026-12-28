@@ -86,7 +86,7 @@ lazy val coreNative = core.native.settings(nativeSettings)
 
 lazy val protocol = module("protocol", crossProject(JSPlatform, NativePlatform))
   .settings(ProtocolFixtures.settings)
-  .dependsOn(core)
+  .dependsOn(core % props.IncludeTest)
 
 lazy val protocolJs     = protocol.js.settings(jsSettings)
 lazy val protocolNative = protocol.native.settings(nativeSettings)
@@ -98,7 +98,7 @@ lazy val runtime = module("runtime", crossProject(JSPlatform, NativePlatform))
         libs.tests.munit.value ++
         libs.tests.catsEffect.value
   )
-  .dependsOn(protocol)
+  .dependsOn(protocol % props.IncludeTest)
 
 lazy val runtimeJs     = runtime.js.settings(jsSettings)
 lazy val runtimeNative = runtime.native.settings(nativeSettings)
@@ -107,7 +107,7 @@ lazy val testkit = module("testkit", crossProject(JSPlatform, NativePlatform))
   .settings(
     libraryDependencies += libs.hedgehogCore.value
   )
-  .dependsOn(runtime)
+  .dependsOn(runtime % props.IncludeTest)
 
 lazy val testkitJs     = testkit.js.settings(jsSettings)
 lazy val testkitNative = testkit.native.settings(nativeSettings)

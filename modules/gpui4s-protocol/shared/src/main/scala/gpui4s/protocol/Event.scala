@@ -2,28 +2,7 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.Pixels
-
-/** What made a click. */
-enum ClickSource derives Eq, Show {
-  case Mouse
-  case Keyboard
-  case Touch
-}
-
-/** A key that changes the meaning of a click. */
-enum ModifierKey derives Eq, Show {
-  case Control
-  case Alt
-  case Shift
-
-  /** The Command key on macOS, the Windows key on Windows and the Super key on Linux. */
-  case Platform
-  case Function
-}
-
-/** A point in a window, from the top left corner of the window content. */
-final case class Position(x: Pixels, y: Pixels) derives Eq, Show
+import gpui4s.core.{ClickCount, ClickSource, ModifierKey, Position}
 
 /** Why the app has nothing to show after its start. `message` is the text of GPUI. */
 enum StartFailure derives Eq, Show {
