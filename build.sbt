@@ -67,6 +67,7 @@ lazy val root = (project in file("."))
     testkitJs,
     testkitNative,
     testRuntimeNative,
+    counterNative,
     spikeWebJs,
   )
 
@@ -121,6 +122,18 @@ lazy val testRuntime = testModule("runtime", crossProject(NativePlatform))
   .dependsOn(testkit % props.IncludeTest)
 
 lazy val testRuntimeNative = testRuntime
+  .native
+  .settings(nativeSettings)
+  .settings(ShimBuild.settings)
+
+/* The counter example. `sbt counterNative/run` opens a real window. It is not published, and it needs what
+ * `testRuntime` needs. Step 7 of the design adds the browser.
+ */
+lazy val counter = exampleModule("counter", crossProject(NativePlatform))
+  .settings(noPublish)
+  .dependsOn(runtime, testRuntime % "test->test")
+
+lazy val counterNative = counter
   .native
   .settings(nativeSettings)
   .settings(ShimBuild.settings)
