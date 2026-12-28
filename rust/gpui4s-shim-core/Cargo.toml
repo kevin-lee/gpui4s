@@ -22,3 +22,4 @@ wasm-bindgen.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+proptest.workspace = true

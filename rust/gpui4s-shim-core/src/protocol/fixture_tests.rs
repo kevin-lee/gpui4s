@@ -1,0 +1,861 @@
+//! Compares the codecs of this crate with the files in `protocol-fixtures/`.
+//!
+//! `FixtureSpec` in `gpui4s-protocol` compares the Scala codecs with the same files. Each side has
+//! its own list of the expected values. So when one codec or one list changes and the other does
+//! not, a test fails.
+//!
+//! `GPUI4S_WRITE_FIXTURES=1 cargo test -p gpui4s-shim-core fixture` writes the files. It deletes no
+//! file. A normal run never writes.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+use super::test_codec::{decode_events, encode_commands};
+use super::*;
+
+const WRITE_VARIABLE: &str = "GPUI4S_WRITE_FIXTURES";
+
+fn directory(category: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../protocol-fixtures")
+        .join(category)
+}
+
+/// 16 bytes in each line, so that a change of a few bytes changes a few lines.
+fn to_hex(bytes: &[u8]) -> String {
+    bytes
+        .chunks(16)
+        .map(|line| {
+            let line: Vec<String> = line.iter().map(|byte| format!("{byte:02x}")).collect();
+            line.join(" ") + "\n"
+        })
+        .collect()
+}
+
+/// Checks that the files of the category are exactly the files of the cases, with the same bytes.
+fn check_files(category: &str, cases: &[(&str, Vec<u8>)]) {
+    let directory = directory(category);
+    if std::env::var(WRITE_VARIABLE).is_ok_and(|value| value == "1") {
+        fs::create_dir_all(&directory).expect("the fixture folder must be writable");
+        for (name, bytes) in cases {
+            fs::write(directory.join(format!("{name}.hex")), to_hex(bytes))
+                .expect("the fixture file must be writable");
+        }
+    }
+
+    let expected: BTreeSet<String> = cases
+        .iter()
+        .map(|(name, _)| format!("{name}.hex"))
+        .collect();
+    assert_eq!(expected.len(), cases.len(), "each case must have its name");
+    let found: BTreeSet<String> = fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
+        .map(|entry| entry.expect("the entry must be readable").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    let old: Vec<_> = found.difference(&expected).collect();
+    let missing: Vec<_> = expected.difference(&found).collect();
+    assert!(
+        old.is_empty() && missing.is_empty(),
+        "{category}: files with no case: {old:?}, cases with no file: {missing:?}"
+    );
+
+    for (name, bytes) in cases {
+        let content = fs::read_to_string(directory.join(format!("{name}.hex")))
+            .expect("the fixture file must be readable");
+        assert_eq!(
+            content,
+            to_hex(bytes),
+            "{category}/{name}.hex must have the bytes of the encoder"
+        );
+    }
+}
+
+fn node(id: u64) -> NodeId {
+    NodeId(id)
+}
+
+fn window(id: u64) -> WindowId {
+    WindowId(id)
+}
+
+fn pixels(value: f32) -> Pixels {
+    Pixels::new(value).expect("valid pixels")
+}
+
+fn index(value: u32) -> ChildIndex {
+    ChildIndex::new(value).expect("a valid index")
+}
+
+fn abs_px(value: f32) -> AbsoluteLength {
+    AbsoluteLength::InPixels(pixels(value))
+}
+
+fn abs_rem(value: f32) -> AbsoluteLength {
+    AbsoluteLength::InRems(Rems::new(value).expect("valid rems"))
+}
+
+fn def_px(value: f32) -> DefiniteLength {
+    DefiniteLength::Absolute(abs_px(value))
+}
+
+fn def_rem(value: f32) -> DefiniteLength {
+    DefiniteLength::Absolute(abs_rem(value))
+}
+
+fn relative(value: f32) -> DefiniteLength {
+    DefiniteLength::Relative(Fraction::new(value).expect("a valid fraction"))
+}
+
+fn factor(value: f32) -> FlexFactor {
+    FlexFactor::new(value).expect("a valid factor")
+}
+
+fn color(red: u8, green: u8, blue: u8, alpha: u8) -> Color {
+    Color {
+        red,
+        green,
+        blue,
+        alpha,
+    }
+}
+
+fn set_style(properties: Vec<StyleProperty>) -> Vec<Command> {
+    vec![Command::SetStyle {
+        id: node(1),
+        state: StyleState::Base,
+        properties,
+    }]
+}
+
+fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
+    use StyleProperty as P;
+
+    vec![
+        ("empty-batch", vec![]),
+        (
+            "create-node",
+            vec![
+                Command::CreateNode {
+                    id: node(1),
+                    kind: NodeKind::Div,
+                },
+                Command::CreateNode {
+                    id: node(2),
+                    kind: NodeKind::Text,
+                },
+            ],
+        ),
+        ("remove-node", vec![Command::RemoveNode { id: node(3) }]),
+        (
+            "insert-child",
+            vec![Command::InsertChild {
+                parent: node(1),
+                index: index(5),
+                child: node(2),
+            }],
+        ),
+        (
+            "move-child",
+            vec![Command::MoveChild {
+                parent: node(1),
+                from: index(2),
+                to: index(0),
+            }],
+        ),
+        (
+            "remove-child",
+            vec![Command::RemoveChild {
+                parent: node(1),
+                child: node(2),
+            }],
+        ),
+        (
+            "set-text",
+            ["Hello, gpui4s", "", "é 한글 😀 \0 end"]
+                .map(|text| Command::SetText {
+                    id: node(2),
+                    text: text.to_owned(),
+                })
+                .to_vec(),
+        ),
+        ("set-style-empty", set_style(vec![])),
+        (
+            "set-style-layout",
+            set_style(vec![
+                P::Display(Display::Block),
+                P::Display(Display::Flex),
+                P::Display(Display::None),
+                P::FlexDirection(FlexDirection::Row),
+                P::FlexDirection(FlexDirection::Column),
+                P::FlexDirection(FlexDirection::RowReverse),
+                P::FlexDirection(FlexDirection::ColumnReverse),
+                P::FlexWrap(FlexWrap::NoWrap),
+                P::FlexWrap(FlexWrap::Wrap),
+                P::FlexWrap(FlexWrap::WrapReverse),
+                P::FlexGrow(factor(1.0)),
+                P::FlexShrink(factor(0.5)),
+                P::FlexBasis(Length::Auto),
+            ]),
+        ),
+        (
+            "set-style-alignment",
+            set_style(vec![
+                P::AlignItems(AlignItems::Start),
+                P::AlignItems(AlignItems::End),
+                P::AlignItems(AlignItems::FlexStart),
+                P::AlignItems(AlignItems::FlexEnd),
+                P::AlignItems(AlignItems::Center),
+                P::AlignItems(AlignItems::Baseline),
+                P::AlignItems(AlignItems::Stretch),
+                P::AlignSelf(AlignItems::Center),
+                P::AlignContent(AlignContent::Start),
+                P::AlignContent(AlignContent::End),
+                P::AlignContent(AlignContent::FlexStart),
+                P::AlignContent(AlignContent::FlexEnd),
+                P::AlignContent(AlignContent::Center),
+                P::AlignContent(AlignContent::Stretch),
+                P::AlignContent(AlignContent::SpaceBetween),
+                P::AlignContent(AlignContent::SpaceEvenly),
+                P::AlignContent(AlignContent::SpaceAround),
+                P::JustifyContent(AlignContent::SpaceBetween),
+            ]),
+        ),
+        (
+            "set-style-size",
+            set_style(vec![
+                P::Width(Length::Definite(def_px(100.5))),
+                P::Height(Length::Definite(def_rem(2.0))),
+                P::MinWidth(Length::Definite(relative(0.5))),
+                P::MinHeight(Length::Auto),
+                P::MaxWidth(Length::Definite(def_px(640.0))),
+                P::MaxHeight(Length::Definite(relative(1.0))),
+            ]),
+        ),
+        (
+            "set-style-spacing",
+            set_style(vec![
+                P::PaddingTop(def_px(1.0)),
+                P::PaddingRight(def_rem(2.0)),
+                P::PaddingBottom(relative(0.25)),
+                P::PaddingLeft(def_px(4.0)),
+                P::MarginTop(Length::Definite(def_px(-5.0))),
+                P::MarginRight(Length::Auto),
+                P::MarginBottom(Length::Definite(def_rem(7.0))),
+                P::MarginLeft(Length::Definite(relative(0.125))),
+                P::ColumnGap(def_px(9.0)),
+                P::RowGap(def_px(10.0)),
+            ]),
+        ),
+        (
+            "set-style-borders",
+            set_style(vec![
+                P::BorderTopWidth(abs_px(1.0)),
+                P::BorderRightWidth(abs_px(2.0)),
+                P::BorderBottomWidth(abs_px(3.0)),
+                P::BorderLeftWidth(abs_rem(0.25)),
+                P::TopLeftRadius(abs_px(5.0)),
+                P::TopRightRadius(abs_px(6.0)),
+                P::BottomRightRadius(abs_px(7.0)),
+                P::BottomLeftRadius(abs_rem(0.5)),
+            ]),
+        ),
+        (
+            "set-style-colors-and-text",
+            set_style(vec![
+                P::Background(color(0x25, 0x63, 0xeb, 0xff)),
+                P::BorderColor(color(0, 1, 2, 3)),
+                P::TextColor(color(255, 254, 253, 0)),
+                P::TextSize(abs_rem(1.5)),
+            ]),
+        ),
+        (
+            "set-style-number-limits",
+            set_style(vec![
+                P::Width(Length::Definite(def_px(-0.0))),
+                P::Width(Length::Definite(def_px(0.1))),
+                P::Width(Length::Definite(def_px(f32::MAX))),
+                P::Width(Length::Definite(def_px(f32::MIN))),
+                P::Width(Length::Definite(def_px(f32::from_bits(1)))),
+                P::FlexGrow(factor(f32::MAX)),
+                P::FlexGrow(factor(-0.0)),
+            ]),
+        ),
+        (
+            "clear-style",
+            vec![Command::ClearStyle {
+                id: node(1),
+                state: StyleState::Base,
+                properties: StylePropertyName::ALL.to_vec(),
+            }],
+        ),
+        (
+            "set-listeners",
+            vec![
+                Command::SetListeners {
+                    id: node(1),
+                    events: Listeners::new(&[EventKind::Click]),
+                },
+                Command::SetListeners {
+                    id: node(1),
+                    events: Listeners::new(&[]),
+                },
+            ],
+        ),
+        (
+            "open-window",
+            vec![Command::OpenWindow {
+                id: window(1),
+                options: WindowOptions {
+                    title: "Counter 카운터".to_owned(),
+                    width: pixels(480.0),
+                    height: pixels(320.0),
+                },
+                root_node: node(7),
+            }],
+        ),
+        ("close-window", vec![Command::CloseWindow { id: window(1) }]),
+        (
+            "set-window-title",
+            vec![Command::SetWindowTitle {
+                id: window(1),
+                title: "New title".to_owned(),
+            }],
+        ),
+        ("quit", vec![Command::Quit]),
+        (
+            "id-and-index-limits",
+            vec![
+                Command::RemoveNode { id: node(0) },
+                Command::RemoveNode { id: node(u64::MAX) },
+                Command::RemoveNode {
+                    id: node(i64::MAX as u64),
+                },
+                Command::RemoveNode {
+                    id: node(i64::MIN as u64),
+                },
+                Command::RemoveNode {
+                    id: node(0x0102_0304_0506_0708),
+                },
+                Command::MoveChild {
+                    parent: node(1),
+                    from: index(0),
+                    to: index(ChildIndex::MAX),
+                },
+            ],
+        ),
+        (
+            "several-messages",
+            vec![
+                Command::CreateNode {
+                    id: node(1),
+                    kind: NodeKind::Div,
+                },
+                Command::SetStyle {
+                    id: node(1),
+                    state: StyleState::Base,
+                    properties: vec![P::Display(Display::Flex)],
+                },
+                Command::CreateNode {
+                    id: node(2),
+                    kind: NodeKind::Text,
+                },
+                Command::SetText {
+                    id: node(2),
+                    text: "0".to_owned(),
+                },
+                Command::InsertChild {
+                    parent: node(1),
+                    index: index(0),
+                    child: node(2),
+                },
+                Command::Quit,
+            ],
+        ),
+    ]
+}
+
+fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
+    let click = |source, x, y, modifiers, count| Event::Click {
+        node: node(1),
+        source,
+        position: Position {
+            x: pixels(x),
+            y: pixels(y),
+        },
+        modifiers,
+        count: ClickCount::new(count).expect("a valid count"),
+    };
+    let none = Modifiers::default();
+
+    vec![
+        ("empty-batch", vec![]),
+        (
+            "click-sources",
+            vec![
+                click(ClickSource::Mouse, 160.0, 100.5, none, 1),
+                click(ClickSource::Keyboard, 0.0, -0.0, none, 1),
+                click(ClickSource::Touch, -1.5, 2.25, none, ClickCount::MAX),
+            ],
+        ),
+        (
+            "click-modifiers",
+            [
+                Modifiers {
+                    control: true,
+                    ..none
+                },
+                Modifiers { alt: true, ..none },
+                Modifiers {
+                    shift: true,
+                    ..none
+                },
+                Modifiers {
+                    platform: true,
+                    ..none
+                },
+                Modifiers {
+                    function: true,
+                    ..none
+                },
+                Modifiers {
+                    control: true,
+                    alt: true,
+                    shift: true,
+                    platform: true,
+                    function: true,
+                },
+            ]
+            .map(|modifiers| click(ClickSource::Mouse, 1.0, 2.0, modifiers, 2))
+            .to_vec(),
+        ),
+        ("window-opened", vec![Event::WindowOpened { id: window(1) }]),
+        (
+            "window-closed",
+            vec![Event::WindowClosed {
+                id: window(u64::MAX),
+            }],
+        ),
+        (
+            "start-failed",
+            vec![
+                Event::StartFailed {
+                    failure: StartFailure::WindowNotOpened {
+                        id: window(1),
+                        message: "no display".to_owned(),
+                    },
+                },
+                Event::StartFailed {
+                    failure: StartFailure::FontNotLoaded {
+                        message: "not a font: 글꼴".to_owned(),
+                    },
+                },
+            ],
+        ),
+        (
+            "several-messages",
+            vec![
+                Event::WindowOpened { id: window(1) },
+                click(ClickSource::Mouse, 3.0, 4.0, none, 1),
+                Event::WindowClosed { id: window(1) },
+            ],
+        ),
+    ]
+}
+
+const COMMANDS: &[u8; 4] = b"G4SC";
+const EVENTS: &[u8; 4] = b"G4SE";
+/// The bytes of the ID 1.
+const ID: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0];
+
+fn raw(magic: &[u8; 4], version: u32, count: u32, rest: &[u8]) -> Vec<u8> {
+    [
+        magic.as_slice(),
+        &version.to_le_bytes(),
+        &count.to_le_bytes(),
+        rest,
+    ]
+    .concat()
+}
+
+fn message(code: u16, payload: &[&[u8]]) -> Vec<u8> {
+    let payload = payload.concat();
+    let length = payload.len() as u32;
+    [&code.to_le_bytes()[..], &length.to_le_bytes(), &payload].concat()
+}
+
+/// A batch with one message. Its payload starts at byte 18.
+fn one(magic: &[u8; 4], code: u16, payload: &[&[u8]]) -> Vec<u8> {
+    raw(magic, 1, 1, &message(code, payload))
+}
+
+/// A `SetStyle` with one property. The code of the property is at byte 31, its value at byte 32.
+fn one_property(property: &[u8]) -> Vec<u8> {
+    one(COMMANDS, 0x11, &[&ID, &[0], &[1, 0, 0, 0], property])
+}
+
+fn unit_and_number(property: u8, unit: u8, value: f32) -> Vec<u8> {
+    let mut bytes = vec![property, unit];
+    bytes.extend_from_slice(&value.to_le_bytes());
+    bytes
+}
+
+fn unknown_code(kind: CodeKind, code: u32, position: usize) -> ProtocolError {
+    ProtocolError::UnknownCode {
+        kind,
+        code,
+        position,
+    }
+}
+
+fn out_of_range(kind: NumberKind, position: usize) -> ProtocolError {
+    ProtocolError::NumberOutOfRange { kind, position }
+}
+
+fn too_large(length: u32, remaining: usize, position: usize) -> ProtocolError {
+    ProtocolError::LengthTooLarge {
+        length,
+        remaining,
+        position,
+    }
+}
+
+fn cut_off(needed: usize, remaining: usize, position: usize) -> ProtocolError {
+    ProtocolError::CutOff {
+        needed,
+        remaining,
+        position,
+    }
+}
+
+type BrokenCase = (&'static str, Vec<u8>, ProtocolError);
+
+fn broken_command_cases() -> Vec<BrokenCase> {
+    let quit = message(0x30, &[]);
+    let max = u32::MAX.to_le_bytes();
+    let nan = f32::from_bits(0x7fc0_0000);
+    vec![
+        ("no-bytes", vec![], cut_off(4, 0, 0)),
+        (
+            "magic-of-events",
+            raw(EVENTS, 1, 0, &[]),
+            ProtocolError::WrongMagic { found: 0x4553_3447 },
+        ),
+        (
+            "wrong-version",
+            raw(COMMANDS, 2, 0, &[]),
+            ProtocolError::WrongVersion { found: 2 },
+        ),
+        (
+            "cut-off-header",
+            raw(COMMANDS, 1, 0, &[])[..10].to_vec(),
+            cut_off(4, 2, 8),
+        ),
+        (
+            "count-too-large",
+            raw(COMMANDS, 1, u32::MAX, &quit),
+            too_large(u32::MAX, 6, 8),
+        ),
+        (
+            "missing-message",
+            raw(COMMANDS, 1, 2, &message(0x02, &[&ID])),
+            cut_off(2, 0, 26),
+        ),
+        (
+            "bytes-after-last-message",
+            raw(COMMANDS, 1, 1, &[&quit[..], &[0, 0]].concat()),
+            ProtocolError::TrailingBytes {
+                count: 2,
+                position: 18,
+            },
+        ),
+        (
+            "payload-length-too-large",
+            raw(COMMANDS, 1, 1, &[0x30, 0, 1, 0, 0, 0]),
+            too_large(1, 0, 14),
+        ),
+        (
+            "payload-too-short",
+            one(COMMANDS, 0x02, &[&ID[..7]]),
+            cut_off(8, 7, 18),
+        ),
+        (
+            "payload-too-long",
+            one(COMMANDS, 0x30, &[&[9]]),
+            ProtocolError::TrailingBytes {
+                count: 1,
+                position: 18,
+            },
+        ),
+        (
+            "string-length-too-large",
+            one(COMMANDS, 0x10, &[&ID, &max, b"a"]),
+            too_large(u32::MAX, 1, 26),
+        ),
+        (
+            "invalid-utf8",
+            one(COMMANDS, 0x10, &[&ID, &[3, 0, 0, 0], &[0xed, 0xa0, 0x80]]),
+            ProtocolError::InvalidUtf8 { position: 30 },
+        ),
+        (
+            "cut-off-utf8",
+            one(COMMANDS, 0x10, &[&ID, &[2, 0, 0, 0], &[0xe2, 0x82]]),
+            ProtocolError::InvalidUtf8 { position: 30 },
+        ),
+        (
+            "unknown-node-kind",
+            one(COMMANDS, 0x01, &[&ID, &[2]]),
+            unknown_code(CodeKind::NodeKind, 2, 26),
+        ),
+        (
+            "unknown-style-state",
+            one(COMMANDS, 0x11, &[&ID, &[1], &[0, 0, 0, 0]]),
+            unknown_code(CodeKind::StyleState, 1, 26),
+        ),
+        (
+            "style-count-too-large",
+            one(COMMANDS, 0x11, &[&ID, &[0], &[2, 0, 0, 0], &[1, 0]]),
+            too_large(2, 2, 27),
+        ),
+        (
+            "unknown-style-property",
+            one_property(&[39, 0]),
+            unknown_code(CodeKind::StyleProperty, 39, 31),
+        ),
+        (
+            "unknown-style-property-name",
+            one(COMMANDS, 0x12, &[&ID, &[0], &[2, 0, 0, 0], &[1, 0]]),
+            unknown_code(CodeKind::StyleProperty, 0, 32),
+        ),
+        (
+            "unknown-display",
+            one_property(&[1, 3]),
+            unknown_code(CodeKind::Display, 3, 32),
+        ),
+        (
+            "unknown-flex-direction",
+            one_property(&[2, 4]),
+            unknown_code(CodeKind::FlexDirection, 4, 32),
+        ),
+        (
+            "unknown-flex-wrap",
+            one_property(&[3, 3]),
+            unknown_code(CodeKind::FlexWrap, 3, 32),
+        ),
+        (
+            "unknown-align-items",
+            one_property(&[7, 7]),
+            unknown_code(CodeKind::AlignItems, 7, 32),
+        ),
+        (
+            "unknown-align-content",
+            one_property(&[9, 255]),
+            unknown_code(CodeKind::AlignContent, 255, 32),
+        ),
+        (
+            "unknown-length-unit",
+            one_property(&[11, 4]),
+            unknown_code(CodeKind::LengthUnit, 4, 32),
+        ),
+        (
+            "auto-as-padding",
+            one_property(&[17, 3]),
+            unknown_code(CodeKind::LengthUnit, 3, 32),
+        ),
+        (
+            "fraction-as-border-width",
+            one_property(&unit_and_number(27, 2, 0.5)),
+            unknown_code(CodeKind::LengthUnit, 2, 32),
+        ),
+        (
+            "pixels-nan",
+            one_property(&unit_and_number(11, 0, nan)),
+            out_of_range(NumberKind::Pixels, 33),
+        ),
+        (
+            "rems-infinity",
+            one_property(&unit_and_number(11, 1, f32::INFINITY)),
+            out_of_range(NumberKind::Rems, 33),
+        ),
+        (
+            "fraction-negative-infinity",
+            one_property(&unit_and_number(11, 2, f32::NEG_INFINITY)),
+            out_of_range(NumberKind::Fraction, 33),
+        ),
+        (
+            "flex-factor-negative",
+            one_property(&[&[4], &(-1.0_f32).to_le_bytes()[..]].concat()),
+            out_of_range(NumberKind::FlexFactor, 32),
+        ),
+        (
+            "child-index-too-large",
+            one(COMMANDS, 0x03, &[&ID, &0x8000_0000_u32.to_le_bytes(), &ID]),
+            out_of_range(NumberKind::ChildIndex, 26),
+        ),
+        (
+            "unknown-listener",
+            one(COMMANDS, 0x13, &[&ID, &0x8000_0001_u32.to_le_bytes()]),
+            unknown_code(CodeKind::Listeners, 0x8000_0000, 26),
+        ),
+    ]
+}
+
+fn broken_event_cases() -> Vec<BrokenCase> {
+    let one_px = 1.0_f32.to_le_bytes();
+    let nan = 0x7fc0_0000_u32.to_le_bytes();
+    let count = [1, 0, 0, 0];
+    let click = |source: u8, x: [u8; 4], y: [u8; 4], modifiers: u8, count: [u8; 4]| {
+        one(
+            EVENTS,
+            0x01,
+            &[&ID, &[source], &x, &y, &[modifiers], &count],
+        )
+    };
+    vec![
+        (
+            "magic-of-commands",
+            raw(COMMANDS, 1, 0, &[]),
+            ProtocolError::WrongMagic { found: 0x4353_3447 },
+        ),
+        (
+            "wrong-version",
+            raw(EVENTS, u32::MAX, 0, &[]),
+            ProtocolError::WrongVersion { found: u32::MAX },
+        ),
+        (
+            "unknown-click-source",
+            click(3, one_px, one_px, 0, count),
+            unknown_code(CodeKind::ClickSource, 3, 26),
+        ),
+        (
+            "position-nan",
+            click(0, one_px, nan, 0, count),
+            out_of_range(NumberKind::Pixels, 31),
+        ),
+        (
+            "unknown-modifier",
+            click(0, one_px, one_px, 0b1010_0001, count),
+            unknown_code(CodeKind::Modifiers, 0b1010_0000, 35),
+        ),
+        (
+            "click-count-too-large",
+            click(0, one_px, one_px, 0, [0xff; 4]),
+            out_of_range(NumberKind::ClickCount, 36),
+        ),
+        (
+            "unknown-start-failure",
+            one(EVENTS, 0x30, &[&[2]]),
+            unknown_code(CodeKind::StartFailure, 2, 18),
+        ),
+        (
+            "invalid-utf8",
+            one(EVENTS, 0x30, &[&[1], &[1, 0, 0, 0], &[0xff]]),
+            ProtocolError::InvalidUtf8 { position: 23 },
+        ),
+        (
+            "payload-too-long",
+            one(EVENTS, 0x20, &[&ID, &[0]]),
+            ProtocolError::TrailingBytes {
+                count: 1,
+                position: 26,
+            },
+        ),
+    ]
+}
+
+/// A known message between 2 messages that no decoder knows.
+fn unknown_messages(magic: &[u8; 4], known: &[u8]) -> Vec<u8> {
+    let messages = [
+        message(0x7fff, &[&[1, 2, 3]]),
+        known.to_vec(),
+        message(0xffff, &[]),
+    ];
+    raw(magic, 1, 3, &messages.concat())
+}
+
+fn batch<A>(messages: Vec<A>, skipped: Vec<u16>) -> Batch<A> {
+    Batch { messages, skipped }
+}
+
+#[test]
+fn fixture_files_of_commands_agree() {
+    let cases = command_cases();
+    let files: Vec<_> = cases
+        .iter()
+        .map(|(name, commands)| (*name, encode_commands(commands)))
+        .collect();
+
+    check_files("commands", &files);
+
+    for ((name, commands), (_, bytes)) in cases.into_iter().zip(files) {
+        assert_eq!(
+            decode_commands(&bytes),
+            Ok(batch(commands, vec![])),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn fixture_files_of_events_agree() {
+    let cases = event_cases();
+    let files: Vec<_> = cases
+        .iter()
+        .map(|(name, events)| (*name, encode_events(events)))
+        .collect();
+
+    check_files("events", &files);
+
+    for ((name, events), (_, bytes)) in cases.into_iter().zip(files) {
+        assert_eq!(decode_events(&bytes), Ok(batch(events, vec![])), "{name}");
+    }
+}
+
+fn check_broken<A: PartialEq + std::fmt::Debug>(
+    category: &str,
+    cases: Vec<BrokenCase>,
+    decode: fn(&[u8]) -> Result<Batch<A>, ProtocolError>,
+) {
+    let files: Vec<_> = cases
+        .iter()
+        .map(|(name, bytes, _)| (*name, bytes.clone()))
+        .collect();
+
+    check_files(category, &files);
+
+    for (name, bytes, error) in cases {
+        assert_eq!(decode(&bytes), Err(error), "{name}");
+    }
+}
+
+#[test]
+fn fixture_files_of_broken_commands_give_their_error() {
+    check_broken("broken-commands", broken_command_cases(), decode_commands);
+}
+
+#[test]
+fn fixture_files_of_broken_events_give_their_error() {
+    check_broken("broken-events", broken_event_cases(), decode_events);
+}
+
+#[test]
+fn fixture_files_with_unknown_messages_skip_them() {
+    let commands = unknown_messages(COMMANDS, &message(0x30, &[]));
+    let events = unknown_messages(EVENTS, &message(0x20, &[&ID]));
+
+    check_files(
+        "unknown-messages",
+        &[("commands", commands.clone()), ("events", events.clone())],
+    );
+
+    let skipped = vec![0x7fff, 0xffff];
+    assert_eq!(
+        decode_commands(&commands),
+        Ok(batch(vec![Command::Quit], skipped.clone()))
+    );
+    assert_eq!(
+        decode_events(&events),
+        Ok(batch(vec![Event::WindowOpened { id: window(1) }], skipped))
+    );
+}

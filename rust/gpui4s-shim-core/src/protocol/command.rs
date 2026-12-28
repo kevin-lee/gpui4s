@@ -1,0 +1,216 @@
+use super::error::{CodeKind, ProtocolError};
+use super::number::{ChildIndex, NodeId, Pixels, WindowId};
+use super::reader::{Read, Reader, Result};
+use super::style::{
+    MIN_STYLE_PROPERTY_SIZE, StyleProperty, StylePropertyName, StyleState, coded_enum,
+};
+
+coded_enum! {
+    /// What a node of the retained tree is.
+    NodeKind (NodeKind) {
+        Div = 0,
+        Text = 1,
+    }
+}
+
+/// The kind of event that a node can listen to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Click,
+}
+
+impl EventKind {
+    fn bit(self) -> u32 {
+        match self {
+            EventKind::Click => 1,
+        }
+    }
+}
+
+/// The kinds of events that a node listens to, with one bit for each kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Listeners(u32);
+
+impl Listeners {
+    const KNOWN: u32 = 1;
+
+    pub fn new(events: &[EventKind]) -> Self {
+        Self(events.iter().fold(0, |mask, event| mask | event.bit()))
+    }
+
+    pub fn contains(self, event: EventKind) -> bool {
+        self.0 & event.bit() != 0
+    }
+
+    pub fn mask(self) -> u32 {
+        self.0
+    }
+}
+
+impl Read for Listeners {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        let position = reader.position();
+        let mask = reader.u32()?;
+        match mask & !Self::KNOWN {
+            0 => Ok(Self(mask)),
+            unknown => Err(ProtocolError::UnknownCode {
+                kind: CodeKind::Listeners,
+                code: unknown,
+                position,
+            }),
+        }
+    }
+}
+
+/// How a new window looks. The size is the size of the window content.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowOptions {
+    pub title: String,
+    pub width: Pixels,
+    pub height: Pixels,
+}
+
+/// A message from Scala to the shim.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    CreateNode {
+        id: NodeId,
+        kind: NodeKind,
+    },
+    RemoveNode {
+        id: NodeId,
+    },
+    InsertChild {
+        parent: NodeId,
+        index: ChildIndex,
+        child: NodeId,
+    },
+    MoveChild {
+        parent: NodeId,
+        from: ChildIndex,
+        to: ChildIndex,
+    },
+    RemoveChild {
+        parent: NodeId,
+        child: NodeId,
+    },
+    SetText {
+        id: NodeId,
+        text: String,
+    },
+    /// Sets the given properties and keeps the other properties of the node.
+    SetStyle {
+        id: NodeId,
+        state: StyleState,
+        properties: Vec<StyleProperty>,
+    },
+    /// Gives the named properties their default value again.
+    ClearStyle {
+        id: NodeId,
+        state: StyleState,
+        properties: Vec<StylePropertyName>,
+    },
+    /// Replaces the kinds of events that the node listens to.
+    SetListeners {
+        id: NodeId,
+        events: Listeners,
+    },
+    OpenWindow {
+        id: WindowId,
+        options: WindowOptions,
+        root_node: NodeId,
+    },
+    CloseWindow {
+        id: WindowId,
+    },
+    SetWindowTitle {
+        id: WindowId,
+        title: String,
+    },
+    Quit,
+}
+
+/// The operation codes of the commands.
+pub(super) mod code {
+    pub const CREATE_NODE: u16 = 0x0001;
+    pub const REMOVE_NODE: u16 = 0x0002;
+    pub const INSERT_CHILD: u16 = 0x0003;
+    pub const MOVE_CHILD: u16 = 0x0004;
+    pub const REMOVE_CHILD: u16 = 0x0005;
+    pub const SET_TEXT: u16 = 0x0010;
+    pub const SET_STYLE: u16 = 0x0011;
+    pub const CLEAR_STYLE: u16 = 0x0012;
+    pub const SET_LISTENERS: u16 = 0x0013;
+    pub const OPEN_WINDOW: u16 = 0x0020;
+    pub const CLOSE_WINDOW: u16 = 0x0021;
+    pub const SET_WINDOW_TITLE: u16 = 0x0022;
+    pub const QUIT: u16 = 0x0030;
+}
+
+impl Command {
+    /// Reads the payload of the message with the operation code `code`. `None` means that this
+    /// version does not know the code.
+    pub(super) fn read(code: u16, reader: &mut Reader<'_>) -> Result<Option<Self>> {
+        // Rust evaluates the fields of a struct expression in the order in which they are written.
+        let command = match code {
+            code::CREATE_NODE => Command::CreateNode {
+                id: NodeId::read(reader)?,
+                kind: NodeKind::read(reader)?,
+            },
+            code::REMOVE_NODE => Command::RemoveNode {
+                id: NodeId::read(reader)?,
+            },
+            code::INSERT_CHILD => Command::InsertChild {
+                parent: NodeId::read(reader)?,
+                index: ChildIndex::read(reader)?,
+                child: NodeId::read(reader)?,
+            },
+            code::MOVE_CHILD => Command::MoveChild {
+                parent: NodeId::read(reader)?,
+                from: ChildIndex::read(reader)?,
+                to: ChildIndex::read(reader)?,
+            },
+            code::REMOVE_CHILD => Command::RemoveChild {
+                parent: NodeId::read(reader)?,
+                child: NodeId::read(reader)?,
+            },
+            code::SET_TEXT => Command::SetText {
+                id: NodeId::read(reader)?,
+                text: reader.string()?,
+            },
+            code::SET_STYLE => Command::SetStyle {
+                id: NodeId::read(reader)?,
+                state: StyleState::read(reader)?,
+                properties: reader.list(MIN_STYLE_PROPERTY_SIZE)?,
+            },
+            code::CLEAR_STYLE => Command::ClearStyle {
+                id: NodeId::read(reader)?,
+                state: StyleState::read(reader)?,
+                properties: reader.list(1)?,
+            },
+            code::SET_LISTENERS => Command::SetListeners {
+                id: NodeId::read(reader)?,
+                events: Listeners::read(reader)?,
+            },
+            code::OPEN_WINDOW => Command::OpenWindow {
+                id: WindowId::read(reader)?,
+                options: WindowOptions {
+                    title: reader.string()?,
+                    width: Pixels::read(reader)?,
+                    height: Pixels::read(reader)?,
+                },
+                root_node: NodeId::read(reader)?,
+            },
+            code::CLOSE_WINDOW => Command::CloseWindow {
+                id: WindowId::read(reader)?,
+            },
+            code::SET_WINDOW_TITLE => Command::SetWindowTitle {
+                id: WindowId::read(reader)?,
+                title: reader.string()?,
+            },
+            code::QUIT => Command::Quit,
+            _ => return Ok(None),
+        };
+        Ok(Some(command))
+    }
+}

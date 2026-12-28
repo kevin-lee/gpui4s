@@ -1,0 +1,129 @@
+use super::error::NumberKind;
+use super::reader::{Read, Reader, Result};
+use super::writer::{Write, Writer};
+
+/// The ID of a node of the retained tree. Scala makes it, as a `Long` with the same 64 bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeId(pub u64);
+
+/// The ID of a window. Scala makes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowId(pub u64);
+
+macro_rules! id_codec {
+    ($($name:ident),*) => {$(
+        impl Read for $name {
+            fn read(reader: &mut Reader<'_>) -> Result<Self> {
+                reader.u64().map($name)
+            }
+        }
+
+        impl Write for $name {
+            fn write(&self, writer: &mut Writer) {
+                writer.u64(self.0);
+            }
+        }
+    )*};
+}
+
+id_codec!(NodeId, WindowId);
+
+/// Makes a type for the `f32` values that `$accepts` accepts. NaN and infinity are never valid.
+macro_rules! finite_number {
+    ($(#[$doc:meta])* $name:ident, $accepts:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct $name(f32);
+
+        impl $name {
+            pub fn new(value: f32) -> Option<Self> {
+                let accepts: fn(f32) -> bool = $accepts;
+                (value.is_finite() && accepts(value)).then_some(Self(value))
+            }
+
+            pub fn value(self) -> f32 {
+                self.0
+            }
+        }
+
+        impl Read for $name {
+            fn read(reader: &mut Reader<'_>) -> Result<Self> {
+                let position = reader.position();
+                Self::new(reader.f32()?)
+                    .ok_or_else(|| Reader::out_of_range(NumberKind::$name, position))
+            }
+        }
+
+        impl Write for $name {
+            fn write(&self, writer: &mut Writer) {
+                writer.f32(self.0);
+            }
+        }
+    };
+}
+
+finite_number!(
+    /// A length in pixels.
+    Pixels,
+    |_| true
+);
+finite_number!(
+    /// A length that is relative to the font size of the root element.
+    Rems,
+    |_| true
+);
+finite_number!(
+    /// A part of the size of the parent. 1 is the full size.
+    Fraction,
+    |_| true
+);
+finite_number!(
+    /// How much an item of a flex container grows or shrinks. It is 0 or more.
+    FlexFactor,
+    |value| value >= 0.0
+);
+
+/// Makes a type for the numbers from 0 to `i32::MAX`, which a Scala `Int` can have too.
+macro_rules! non_negative_int {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct $name(u32);
+
+        impl $name {
+            /// The largest number that a Scala `Int` can have.
+            pub const MAX: u32 = i32::MAX as u32;
+
+            pub fn new(value: u32) -> Option<Self> {
+                (value <= Self::MAX).then_some(Self(value))
+            }
+
+            pub fn value(self) -> u32 {
+                self.0
+            }
+        }
+
+        impl Read for $name {
+            fn read(reader: &mut Reader<'_>) -> Result<Self> {
+                let position = reader.position();
+                Self::new(reader.u32()?)
+                    .ok_or_else(|| Reader::out_of_range(NumberKind::$name, position))
+            }
+        }
+
+        impl Write for $name {
+            fn write(&self, writer: &mut Writer) {
+                writer.u32(self.0);
+            }
+        }
+    };
+}
+
+non_negative_int!(
+    /// The place of a node in the list of children of its parent. The first child has 0.
+    ChildIndex
+);
+non_negative_int!(
+    /// The number of clicks that follow each other. A double click has 2.
+    ClickCount
+);

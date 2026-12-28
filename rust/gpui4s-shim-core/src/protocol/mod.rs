@@ -1,0 +1,37 @@
+//! Version 1 of the protocol between Scala and the shim: the message types and the codecs.
+//!
+//! The Scala side is the module `gpui4s-protocol`. The 2 codecs are written by hand, and the files
+//! in `protocol-fixtures/` prove that they agree. The byte layout is in section 4.4 of the design.
+//!
+//! All numbers are little-endian. A batch is a header (magic bytes, version, count) and then the
+//! messages. A message is an operation code, the length of its payload, and the payload.
+
+mod codec;
+mod command;
+mod error;
+mod event;
+mod number;
+mod reader;
+mod style;
+mod writer;
+
+#[cfg(test)]
+mod fixture_tests;
+#[cfg(test)]
+mod property_tests;
+#[cfg(test)]
+mod test_codec;
+
+pub use codec::{Batch, decode_commands, encode_events};
+pub use command::{Command, EventKind, Listeners, NodeKind, WindowOptions};
+pub use error::{CodeKind, NumberKind, ProtocolError};
+pub use event::{ClickSource, Event, Modifiers, Position, StartFailure};
+pub use number::{ChildIndex, ClickCount, FlexFactor, Fraction, NodeId, Pixels, Rems, WindowId};
+pub use style::{
+    AbsoluteLength, AlignContent, AlignItems, Color, DefiniteLength, Display, FlexDirection,
+    FlexWrap, Length, StyleProperty, StylePropertyName, StyleState,
+};
+
+/// The version of the byte layout and of the message set. `ProtocolVersion.Current` in
+/// `gpui4s-protocol` must have the same value.
+pub const PROTOCOL_VERSION: u32 = 1;

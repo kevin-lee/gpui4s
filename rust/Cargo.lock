@@ -1994,6 +1994,7 @@ name = "gpui4s-shim-core"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "proptest",
  "wasm-bindgen",
 ]
 

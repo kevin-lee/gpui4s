@@ -6,6 +6,10 @@
 //!
 //! Thread rule: all functions of this crate run on the User Interface (UI) thread, and the crate
 //! calls the functions that the front end gives only on that thread.
+//!
+//! The module [`protocol`] has the messages between Scala and the shim. The spike does not use it.
+
+pub mod protocol;
 
 use std::borrow::Cow;
 #[cfg(not(target_family = "wasm"))]
