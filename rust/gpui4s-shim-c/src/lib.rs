@@ -1,27 +1,32 @@
 //! The C front end of the gpui4s shim: the `extern "C"` functions that Scala Native calls.
 //!
-//! This is the spike of step 1 of the design. It has 2 of the 5 functions of section 4.2 of the
-//! design, `g4s_set_callbacks` and `g4s_run`, and 1 of the 3 callbacks, `on_event`.
-//!
 //! Rules of the design (sections 3.3 and 4.2) that this file follows:
 //!
 //! - Scala calls these functions only on the User Interface (UI) thread, and the shim calls Scala
 //!   only on that thread.
-//! - The UI thread owns the state of the shim. The callback is in a thread-local cell, with no
-//!   lock. So a thread that did not call `g4s_set_callbacks` has no callback.
-//! - No pointer outlives a call. The shim keeps only the function pointer of the callback.
-//! - The shim holds no borrow of its state while it calls Scala. It copies the function pointer
-//!   out of the cell first.
+//! - The UI thread owns the state of the shim. It is in thread-local cells, with no lock. So a
+//!   thread that did not call `g4s_set_callbacks` has no callback and no app.
+//! - No pointer outlives a call. The shim copies what it needs, and keeps only the function pointer
+//!   of the callback.
+//! - The shim holds no borrow of its state while it calls Scala, so Scala can call `g4s_apply` from
+//!   inside `on_event`.
 //! - A Rust panic never crosses the boundary. Each function catches it and returns a status.
 
 #[cfg(not(target_os = "macos"))]
-compile_error!("gpui4s-shim-c supports only macOS in step 1 of the design");
+compile_error!("gpui4s-shim-c supports only macOS in step 4b of the design");
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
 
-use gpui4s_shim_core::{self as shim_core, OnAppEnd, OnClick};
+use gpui4s_shim_core::app::Shim;
+use gpui4s_shim_core::protocol::PROTOCOL_VERSION;
+use gpui4s_shim_core::{self as shim_core, OnAppEnd};
+
+#[cfg(any(test, feature = "test-support"))]
+mod test_functions;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_functions::*;
 
 /// The function completed.
 pub const G4S_OK: i32 = Status::Ok as i32;
@@ -31,8 +36,14 @@ pub const G4S_ERR_PANIC: i32 = Status::Panic as i32;
 pub const G4S_ERR_CALLBACKS_NOT_SET: i32 = Status::CallbacksNotSet as i32;
 /// An argument is not valid, for example a null callback.
 pub const G4S_ERR_INVALID_ARGUMENT: i32 = Status::InvalidArgument as i32;
-/// GPUI could not open the window.
+/// GPUI could not open a window. The event `StartFailed` has the reason.
 pub const G4S_ERR_WINDOW_NOT_OPENED: i32 = Status::WindowNotOpened as i32;
+/// `g4s_run` was called before. A process runs one app.
+pub const G4S_ERR_ALREADY_STARTED: i32 = Status::AlreadyStarted as i32;
+/// The batch of commands is not valid, and it changed nothing. `g4s_last_error` has the reason.
+pub const G4S_ERR_BATCH_REJECTED: i32 = Status::BatchRejected as i32;
+/// `g4s_apply` was called on a thread where no app runs.
+pub const G4S_ERR_NOT_RUNNING: i32 = Status::NotRunning as i32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -42,20 +53,39 @@ enum Status {
     CallbacksNotSet = 2,
     InvalidArgument = 3,
     WindowNotOpened = 4,
+    AlreadyStarted = 5,
+    BatchRejected = 6,
+    NotRunning = 7,
 }
 
 /// The callback for a batch of events. The shim calls it on the UI thread.
 ///
-/// `batch` points to `len` bytes that are valid only during the call. The spike has no protocol
-/// yet, so the batch is always empty, and one call means one click on the fixed element.
+/// `batch` points to `len` bytes that are valid only during the call. The callback must not throw
+/// an exception into the shim, because the process then ends.
 pub type OnEvent = unsafe extern "C" fn(batch: *const u8, len: usize);
 
 thread_local! {
     static ON_EVENT: Cell<Option<OnEvent>> = const { Cell::new(None) };
+    static SHIM: RefCell<Option<Rc<Shim>>> = const { RefCell::new(None) };
+    static STARTED: Cell<bool> = const { Cell::new(false) };
+    static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// The batch of the spike: no bytes.
-static EMPTY_BATCH: [u8; 0] = [];
+/// Keeps the app of the calling thread until the end of `g4s_run`, also when GPUI panics.
+struct Running;
+
+impl Running {
+    fn start(shim: &Rc<Shim>) -> Self {
+        SHIM.set(Some(shim.clone()));
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        SHIM.set(None);
+    }
+}
 
 /// Runs `body`, and turns its result or its panic into a status.
 fn guard(body: impl FnOnce() -> Result<(), Status>) -> i32 {
@@ -63,7 +93,7 @@ fn guard(body: impl FnOnce() -> Result<(), Status>) -> i32 {
         Ok(Ok(())) => Status::Ok as i32,
         Ok(Err(status)) => status as i32,
         Err(payload) => {
-            shim_core::log("caught a Rust panic at the boundary");
+            shim_core::warn("The shim caught a Rust panic");
             // The payload of a panic can panic again when it is dropped, so do not drop it.
             std::mem::forget(payload);
             Status::Panic as i32
@@ -71,25 +101,63 @@ fn guard(body: impl FnOnce() -> Result<(), Status>) -> i32 {
     }
 }
 
-fn on_event_of_this_thread() -> Result<OnEvent, Status> {
-    ON_EVENT.get().ok_or(Status::CallbacksNotSet)
+/// Gives the bytes of a buffer of the caller. A null pointer is valid only for an empty buffer.
+///
+/// # Safety
+///
+/// When `bytes` is not null, it must point to `len` bytes that nobody changes during `'a`.
+unsafe fn bytes_of<'a>(bytes: *const u8, len: usize) -> Result<&'a [u8], Status> {
+    if len == 0 {
+        Ok(&[])
+    } else if bytes.is_null() || len > isize::MAX as usize {
+        Err(Status::InvalidArgument)
+    } else {
+        // SAFETY: the pointer is not null, and the caller promises the rest.
+        Ok(unsafe { std::slice::from_raw_parts(bytes, len) })
+    }
 }
 
-/// Makes the function that tells Scala about a click on the fixed element.
-fn click_sender(on_event: OnEvent) -> OnClick {
-    Rc::new(move || {
-        shim_core::log("click on the fixed element: calling on_event");
-        // SAFETY: Scala gave this function pointer to `g4s_set_callbacks` on this thread. It is a
-        // static function, so it is valid for the whole life of the process. The pointer and the
-        // length describe a valid, empty batch.
-        unsafe { on_event(EMPTY_BATCH.as_ptr(), EMPTY_BATCH.len()) };
-        shim_core::log("on_event returned");
+/// Copies as much of `bytes` as the buffer of the caller can take, and gives the full length.
+///
+/// # Safety
+///
+/// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
+unsafe fn copy_out(bytes: &[u8], buffer: *mut u8, capacity: usize) -> usize {
+    if !buffer.is_null() {
+        // SAFETY: the buffer has `capacity` bytes, and it is not a part of the state of the shim.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len().min(capacity));
+        }
+    }
+    bytes.len()
+}
+
+fn apply_to(shim: &Shim, batch: &[u8]) -> Result<(), Status> {
+    shim.apply(batch).map_err(|error| {
+        LAST_ERROR.set(error.to_string());
+        Status::BatchRejected
     })
+}
+
+/// Makes the app of the calling thread from the first batch of commands.
+fn new_shim(config: &[u8], on_app_end: OnAppEnd) -> Result<Rc<Shim>, Status> {
+    let on_event = ON_EVENT.get().ok_or(Status::CallbacksNotSet)?;
+    let shim = Shim::new(
+        Rc::new(move |batch: &[u8]| {
+            // SAFETY: Scala gave this function pointer to `g4s_set_callbacks` on this thread. It is
+            // a static function, so it is valid for the whole life of the process. The pointer and
+            // the length describe a valid batch.
+            unsafe { on_event(batch.as_ptr(), batch.len()) };
+        }),
+        on_app_end,
+    );
+    apply_to(&shim, config)?;
+    Ok(shim)
 }
 
 /// Ends the event loop of the app, so that `Application::run` returns.
 ///
-/// The spike does not call GPUI's `App::quit` here. On macOS, `App::quit` calls
+/// The shim does not call GPUI's `App::quit` here. On macOS, `App::quit` calls
 /// `-[NSApplication terminate:]`, and AppKit then ends the process with `exit`. So
 /// `Application::run` would never return. `-[NSApplication stop:]` ends only the loop.
 fn end_event_loop() -> OnAppEnd {
@@ -99,7 +167,7 @@ fn end_event_loop() -> OnAppEnd {
         use objc2_foundation::NSPoint;
 
         let Some(main_thread) = MainThreadMarker::new() else {
-            shim_core::log("cannot stop the event loop: this is not the main thread");
+            shim_core::warn("Cannot stop the event loop: this is not the main thread");
             return;
         };
         let app = NSApplication::sharedApplication(main_thread);
@@ -119,8 +187,13 @@ fn end_event_loop() -> OnAppEnd {
         if let Some(event) = event {
             app.postEvent_atStart(&event, true);
         }
-        shim_core::log("asked AppKit to stop the event loop");
     })
+}
+
+/// The version of the protocol. Each thread can call it.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_protocol_version() -> u32 {
+    PROTOCOL_VERSION
 }
 
 /// Stores the callback of the calling thread. Call it on the UI thread before `g4s_run`.
@@ -135,211 +208,70 @@ pub extern "C" fn g4s_set_callbacks(on_event: Option<OnEvent>) -> i32 {
     })
 }
 
-/// Starts GPUI with one window, and blocks until the last window closes.
+/// Starts GPUI with the first batch of commands, and blocks until the app ends.
+///
+/// It returns after the last window closed and after the command `Quit`. For a quit from the Dock,
+/// from a menu or by a logout, macOS ends the process inside this function. The shim sends
+/// `WindowClosed` before that.
 ///
 /// Call it on the main thread of the process. On another thread, GPUI panics on macOS, and this
-/// function returns `G4S_ERR_PANIC`. The spike does not read `config`.
-#[unsafe(no_mangle)]
-pub extern "C" fn g4s_run(_config: *const u8, _len: usize) -> i32 {
-    guard(|| {
-        let on_event = on_event_of_this_thread()?;
-        shim_core::log("g4s_run: start");
-        let application = gpui_platform::application();
-        let result = shim_core::run(application, click_sender(on_event), end_event_loop());
-        shim_core::log("g4s_run: Application::run returned");
-        result.map_err(|_| Status::WindowNotOpened)
-    })
-}
-
-/// Opens the fixed element in a GPUI test window, waits for `pause_millis` milliseconds, and
-/// simulates one click at the point (`x`, `y`) of the window content. It needs no display.
+/// function returns `G4S_ERR_PANIC`.
 ///
-/// The thread that calls it runs the whole test, and it does not have to be the main thread.
-#[cfg(any(test, feature = "test-support"))]
+/// # Safety
+///
+/// `config` must point to `len` bytes that nobody changes during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn g4s_test_click(x: f32, y: f32, pause_millis: u32) -> i32 {
+pub unsafe extern "C" fn g4s_run(config: *const u8, len: usize) -> i32 {
     guard(|| {
-        let on_event = on_event_of_this_thread()?;
-        if !(x.is_finite() && y.is_finite()) {
-            return Err(Status::InvalidArgument);
+        // SAFETY: the caller promises it.
+        let config = unsafe { bytes_of(config, len) }?;
+        if STARTED.get() {
+            return Err(Status::AlreadyStarted);
         }
-        let pause = std::time::Duration::from_millis(u64::from(pause_millis));
-        shim_core::test_support::click_in_test_window(x, y, pause, click_sender(on_event));
-        Ok(())
+        let shim = new_shim(config, end_event_loop())?;
+        STARTED.set(true);
+        let _running = Running::start(&shim);
+        gpui_platform::application().run({
+            let shim = shim.clone();
+            move |cx| shim.launch(cx)
+        });
+        match shim.failure() {
+            Some(_) => Err(Status::WindowNotOpened),
+            None => Ok(()),
+        }
     })
 }
 
-/// Panics inside the shim, so that a test can see that the panic does not cross the boundary.
-/// It returns `G4S_ERR_PANIC`.
-#[cfg(any(test, feature = "test-support"))]
+/// Applies a batch of commands to the app of the calling thread. A batch with an error changes
+/// nothing. The windows change when the current event callback returns.
+///
+/// # Safety
+///
+/// `batch` must point to `len` bytes that nobody changes during the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn g4s_test_panic() -> i32 {
-    guard(|| panic!("g4s_test_panic: this panic is the test of the error rule"))
+pub unsafe extern "C" fn g4s_apply(batch: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let batch = unsafe { bytes_of(batch, len) }?;
+        let shim = SHIM.with_borrow(Clone::clone).ok_or(Status::NotRunning)?;
+        apply_to(&shim, batch)
+    })
+}
+
+/// Copies the reason of the last `G4S_ERR_BATCH_REJECTED` of the calling thread into `buffer`, as
+/// UTF-8 with no zero byte at the end.
+///
+/// Returns the length of the whole text in bytes. It can be larger than `capacity`, and then the
+/// buffer has only the start of the text. A null `buffer` gives only the length.
+///
+/// # Safety
+///
+/// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_last_error(buffer: *mut u8, capacity: usize) -> usize {
+    // SAFETY: the caller promises it.
+    LAST_ERROR.with_borrow(|error| unsafe { copy_out(error.as_bytes(), buffer, capacity) })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    thread_local! {
-        static EVENTS: Cell<usize> = const { Cell::new(0) };
-        static LAST_BATCH: Cell<Option<(bool, usize)>> = const { Cell::new(None) };
-    }
-
-    unsafe extern "C" fn count_event(batch: *const u8, len: usize) {
-        EVENTS.set(EVENTS.get() + 1);
-        LAST_BATCH.set(Some((batch.is_null(), len)));
-    }
-
-    const INSIDE: (f32, f32) = (
-        shim_core::FIXED_ELEMENT_LEFT + shim_core::FIXED_ELEMENT_WIDTH / 2.0,
-        shim_core::FIXED_ELEMENT_TOP + shim_core::FIXED_ELEMENT_HEIGHT / 2.0,
-    );
-    const OUTSIDE: (f32, f32) = (400.0, 250.0);
-
-    #[test]
-    fn the_status_codes_have_the_documented_values() {
-        assert_eq!(
-            [
-                G4S_OK,
-                G4S_ERR_PANIC,
-                G4S_ERR_CALLBACKS_NOT_SET,
-                G4S_ERR_INVALID_ARGUMENT,
-                G4S_ERR_WINDOW_NOT_OPENED
-            ],
-            [0, 1, 2, 3, 4]
-        );
-    }
-
-    #[test]
-    fn guard_returns_ok_when_the_body_succeeds() {
-        assert_eq!(guard(|| Ok(())), G4S_OK);
-    }
-
-    #[test]
-    fn guard_returns_the_status_of_a_body_that_fails() {
-        assert_eq!(
-            guard(|| Err(Status::InvalidArgument)),
-            G4S_ERR_INVALID_ARGUMENT
-        );
-        assert_eq!(
-            guard(|| Err(Status::WindowNotOpened)),
-            G4S_ERR_WINDOW_NOT_OPENED
-        );
-    }
-
-    #[test]
-    fn guard_catches_a_panic_and_returns_the_panic_status() {
-        assert_eq!(guard(|| panic!("a panic inside the body")), G4S_ERR_PANIC);
-    }
-
-    #[test]
-    fn g4s_test_panic_returns_the_panic_status() {
-        assert_eq!(g4s_test_panic(), G4S_ERR_PANIC);
-    }
-
-    #[test]
-    fn g4s_set_callbacks_rejects_a_null_callback() {
-        assert_eq!(g4s_set_callbacks(None), G4S_ERR_INVALID_ARGUMENT);
-        assert_eq!(
-            g4s_test_click(INSIDE.0, INSIDE.1, 0),
-            G4S_ERR_CALLBACKS_NOT_SET
-        );
-    }
-
-    #[test]
-    fn g4s_test_click_needs_the_callbacks() {
-        assert_eq!(
-            g4s_test_click(INSIDE.0, INSIDE.1, 0),
-            G4S_ERR_CALLBACKS_NOT_SET
-        );
-    }
-
-    #[test]
-    fn g4s_run_needs_the_callbacks() {
-        // It returns before it starts GPUI, so this test opens no window.
-        assert_eq!(g4s_run(std::ptr::null(), 0), G4S_ERR_CALLBACKS_NOT_SET);
-    }
-
-    #[test]
-    fn a_click_on_the_fixed_element_calls_on_event_once_with_an_empty_batch() {
-        assert_eq!(g4s_set_callbacks(Some(count_event)), G4S_OK);
-
-        assert_eq!(g4s_test_click(INSIDE.0, INSIDE.1, 0), G4S_OK);
-
-        assert_eq!(EVENTS.get(), 1);
-        assert_eq!(LAST_BATCH.get(), Some((false, 0)));
-    }
-
-    #[test]
-    fn each_call_of_g4s_test_click_on_the_fixed_element_calls_on_event() {
-        assert_eq!(g4s_set_callbacks(Some(count_event)), G4S_OK);
-
-        for expected in 1..=3 {
-            assert_eq!(g4s_test_click(INSIDE.0, INSIDE.1, 0), G4S_OK);
-            assert_eq!(EVENTS.get(), expected);
-        }
-    }
-
-    #[test]
-    fn a_click_outside_the_fixed_element_does_not_call_on_event() {
-        assert_eq!(g4s_set_callbacks(Some(count_event)), G4S_OK);
-
-        assert_eq!(g4s_test_click(OUTSIDE.0, OUTSIDE.1, 0), G4S_OK);
-
-        assert_eq!(EVENTS.get(), 0);
-    }
-
-    #[test]
-    fn g4s_test_click_rejects_a_point_that_is_not_finite() {
-        assert_eq!(g4s_set_callbacks(Some(count_event)), G4S_OK);
-
-        for (x, y) in [
-            (f32::NAN, INSIDE.1),
-            (INSIDE.0, f32::NAN),
-            (f32::INFINITY, INSIDE.1),
-            (INSIDE.0, f32::NEG_INFINITY),
-        ] {
-            assert_eq!(g4s_test_click(x, y, 0), G4S_ERR_INVALID_ARGUMENT);
-        }
-        assert_eq!(EVENTS.get(), 0);
-    }
-
-    #[test]
-    fn g4s_test_click_waits_for_the_pause() {
-        assert_eq!(g4s_set_callbacks(Some(count_event)), G4S_OK);
-        let start = std::time::Instant::now();
-
-        assert_eq!(g4s_test_click(INSIDE.0, INSIDE.1, 50), G4S_OK);
-
-        assert!(start.elapsed() >= std::time::Duration::from_millis(50));
-        assert_eq!(EVENTS.get(), 1);
-    }
-
-    #[test]
-    fn the_callbacks_belong_to_the_thread_that_set_them() {
-        assert_eq!(g4s_set_callbacks(Some(count_event)), G4S_OK);
-
-        let status_on_another_thread =
-            std::thread::spawn(|| g4s_test_click(INSIDE.0, INSIDE.1, 0)).join();
-
-        assert_eq!(
-            status_on_another_thread.ok(),
-            Some(G4S_ERR_CALLBACKS_NOT_SET)
-        );
-        assert_eq!(EVENTS.get(), 0);
-    }
-
-    #[test]
-    fn g4s_run_on_a_thread_that_is_not_the_main_thread_returns_the_panic_status() {
-        // GPUI panics with "Mac platform not created on main thread" before it opens a window.
-        // The test makes its own thread, so that it never runs on the main thread.
-        let status = std::thread::spawn(|| {
-            assert_eq!(g4s_set_callbacks(Some(count_event)), G4S_OK);
-            g4s_run(std::ptr::null(), 0)
-        })
-        .join();
-
-        assert_eq!(status.ok(), Some(G4S_ERR_PANIC));
-    }
-}
+mod tests;

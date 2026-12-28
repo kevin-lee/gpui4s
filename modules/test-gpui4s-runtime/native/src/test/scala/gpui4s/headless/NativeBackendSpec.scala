@@ -1,0 +1,296 @@
+package gpui4s.headless
+
+import cats.Id
+import cats.syntax.all.*
+import gpui4s.core.CoreGens
+import gpui4s.protocol.*
+import gpui4s.runtime.*
+import gpui4s.testkit.TreeShape
+import gpui4s.ui.*
+import hedgehog.*
+import hedgehog.runner.*
+
+import java.util.concurrent.atomic.AtomicReference
+import scala.concurrent.duration.*
+
+/** Runs the `native/` backend with the Rust shim, in GPUI test windows that need no display.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+object NativeBackendSpec extends Properties {
+
+  override def tests: List[Test] = List(
+    example("the shim has the protocol version of the runtime", testVersion),
+    example("the first command waits for WindowOpened, and its message changes the window", testFirstCommand),
+    example("a batch from inside a click callback draws the window again", testClick),
+    property("random elements: the window shows view(model) after each click", testRandomElements),
+    example("closing the window sends WindowClosed and ends the app", testClose),
+    example("Cmd.quit ends the app", testQuit),
+    example("a quit of the process sends WindowClosed first", testQuitProcess),
+    example("a batch that is not valid gives the reason of the shim", testRejected),
+    example("a first batch that is not valid is the result of start", testRejectedStart),
+    example("apply before the start gives NotRunning", testNotRunning),
+    example("an exception in the event callback does not go into the shim", testException),
+    example("a Rust panic does not cross the boundary", testPanic),
+    example("a test does not run on the main thread, and the callback runs on its thread", testThread),
+    example("the callback allocates and runs a garbage collection inside the @blocking call", testGcInCallback),
+    example("a second thread runs garbage collections while this thread is inside the shim", testSecondThread),
+  )
+
+  final private class TestApp[Model, Msg](
+    override val program: Program[Id, Model, Msg],
+    errors: AtomicReference[List[RuntimeError]],
+  ) extends AppEntry[Id, Model, Msg] {
+    override def window: WindowOptions              = WindowOptions.titled("test")
+    override def onError(error: RuntimeError): Unit = {
+      val _ = errors.updateAndGet(error :: _)
+    }
+  }
+
+  private def noErrors: AtomicReference[List[RuntimeError]] = new AtomicReference(List.empty[RuntimeError])
+
+  private def counter(update: (Int, Int) => (Int, Cmd[Id, Int]), first: Cmd[Id, Int]): Program[Id, Int, Int] =
+    Program(
+      init = (0, first),
+      update = update,
+      view = count => div(text(s"Count: ${count.show}"), button("+").p(10.px).onClick(1)),
+      subscriptions = _ => Sub.none,
+    )
+
+  private def add(msg: Int, model: Int): (Int, Cmd[Id, Int]) = (model + msg, Cmd.none)
+
+  private def run[Msg, Model](program: Program[Id, Model, Msg])(test: HeadlessApp => Result): Result = {
+    val errors = noErrors
+    val result = HeadlessApp.run(new TestApp(program, errors)) { app =>
+      Result.all(List(app.started ==== Right(()), test(app), Result.assert(app.treesAgree).log("the trees differ")))
+    }
+    result.and(errors.get ==== List.empty)
+  }
+
+  def testVersion: Result = HeadlessBackend.create().protocolVersion ==== ProtocolVersion.Current
+
+  def testFirstCommand: Result =
+    run(counter(add, Cmd.effect[Id, Int](5)))(_.drawnTexts ==== List("Count: 5", "+"))
+
+  def testClick: Result = run(counter(add, Cmd.none)) { app =>
+    val before  = app.drawnTexts
+    val clicked = app.click("+")
+    Result.all(
+      List(before ==== List("Count: 0", "+"), clicked ==== Right(()), app.drawnTexts ==== List("Count: 1", "+"))
+    )
+  }
+
+  private def textsOf[Msg](element: Element[Msg]): List[String] =
+    TreeShape.ofView(element).nodes.collect { case TreeShape.Node(_, TreeShape.Content.Text(content)) => content }
+
+  /** The button on top of each random element shows the next one. */
+  def testRandomElements: Property =
+    for {
+      elements <- Gen.list(CoreGens.genElement(3), Range.linear(1, 5)).log("elements")
+    } yield {
+      def view(index: Int): Element[Int]  =
+        div(
+          button("next button").w(200.px).h(50.px).onClick(-1),
+          elements.lift(index).getOrElse(text("end")).map(_ => 0),
+        )
+      def shown(index: Int): List[String] = textsOf(view(index)).flatMap(_.split("\n")).filter(_.nonEmpty)
+
+      run(
+        Program[Id, Int, Int](
+          (0, Cmd.none),
+          (msg, model) => (if (msg < 0) model + 1 else model, Cmd.none),
+          view,
+          _ => Sub.none
+        )
+      ) { app =>
+        Result.all(
+          (0 to elements.length).toList.flatMap { index =>
+            val shows = app.drawnTexts ==== shown(index)
+            List(shows, app.click("next button") ==== Right(()))
+          }
+        )
+      }
+    }
+
+  def testClose: Result = run(counter(add, Cmd.none)) { app =>
+    val before = app.hasEnded
+    val closed = app.closeWindow()
+    Result.all(List(before ==== false, closed ==== Right(()), app.hasEnded ==== true))
+  }
+
+  def testQuit: Result =
+    run(counter((msg, model) => (model + msg, Cmd.quit), Cmd.none)) { app =>
+      val clicked = app.click("+")
+      Result.all(List(clicked ==== Right(()), app.hasEnded ==== true))
+    }
+
+  /** A backend with no runtime, so that a test sees the events and sends its own batches. */
+  private def withBackend(config: List[Command], onEvent: HeadlessBackend => Event => Unit)(
+    test: (HeadlessBackend, Either[BackendError, Unit]) => Result
+  ): Result = {
+    val backend = HeadlessBackend.create()
+    val started = backend.start(
+      CommandCodec.encode(config),
+      Backend.Callbacks(bytes => EventCodec.decode(bytes).foreach(_.messages.foreach(onEvent(backend)))),
+    )
+    try test(backend, started)
+    finally {
+      val _ = ShimTestC.end()
+    }
+  }
+
+  private val root: NodeId   = NodeId(1L)
+  private val main: WindowId = WindowId(1L)
+
+  /** A window that is one large button. */
+  private val buttonWindow: List[Command] = List(
+    Command.CreateNode(root, NodeKind.Div),
+    Command.SetListeners(root, Set(EventKind.Click)),
+    Command.OpenWindow(main, WindowOptions.titled("test"), root),
+  )
+
+  private def clickRoot(pauseMillis: Int): Either[BackendError, Unit] = {
+    import scala.scalanative.unsigned.*
+    HeadlessBackend.result(ShimTestC.click(root.value, pauseMillis.toUInt))
+  }
+
+  private def ignore(event: Event): Unit = ()
+
+  def testQuitProcess: Result = {
+    val events = new AtomicReference(List.empty[Event])
+    withBackend(
+      buttonWindow,
+      _ =>
+        event => {
+          val _ = events.updateAndGet(event :: _)
+        },
+    ) { (_, started) =>
+      val quit = HeadlessBackend.result(ShimTestC.quit())
+      Result.all(
+        List(
+          started ==== Right(()),
+          quit ==== Right(()),
+          events.get.reverse ==== List(Event.WindowOpened(main), Event.WindowClosed(main)),
+        )
+      )
+    }
+  }
+
+  def testRejected: Result = withBackend(buttonWindow, _ => ignore) { (backend, started) =>
+    val before   = HeadlessBackend.shimTree
+    val rejected = backend.apply(CommandCodec.encode(List(Command.Quit, Command.SetText(NodeId(-9L), "é"))))
+    Result.all(
+      List(
+        started ==== Right(()),
+        rejected ==== Left(BackendError.BatchRejected("The node -9 does not exist")),
+        HeadlessBackend.shimTree ==== before,
+      )
+    )
+  }
+
+  def testRejectedStart: Result = withBackend(List(Command.RemoveNode(root)), _ => ignore) { (_, started) =>
+    started ==== Left(BackendError.BatchRejected("The node 1 does not exist"))
+  }
+
+  def testNotRunning: Result = {
+    val _ = ShimTestC.end()
+    HeadlessBackend.create().apply(CommandCodec.encode(List.empty)) ==== Left(BackendError.NotRunning)
+  }
+
+  @SuppressWarnings(Array("org.wartremover.warts.Throw"))
+  def testException: Result = {
+    val calls = new AtomicReference(0)
+    withBackend(
+      buttonWindow,
+      _ => {
+        case Event.Click(_, _, _, _, _) =>
+          val count = calls.updateAndGet(_ + 1)
+          // An `Error` too, because each exception that goes into the shim ends the process.
+          if (count === 1) sys.error("the callback fails") else throw new StackOverflowError("test") // scalafix:ok
+        case Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) => ()
+      },
+    ) { (_, _) =>
+      val clicks = List.fill(2)(clickRoot(0))
+      Result.all(List(clicks ==== List.fill(2)(Right(())), calls.get ==== 2))
+    }
+  }
+
+  def testPanic: Result = {
+    val panicked = HeadlessBackend.result(ShimTestC.panic())
+    Result.all(
+      List(
+        panicked ==== Left(BackendError.Panicked),
+        // The process continues: this thread can still use the shim.
+        withBackend(buttonWindow, _ => ignore)((_, started) => started ==== Right(())),
+      )
+    )
+  }
+
+  /** With multithreading on, the Scala Native test runner calls a test on a thread of the global `ExecutionContext`.
+    * The test app of GPUI does not use AppKit, so it does not need the main thread.
+    */
+  def testThread: Result = {
+    val callbackThread = new AtomicReference(none[Long])
+    withBackend(buttonWindow, _ => _ => callbackThread.set(Thread.currentThread().threadId().some)) { (_, started) =>
+      Result.all(
+        List(
+          started ==== Right(()),
+          MacOsC.isMainThread() ==== 0,
+          callbackThread.get ==== Some(Thread.currentThread().threadId()),
+        )
+      )
+    }
+  }
+
+  def testGcInCallback: Result = {
+    val correct = new AtomicReference(none[Long])
+    withBackend(buttonWindow, _ => _ => correct.set(GcWork.allocateAndCollect().some)) { (_, _) =>
+      val clicked = clickRoot(0)
+      Result.all(
+        List(
+          clicked ==== Right(()),
+          correct.get ==== Some(GcWork.TotalBytes),
+          // This thread can still allocate and collect after the callback and the return from the shim.
+          GcWork.allocateAndCollect() ==== GcWork.TotalBytes,
+        )
+      )
+    }
+  }
+
+  /** The time that the shim waits before the click in [[testSecondThread]]. */
+  private val Pause: FiniteDuration = 300.milliseconds
+
+  /** With `@blocking`, the worker completes many more collections than this in [[Pause]].
+    * Without `@blocking`, a collection waits for this thread, and the worker completes 1 or 2.
+    */
+  private val MinCollectionsInPause: Long = 5L
+
+  def testSecondThread: Result = {
+    val atCallback = new AtomicReference(-1L)
+    val worker     = GcWorker.start(GcWorker.Settings(1.millisecond, Long.MaxValue), _ => ())
+    withBackend(buttonWindow, _ => _ => atCallback.set(worker.collectionCount)) { (_, _) =>
+      val workerStarted  = GcWorkerSpec.awaitCollections(worker, 1L)
+      val before         = worker.collectionCount
+      val clicked        = clickRoot(Pause.toMillis.toInt)
+      val inPause        = atCallback.get - before
+      val aliveAfterCall = worker.isAlive
+      val _              = worker.stop()
+      Result.all(
+        List(
+          Result.assert(workerStarted).log("the worker did not complete 1 collection in 10 seconds"),
+          clicked ==== Right(()),
+          Result
+            .assert(inPause >= MinCollectionsInPause)
+            .log(
+              s"The worker completed ${inPause.show} collections while this thread was inside the shim. " +
+                s"It must complete ${MinCollectionsInPause.show} or more."
+            ),
+          Result.assert(aliveAfterCall).log("the worker thread must be alive after the call of the shim"),
+          worker.incorrectRuns ==== 0L,
+        )
+      )
+    }
+  }
+
+}

@@ -1,0 +1,39 @@
+package gpui4s.ui
+
+import cats.syntax.all.*
+import gpui4s.core.{Program, WindowOptions}
+import gpui4s.runtime.*
+
+/** What an app gives to gpui4s. `Gpui4sApp` adds the `main` of the platform.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+trait AppEntry[F[*], Model, Msg] {
+
+  /** The first window of the app. */
+  def window: WindowOptions
+
+  def program: Program[F, Model, Msg]
+
+  /** Gets each problem that occurs after the start, on the User Interface (UI) thread. Most of them do not end the app.
+    * It prints one line to the standard error stream. Override it to do something different.
+    */
+  def onError(error: RuntimeError): Unit = AppEntry.printError(error.message)
+
+  /** Gets the reason when the app does not start. After it, the process ends with the exit code 1.
+    * It prints one line to the standard error stream. Override it to do something different, for example to end the
+    * process with a different exit code.
+    */
+  def onStartError(error: StartError): Unit = AppEntry.printError(error.message)
+
+  /** Runs the app with a backend. On the desktop it returns when the app ends. */
+  final private[gpui4s] def runWith(backend: Backend)(using UnsafeRun[F]): Either[StartError, Unit] =
+    Runtime.start(program, window, backend)(onError).leftMap { error =>
+      val _ = Either.catchNonFatal(onStartError(error))
+      error
+    }
+}
+object AppEntry {
+  private def printError(message: String): Unit = System.err.println(s"[gpui4s] $message")
+}
