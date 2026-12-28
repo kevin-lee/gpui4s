@@ -47,10 +47,14 @@ enum BackendError derives Eq, Show {
   /** An argument is not valid. */
   case InvalidArgument
 
+  /** The backend could not open a window. The event `StartFailed` has the reason. */
   case WindowNotOpened
 
   /** `start` was called before. */
   case AlreadyStarted
+
+  /** `apply` was called when no app runs on the calling thread. */
+  case NotRunning
 
   /** A batch of commands was not valid, so nothing changed. */
   case BatchRejected(reason: String)
@@ -67,6 +71,7 @@ object BackendError {
       case BackendError.InvalidArgument => "An argument of a backend function is not valid"
       case BackendError.WindowNotOpened => "The backend could not open the window"
       case BackendError.AlreadyStarted => "The backend was started before"
+      case BackendError.NotRunning => "No app runs on this thread"
       case BackendError.BatchRejected(reason) => s"The backend rejected a batch of commands: $reason"
       case BackendError.UnknownStatus(status) => s"The backend returned the unknown status ${status.show}"
     }

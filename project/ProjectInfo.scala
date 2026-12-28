@@ -130,7 +130,13 @@ object ProjectInfo {
     val theProjectName = names.last
     val prefixedName   = prefixedProjectName(theProjectName)
     val location       = (names.init :+ prefixedName).toList
-    commonModule(prefixedName, location, crossProject)
+    commonModule(prefixedName, "modules" :: location, crossProject)
+  }
+
+  /** An example app in `examples/`. */
+  def exampleModule(projectName: String, crossProject: CrossProject.Builder): CrossProject = {
+    val prefixedName = prefixedProjectName(s"example-$projectName")
+    commonModule(prefixedName, List("examples", prefixedName), crossProject)
   }
 
   def testModule(projectName: String, crossProject: CrossProject.Builder): CrossProject = {
@@ -141,11 +147,11 @@ object ProjectInfo {
     val prefixedName = s"test-${prefixedProjectName(theProjectName)}"
     val location     = (names.init :+ prefixedName).toList
 
-    commonModule(prefixedName, location, crossProject)
+    commonModule(prefixedName, "modules" :: location, crossProject)
   }
 
   def commonModule(prefixedName: String, path: List[String], crossProject: CrossProject.Builder): CrossProject = {
-    val modulePath = file(("modules" :: path).mkString("/"))
+    val modulePath = file(path.mkString("/"))
     List(
       modulePath / "shared" / "src" / "main" / "scala",
       modulePath / "shared" / "src" / "test" / "scala",

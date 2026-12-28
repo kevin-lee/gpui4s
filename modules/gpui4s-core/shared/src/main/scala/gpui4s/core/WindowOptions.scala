@@ -9,3 +9,11 @@ import cats.{Eq, Show}
   * @since 2026-12-29
   */
 final case class WindowOptions(title: String, width: Pixels, height: Pixels) derives Eq, Show
+object WindowOptions {
+
+  private val DefaultWidth: Pixels  = Pixels(900f)
+  private val DefaultHeight: Pixels = Pixels(750f)
+
+  /** A window of 900 x 750 pixels. For a different size, use `WindowOptions(title, width, height)`. */
+  def titled(title: String): WindowOptions = WindowOptions(title, DefaultWidth, DefaultHeight)
+}

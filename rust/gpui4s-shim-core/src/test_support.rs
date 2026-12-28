@@ -1,0 +1,110 @@
+//! Runs an app in GPUI test windows, with no display.
+
+use std::rc::Rc;
+
+use gpui::{Modifiers, TestAppContext, TestDispatcher, VisualTestContext};
+
+use crate::app::Shim;
+use crate::element::debug_selector;
+use crate::protocol::NodeId;
+
+/// An app in the test platform of GPUI. Call [`TestApp::end`] at the end of a test.
+///
+/// One thread must use it, because the test scheduler of GPUI belongs to the thread that creates
+/// it. It does not have to be the main thread of the process.
+pub struct TestApp {
+    cx: TestAppContext,
+    dispatcher: TestDispatcher,
+}
+
+impl TestApp {
+    /// Launches the app and waits until its windows are open.
+    pub fn launch(shim: &Rc<Shim>) -> Self {
+        let dispatcher = TestDispatcher::new(0);
+        let cx = TestAppContext::build(dispatcher.clone(), None);
+        // `Application::run` calls the launch function in this way. `TestAppContext::update` would
+        // also run the deferred functions after it, and the real platform does not.
+        shim.launch(&mut cx.app.borrow_mut());
+        cx.run_until_parked();
+        Self { cx, dispatcher }
+    }
+
+    /// Clicks the center of a node. `false` means that no window shows the node.
+    pub fn click(&mut self, node: NodeId, modifiers: Modifiers) -> bool {
+        let clicked = self.window().is_some_and(|mut window| {
+            let bounds = window.debug_bounds(selector(node));
+            if let Some(bounds) = bounds {
+                window.simulate_click(bounds.center(), modifiers);
+            }
+            bounds.is_some()
+        });
+        self.cx.run_until_parked();
+        clicked
+    }
+
+    /// Where the window shows the node, as `(x, y, width, height)` in pixels.
+    pub fn bounds(&self, node: NodeId) -> Option<(f32, f32, f32, f32)> {
+        let bounds = self.window()?.debug_bounds(selector(node))?;
+        Some((
+            bounds.origin.x.into(),
+            bounds.origin.y.into(),
+            bounds.size.width.into(),
+            bounds.size.height.into(),
+        ))
+    }
+
+    /// Closes the first window, as a person does. `false` means that no window is open.
+    pub fn close_window(&self) -> bool {
+        let closed = self.cx.windows().first().is_some_and(|window| {
+            window
+                .update(&mut self.cx.clone(), |_view, window, _cx| {
+                    window.remove_window();
+                })
+                .is_ok()
+        });
+        self.cx.run_until_parked();
+        closed
+    }
+
+    /// Ends the app as GPUI does before the process ends, for example for a quit from the Dock.
+    pub fn quit(&self) {
+        self.cx.update(|cx| cx.shutdown());
+        self.cx.run_until_parked();
+    }
+
+    pub fn window_count(&self) -> usize {
+        self.cx.windows().len()
+    }
+
+    /// The title of the first window.
+    pub fn title(&self) -> Option<String> {
+        self.window()?.window_title()
+    }
+
+    /// The same steps that the `gpui::test` macro runs at the end of a test.
+    pub fn end(self) {
+        let Self { cx, dispatcher } = self;
+        let scheduler = dispatcher.scheduler().clone();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            cx.background_executor().forbid_parking();
+            cx.quit();
+        });
+        cx.run_until_parked();
+        cx.quit();
+        drop(cx);
+        dispatcher.drain_tasks();
+        scheduler.end_test();
+    }
+
+    fn window(&self) -> Option<VisualTestContext> {
+        let window = *self.cx.windows().first()?;
+        Some(VisualTestContext::from_window(window, &self.cx))
+    }
+}
+
+/// GPUI wants a text that lives as long as the process. A test uses few nodes, so the memory that
+/// it never gets back is small.
+fn selector(node: NodeId) -> &'static str {
+    Box::leak(debug_selector(node).into_boxed_str())
+}

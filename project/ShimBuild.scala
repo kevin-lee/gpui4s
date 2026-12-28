@@ -7,8 +7,8 @@ import scala.sys.process.{Process, ProcessLogger}
 
 /** Builds the Rust shim with Cargo, and gives the static library and its linking options to Scala Native.
   *
-  * This is the build code of the desktop spike (step 1 of the design). It needs Cargo and full Xcode with the
-  * Metal Toolchain. The sbt plugin of step 9 of the design replaces it.
+  * Only a project that links an app or a headless test uses it. The libraries of gpui4s do not. It needs Cargo and full
+  * Xcode with the Metal Toolchain. The sbt plugin of step 9 of the design replaces it.
   *
   * @author Kevin Lee
   * @since 2026-12-20
@@ -55,7 +55,7 @@ object ShimBuild {
       val library = shimLibrary.value
       projectNativeConfig
         .value
-        // The spike runs a second Scala thread while the main thread is inside the shim.
+        // An app can run Scala code on a second thread while the main thread is inside the shim.
         .withMultithreading(true)
         .withLinkingOptions(_ ++ (library.file.getAbsolutePath :: library.linkingOptions))
         /* sbt 2 caches the result of `nativeLink` by the value of `nativeConfig`, and Scala Native skips the link

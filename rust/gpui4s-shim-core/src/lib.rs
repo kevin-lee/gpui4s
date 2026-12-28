@@ -1,20 +1,22 @@
 //! The core of the gpui4s shim: the code that the C front end and the web front end share.
 //!
-//! This is the spike of steps 1 and 2 of the design. It has one window with one fixed element, and
-//! it tells the front end about each click on that element. Later steps replace the fixed element
-//! with the retained tree of the design.
+//! - [`protocol`]: the messages between Scala and the shim.
+//! - [`tree`]: the nodes and the windows that Scala described.
+//! - [`element`]: the GPUI elements for the nodes.
+//! - [`app`]: a running app, with its windows and its events.
+//!
+//! The rest of this file is the spike of step 2 of the design: one window with one fixed element.
+//! Only the web front end uses it, until step 7 of the design.
 //!
 //! Thread rule: all functions of this crate run on the User Interface (UI) thread, and the crate
 //! calls the functions that the front end gives only on that thread.
-//!
-//! The module [`protocol`] has the messages between Scala and the shim. The spike does not use it.
 
+pub mod app;
+pub mod element;
 pub mod protocol;
 pub mod tree;
 
 use std::borrow::Cow;
-#[cfg(not(target_family = "wasm"))]
-use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -82,6 +84,21 @@ fn write_log_line(line: &str) {
     // A failed write must not become a panic, because the front end also logs outside its panic
     // guard.
     let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+/// Tells the developer of an app about a problem that no event can carry. The line goes to the
+/// standard error stream, or to the browser console.
+pub fn warn(message: &str) {
+    let line = format!("[gpui4s] {message}");
+    #[cfg(target_family = "wasm")]
+    write_log_line(&line);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use std::io::Write;
+
+        // A failed write must not become a panic.
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
 }
 
 /// The root view of the window: a background and one fixed element.
@@ -164,37 +181,6 @@ pub fn start(application: Application, front_end: FrontEnd) {
     application.run(move |cx: &mut App| launch(cx, front_end));
 }
 
-/// Starts the GPUI app as [`start`] does, blocks until `Application::run` returns, and gives the
-/// failure as its result. It is for the desktop only.
-#[cfg(not(target_family = "wasm"))]
-pub fn run(
-    application: Application,
-    on_click: OnClick,
-    on_app_end: OnAppEnd,
-) -> Result<(), RunError> {
-    let failure: Rc<RefCell<Option<RunError>>> = Rc::new(RefCell::new(None));
-
-    start(
-        application,
-        FrontEnd {
-            fonts: Vec::new(),
-            on_click,
-            on_app_end,
-            on_failure: Rc::new({
-                let failure = failure.clone();
-                move |error| {
-                    failure.replace(Some(error));
-                }
-            }),
-        },
-    );
-
-    match failure.take() {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
 /// Loads the fonts and opens the window. GPUI calls it when the app is ready.
 fn launch(cx: &mut App, front_end: FrontEnd) {
     let FrontEnd {
@@ -254,51 +240,13 @@ fn launch(cx: &mut App, front_end: FrontEnd) {
     cx.activate(true);
 }
 
-/// Functions that run the shim in a GPUI test window. They need no display.
 #[cfg(any(test, feature = "test-support"))]
-pub mod test_support {
-    use std::time::Duration;
-
-    use gpui::{Modifiers, TestAppContext, TestDispatcher, point, px};
-
-    use crate::{FixedElementView, OnClick};
-
-    /// Opens the fixed element in a GPUI test window, waits for `pause`, and simulates one click
-    /// at the point (`x`, `y`) of the window content. Then it ends the test app.
-    ///
-    /// The whole test runs on the thread that calls this function, because the test scheduler of
-    /// GPUI belongs to the thread that creates it.
-    pub fn click_in_test_window(x: f32, y: f32, pause: Duration, on_click: OnClick) {
-        let dispatcher = TestDispatcher::new(0);
-        let scheduler = dispatcher.scheduler().clone();
-        let mut cx = TestAppContext::build(dispatcher.clone(), None);
-
-        {
-            let (_view, window_cx) =
-                cx.add_window_view(|_window, _cx| FixedElementView::new(on_click));
-            std::thread::sleep(pause);
-            window_cx.simulate_click(point(px(x), px(y)), Modifiers::none());
-        }
-
-        // The same steps that the `gpui::test` macro runs at the end of a test.
-        cx.run_until_parked();
-        cx.update(|cx| {
-            cx.background_executor().forbid_parking();
-            cx.quit();
-        });
-        cx.run_until_parked();
-        cx.quit();
-        drop(cx);
-        dispatcher.drain_tasks();
-        scheduler.end_test();
-    }
-}
+pub mod test_support;
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    use std::time::Duration;
 
     use gpui::{Modifiers, TestAppContext, point, px};
 
@@ -408,42 +356,6 @@ mod tests {
         );
 
         assert_eq!(clicks.get(), 0);
-    }
-
-    // The tests below do not use `gpui::test`, because `click_in_test_window` makes its own test
-    // app. A normal test thread is not the main thread of the process, so they also show that the
-    // test app of GPUI does not need the main thread.
-
-    #[test]
-    fn click_in_test_window_calls_on_click_for_a_point_on_the_fixed_element() {
-        let (clicks, on_click) = counting_on_click();
-        let (x, y) = center_of_fixed_element();
-
-        test_support::click_in_test_window(x, y, Duration::ZERO, on_click);
-
-        assert_eq!(clicks.get(), 1);
-    }
-
-    #[test]
-    fn click_in_test_window_does_not_call_on_click_for_a_point_outside_the_fixed_element() {
-        let (clicks, on_click) = counting_on_click();
-
-        test_support::click_in_test_window(400.0, 250.0, Duration::ZERO, on_click);
-
-        assert_eq!(clicks.get(), 0);
-    }
-
-    #[test]
-    fn click_in_test_window_waits_for_the_pause_before_the_click() {
-        let (clicks, on_click) = counting_on_click();
-        let (x, y) = center_of_fixed_element();
-        let pause = Duration::from_millis(50);
-
-        let start = std::time::Instant::now();
-        test_support::click_in_test_window(x, y, pause, on_click);
-
-        assert!(start.elapsed() >= pause);
-        assert_eq!(clicks.get(), 1);
     }
 
     /// Counts the calls that `launch` makes to the front end.

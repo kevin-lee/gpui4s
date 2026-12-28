@@ -41,10 +41,9 @@ object Runtime {
       result <- {
         val (state, commands) = first
         val runner            = new Runner(program, backend, onError, new AtomicReference(state))
-        backend
-          .start(CommandCodec.encode(commands), Backend.Callbacks(runner.onEvent))
-          .leftMap(StartError.BackendFailed(_))
-          .flatMap(_ => startResult(runner.phase))
+        val started           = backend.start(CommandCodec.encode(commands), Backend.Callbacks(runner.onEvent))
+        // The event `StartFailed` says more than the error of the backend, so it comes first.
+        startResult(runner.phase).flatMap(_ => started.leftMap(StartError.BackendFailed(_)))
       }
     } yield result
 

@@ -1,0 +1,305 @@
+use gpui4s_shim_core::protocol::{
+    AbsoluteLength, ChildIndex, Command, DefiniteLength, Event, EventKind, Length, Listeners,
+    NodeId, NodeKind, Pixels, StyleProperty, StyleState, WindowId, WindowOptions, decode_events,
+    encode_commands,
+};
+
+use super::*;
+
+thread_local! {
+    static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    /// The callback sends this batch for a click.
+    static REPLY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static REPLY_STATUS: Cell<i32> = const { Cell::new(-1) };
+}
+
+unsafe extern "C" fn on_event(batch: *const u8, len: usize) {
+    let bytes = unsafe { std::slice::from_raw_parts(batch, len) };
+    let events = decode_events(bytes).expect("valid events").messages;
+    let is_click = matches!(events.as_slice(), [Event::Click { .. }]);
+    EVENTS.with_borrow_mut(|all| all.extend(events));
+    if is_click {
+        REPLY_STATUS.set(apply(&REPLY.take()));
+    }
+}
+
+fn run(config: &[u8]) -> i32 {
+    unsafe { g4s_run(config.as_ptr(), config.len()) }
+}
+
+fn start(config: &[u8]) -> i32 {
+    unsafe { g4s_test_start(config.as_ptr(), config.len()) }
+}
+
+fn apply(batch: &[u8]) -> i32 {
+    unsafe { g4s_apply(batch.as_ptr(), batch.len()) }
+}
+
+fn read(copy: unsafe extern "C" fn(*mut u8, usize) -> usize) -> Vec<u8> {
+    let mut buffer = vec![0; unsafe { copy(std::ptr::null_mut(), 0) }];
+    let len = unsafe { copy(buffer.as_mut_ptr(), buffer.len()) };
+    assert_eq!(len, buffer.len());
+    buffer
+}
+
+fn last_error() -> String {
+    String::from_utf8(read(g4s_last_error)).expect("the error is UTF-8")
+}
+
+fn drawn_texts() -> String {
+    String::from_utf8(read(g4s_test_drawn_texts)).expect("the texts are UTF-8")
+}
+
+fn set_text(text: &str) -> Vec<u8> {
+    encode_commands(&[Command::SetText {
+        id: NodeId(2),
+        text: text.to_owned(),
+    }])
+}
+
+/// A window with the button 1, which has the text 2.
+fn button_app() -> Vec<u8> {
+    let pixels = |value| Pixels::new(value).expect("valid pixels");
+    let length = Length::Definite(DefiniteLength::Absolute(AbsoluteLength::InPixels(pixels(
+        100.0,
+    ))));
+    encode_commands(&[
+        Command::CreateNode {
+            id: NodeId(1),
+            kind: NodeKind::Div,
+        },
+        Command::SetStyle {
+            id: NodeId(1),
+            state: StyleState::Base,
+            properties: vec![StyleProperty::Width(length), StyleProperty::Height(length)],
+        },
+        Command::SetListeners {
+            id: NodeId(1),
+            events: Listeners::new(&[EventKind::Click]),
+        },
+        Command::CreateNode {
+            id: NodeId(2),
+            kind: NodeKind::Text,
+        },
+        Command::SetText {
+            id: NodeId(2),
+            text: "before".to_owned(),
+        },
+        Command::InsertChild {
+            parent: NodeId(1),
+            index: ChildIndex::new(0).expect("a valid index"),
+            child: NodeId(2),
+        },
+        Command::OpenWindow {
+            id: WindowId(1),
+            options: WindowOptions {
+                title: "test".to_owned(),
+                width: pixels(300.0),
+                height: pixels(200.0),
+            },
+            root_node: NodeId(1),
+        },
+    ])
+}
+
+const OPENED: Event = Event::WindowOpened { id: WindowId(1) };
+const CLOSED: Event = Event::WindowClosed { id: WindowId(1) };
+
+fn started() {
+    assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+    assert_eq!(start(&button_app()), G4S_OK);
+}
+
+fn events() -> Vec<Event> {
+    EVENTS.with_borrow(Clone::clone)
+}
+
+#[test]
+fn the_status_codes_have_the_documented_values() {
+    assert_eq!(
+        [
+            G4S_OK,
+            G4S_ERR_PANIC,
+            G4S_ERR_CALLBACKS_NOT_SET,
+            G4S_ERR_INVALID_ARGUMENT,
+            G4S_ERR_WINDOW_NOT_OPENED,
+            G4S_ERR_ALREADY_STARTED,
+            G4S_ERR_BATCH_REJECTED,
+            G4S_ERR_NOT_RUNNING,
+        ],
+        [0, 1, 2, 3, 4, 5, 6, 7]
+    );
+    assert_eq!(g4s_protocol_version(), PROTOCOL_VERSION);
+}
+
+#[test]
+fn guard_gives_the_status_of_the_body_or_of_a_panic() {
+    assert_eq!(guard(|| Ok(())), G4S_OK);
+    assert_eq!(
+        guard(|| Err(Status::InvalidArgument)),
+        G4S_ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(guard(|| panic!("a panic inside the body")), G4S_ERR_PANIC);
+    assert_eq!(g4s_test_panic(), G4S_ERR_PANIC);
+}
+
+#[test]
+fn the_start_needs_the_callbacks() {
+    assert_eq!(g4s_set_callbacks(None), G4S_ERR_INVALID_ARGUMENT);
+    // `g4s_run` returns before it starts GPUI, so this test opens no window.
+    assert_eq!(run(&button_app()), G4S_ERR_CALLBACKS_NOT_SET);
+    assert_eq!(start(&button_app()), G4S_ERR_CALLBACKS_NOT_SET);
+}
+
+#[test]
+fn a_null_pointer_is_valid_only_with_the_length_0() {
+    assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+    let null = std::ptr::null();
+
+    assert_eq!(unsafe { g4s_run(null, 1) }, G4S_ERR_INVALID_ARGUMENT);
+    assert_eq!(unsafe { g4s_apply(null, 1) }, G4S_ERR_INVALID_ARGUMENT);
+    // No bytes are not a batch.
+    assert_eq!(unsafe { g4s_run(null, 0) }, G4S_ERR_BATCH_REJECTED);
+}
+
+#[test]
+fn a_config_that_is_not_valid_starts_nothing_and_gives_the_reason() {
+    assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+
+    assert_eq!(run(&set_text("a")), G4S_ERR_BATCH_REJECTED);
+
+    assert_eq!(last_error(), "The node 2 does not exist");
+    assert_eq!(apply(&set_text("a")), G4S_ERR_NOT_RUNNING);
+    assert_eq!(events(), []);
+}
+
+#[test]
+fn g4s_run_on_a_thread_that_is_not_the_main_thread_returns_the_panic_status() {
+    // GPUI panics with "Mac platform not created on main thread" before it opens a window.
+    // The test makes its own thread, so that it never runs on the main thread.
+    let statuses = std::thread::spawn(|| {
+        assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+        let first = run(&button_app());
+        // The app does not run any more after a panic.
+        assert_eq!(apply(&set_text("a")), G4S_ERR_NOT_RUNNING);
+        (first, run(&button_app()))
+    })
+    .join();
+
+    assert_eq!(
+        statuses.ok(),
+        Some((G4S_ERR_PANIC, G4S_ERR_ALREADY_STARTED))
+    );
+}
+
+#[test]
+fn the_window_opens_and_a_click_reaches_the_callback() {
+    started();
+    assert_eq!(events(), [OPENED]);
+    assert_eq!(read(g4s_test_title), b"test");
+
+    assert_eq!(g4s_test_click(1, 0), G4S_OK);
+    assert_eq!(g4s_test_click(99, 0), G4S_ERR_INVALID_ARGUMENT);
+
+    assert!(matches!(
+        events().as_slice(),
+        [
+            OPENED,
+            Event::Click {
+                node: NodeId(1),
+                ..
+            }
+        ]
+    ));
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
+fn g4s_apply_from_inside_the_callback_draws_the_window_again() {
+    started();
+    assert_eq!(drawn_texts(), "before");
+    REPLY.set(set_text("after"));
+
+    assert_eq!(g4s_test_click(1, 0), G4S_OK);
+
+    assert_eq!(REPLY_STATUS.get(), G4S_OK);
+    assert_eq!(drawn_texts(), "after");
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
+fn a_rejected_batch_changes_nothing_and_gives_the_reason() {
+    started();
+    let before = read(g4s_test_tree);
+    let mut bad = vec![Command::SetText {
+        id: NodeId(2),
+        text: "changed".to_owned(),
+    }];
+    bad.push(Command::RemoveNode { id: NodeId(1) });
+    REPLY.set(encode_commands(&bad));
+
+    assert_eq!(g4s_test_click(1, 0), G4S_OK);
+
+    assert_eq!(REPLY_STATUS.get(), G4S_ERR_BATCH_REJECTED);
+    assert_eq!(
+        last_error(),
+        "The node 1 has a parent, or a window shows it"
+    );
+    assert_eq!(read(g4s_test_tree), before);
+    assert_eq!(drawn_texts(), "before");
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
+fn a_small_buffer_gets_the_start_of_the_text_and_the_full_length() {
+    LAST_ERROR.set("0123456789".to_owned());
+    let mut buffer = [b'-'; 6];
+
+    assert_eq!(unsafe { g4s_last_error(buffer.as_mut_ptr(), 4) }, 10);
+
+    assert_eq!(&buffer, b"0123--");
+}
+
+#[test]
+fn closing_the_window_and_quit_end_the_app() {
+    started();
+    assert_eq!(g4s_test_has_ended(), 0);
+    assert_eq!(g4s_test_close_window(), G4S_OK);
+    assert_eq!(events(), [OPENED, CLOSED]);
+    assert_eq!(g4s_test_has_ended(), 1);
+    assert_eq!(g4s_test_close_window(), G4S_ERR_INVALID_ARGUMENT);
+
+    // The next start ends the earlier app.
+    EVENTS.take();
+    started();
+    REPLY.set(encode_commands(&[Command::Quit]));
+    assert_eq!(g4s_test_click(1, 0), G4S_OK);
+    assert_eq!(events().last(), Some(&CLOSED));
+    assert_eq!(g4s_test_has_ended(), 1);
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
+fn a_quit_of_the_process_sends_window_closed_first() {
+    started();
+
+    assert_eq!(g4s_test_quit(), G4S_OK);
+
+    assert_eq!(events(), [OPENED, CLOSED]);
+    assert_eq!(g4s_test_has_ended(), 0);
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
+fn the_app_belongs_to_the_thread_that_started_it() {
+    started();
+
+    let status = std::thread::spawn(|| (apply(&set_text("a")), g4s_test_click(1, 0))).join();
+
+    assert_eq!(
+        status.ok(),
+        Some((G4S_ERR_NOT_RUNNING, G4S_ERR_NOT_RUNNING))
+    );
+    assert_eq!(events(), [OPENED]);
+    assert_eq!(g4s_test_end(), G4S_OK);
+}

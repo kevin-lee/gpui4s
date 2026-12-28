@@ -1,0 +1,65 @@
+package gpui4s.headless
+
+import scala.scalanative.unsafe.*
+
+/** The test functions of the Rust shim. They exist only in the library that Cargo builds with the feature
+  * `test-support` (`rust/gpui4s-shim-c/src/test_functions.rs`). They need no display.
+  *
+  * The functions that can call `on_event` have `@blocking`, as `g4s_run` has.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+@extern
+object ShimTestC {
+
+  /** Takes the place of `g4s_run`. It returns when the window is open. */
+  @name("g4s_test_start")
+  @blocking
+  def start(config: Ptr[Byte], len: CSize): CInt = extern
+
+  /** Waits inside the shim, and then clicks the center of the node. */
+  @name("g4s_test_click")
+  @blocking
+  def click(node: CLongLong, pauseMillis: CUnsignedInt): CInt = extern
+
+  @name("g4s_test_close_window")
+  @blocking
+  def closeWindow(): CInt = extern
+
+  /** Does what GPUI does before the process ends, for example for a quit from the Dock. */
+  @name("g4s_test_quit")
+  @blocking
+  def quit(): CInt = extern
+
+  @name("g4s_test_has_ended")
+  def hasEnded(): CInt = extern
+
+  @name("g4s_test_drawn_texts")
+  def drawnTexts(buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  @name("g4s_test_title")
+  def title(buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  /** The retained tree as a batch of commands. `ReferenceTree.toCommands` gives the same commands. */
+  @name("g4s_test_tree")
+  def tree(buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  @name("g4s_test_end")
+  @blocking
+  def end(): CInt = extern
+
+  @name("g4s_test_panic")
+  def panic(): CInt = extern
+
+}
+
+/** Functions of the C library of macOS that the tests use. */
+@extern
+object MacOsC {
+
+  /** Returns 1 when the calling thread is the main thread of the process. */
+  @name("pthread_main_np")
+  def isMainThread(): CInt = extern
+
+}
