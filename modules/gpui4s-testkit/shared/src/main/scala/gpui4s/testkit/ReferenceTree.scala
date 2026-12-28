@@ -1,0 +1,218 @@
+package gpui4s.testkit
+
+import cats.derived.*
+import cats.syntax.all.*
+import cats.{Eq, Show}
+import gpui4s.core.{Pixels, WindowOptions}
+import gpui4s.protocol.*
+
+import scala.annotation.tailrec
+
+/** Why the reference tree did not accept a command.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-29
+  */
+enum ReferenceError derives Eq, Show {
+  case NotDecoded(error: ProtocolError)
+  case UnknownMessages(codes: List[Int])
+  case UnknownNode(id: NodeId)
+  case DuplicateNode(id: NodeId)
+
+  /** The command needs a node of a different kind. */
+  case WrongKind(id: NodeId, expected: NodeKind)
+
+  /** `size` is the number of children that the parent has. */
+  case IndexOutOfRange(parent: NodeId, index: ChildIndex, size: Int)
+
+  /** The node has a parent, or a window shows it, so it cannot be inserted, removed or shown again. */
+  case NodeInUse(id: NodeId)
+  case NotAChild(parent: NodeId, child: NodeId)
+
+  /** The parent is the child, or is below the child. */
+  case Cycle(parent: NodeId, child: NodeId)
+  case UnknownWindow(id: WindowId)
+  case DuplicateWindow(id: WindowId)
+}
+
+/** A node as the backend keeps it. The functions of the app are not here, because they never leave the runtime. */
+enum ReferenceNode {
+  case Div(style: Map[StylePropertyName, StyleProperty], listeners: Set[EventKind], children: Vector[NodeId])
+  case Text(content: String)
+}
+
+final case class ReferenceWindow(title: String, width: Pixels, height: Pixels, root: NodeId) derives Eq, Show
+
+/** The state of an app. */
+enum AppState derives Eq, Show {
+  case Open
+  case Quit
+}
+
+/** The retained tree of a backend as immutable data. It shows what each command means, and the tree of the Rust shim
+  * must do the same.
+  *
+  * @param parents the parent of each node that has one
+  */
+final case class ReferenceTree(
+  nodes: Map[NodeId, ReferenceNode],
+  parents: Map[NodeId, NodeId],
+  windows: Map[WindowId, ReferenceWindow],
+  app: AppState,
+)
+object ReferenceTree {
+
+  type Applied[A] = Either[ReferenceError, A]
+
+  val empty: ReferenceTree = ReferenceTree(Map.empty, Map.empty, Map.empty, AppState.Open)
+
+  extension (tree: ReferenceTree) {
+
+    /** Decodes a batch and applies it. An unknown message is an error here, because the batch comes from the same
+      * version of gpui4s. After an error, use the tree from before the batch.
+      */
+    def applyBatch(bytes: Array[Byte]): Applied[ReferenceTree] =
+      CommandCodec.decode(bytes).leftMap(ReferenceError.NotDecoded(_)).flatMap {
+        case Batch(commands, Nil) => tree.applyAll(commands)
+        case Batch(_, skipped) => ReferenceError.UnknownMessages(skipped).asLeft
+      }
+
+    def applyAll(commands: List[Command]): Applied[ReferenceTree] =
+      commands.foldLeftM[Applied, ReferenceTree](tree)(_.applyCommand(_))
+
+    def applyCommand(command: Command): Applied[ReferenceTree] = command match {
+      case Command.CreateNode(id, kind) =>
+        val node = kind match {
+          case NodeKind.Div => ReferenceNode.Div(Map.empty, Set.empty, Vector.empty)
+          case NodeKind.Text => ReferenceNode.Text("")
+        }
+        Either.cond(!tree.nodes.contains(id), tree.put(id, node), ReferenceError.DuplicateNode(id))
+
+      case Command.RemoveNode(id) =>
+        tree.node(id).flatMap(_ => tree.free(id)).map { _ =>
+          val gone = tree.descendants(List(id), List.empty)
+          tree.copy(nodes = tree.nodes -- gone, parents = tree.parents -- gone)
+        }
+
+      case Command.InsertChild(parent, index, child) =>
+        for {
+          target <- tree.divNode(parent)
+          _      <- tree.node(child)
+          _      <- Either.cond(!tree.isInside(child, parent), (), ReferenceError.Cycle(parent, child))
+          _      <- tree.free(child)
+          _      <- checkIndex(parent, index, target.children.length, target.children.length + 1)
+        } yield tree
+          .put(parent, target.withChildren(target.children.patch(index.value, Vector(child), 0)))
+          .copy(parents = tree.parents.updated(child, parent))
+
+      case Command.MoveChild(parent, from, to) =>
+        for {
+          target <- tree.divNode(parent)
+          _      <- checkIndex(parent, from, target.children.length, target.children.length)
+          _      <- checkIndex(parent, to, target.children.length, target.children.length)
+        } yield {
+          val moved = target.children.slice(from.value, from.value + 1)
+          val rest  = target.children.patch(from.value, Vector.empty, 1)
+          tree.put(parent, target.withChildren(rest.patch(to.value, moved, 0)))
+        }
+
+      case Command.RemoveChild(parent, child) =>
+        for {
+          target <- tree.divNode(parent)
+          _      <- tree.node(child)
+          _      <- Either.cond(target.children.contains(child), (), ReferenceError.NotAChild(parent, child))
+        } yield tree
+          .put(parent, target.withChildren(target.children.filterNot(_ === child)))
+          .copy(parents = tree.parents - child)
+
+      case Command.SetText(id, text) =>
+        tree.node(id).flatMap {
+          case ReferenceNode.Text(_) => tree.put(id, ReferenceNode.Text(text)).asRight
+          case ReferenceNode.Div(_, _, _) => ReferenceError.WrongKind(id, NodeKind.Text).asLeft
+        }
+
+      case Command.SetStyle(id, StyleState.Base, properties) =>
+        tree
+          .divNode(id)
+          .map(div => tree.put(id, div.withStyle(div.style ++ properties.map(property => property.name -> property))))
+
+      case Command.ClearStyle(id, StyleState.Base, names) =>
+        tree.divNode(id).map(div => tree.put(id, div.withStyle(div.style -- names)))
+
+      case Command.SetListeners(id, events) =>
+        tree.divNode(id).map(div => tree.put(id, ReferenceNode.Div(div.style, events, div.children)))
+
+      case Command.OpenWindow(id, WindowOptions(title, width, height), root) =>
+        for {
+          _ <- tree.node(root)
+          _ <- tree.free(root)
+          _ <- Either.cond(!tree.windows.contains(id), (), ReferenceError.DuplicateWindow(id))
+        } yield tree.copy(windows = tree.windows.updated(id, ReferenceWindow(title, width, height, root)))
+
+      case Command.CloseWindow(id) =>
+        tree.window(id).map(_ => tree.copy(windows = tree.windows - id))
+
+      case Command.SetWindowTitle(id, title) =>
+        tree.window(id).map(window => tree.copy(windows = tree.windows.updated(id, window.copy(title = title))))
+
+      case Command.Quit => tree.copy(app = AppState.Quit).asRight
+    }
+
+    private def put(id: NodeId, node: ReferenceNode): ReferenceTree = tree.copy(nodes = tree.nodes.updated(id, node))
+
+    private def node(id: NodeId): Applied[ReferenceNode] =
+      tree.nodes.get(id).toRight(ReferenceError.UnknownNode(id))
+
+    private def divNode(id: NodeId): Applied[ReferenceNode.Div] = tree.node(id).flatMap {
+      case div @ ReferenceNode.Div(_, _, _) => div.asRight
+      case ReferenceNode.Text(_) => ReferenceError.WrongKind(id, NodeKind.Div).asLeft
+    }
+
+    private def window(id: WindowId): Applied[ReferenceWindow] =
+      tree.windows.get(id).toRight(ReferenceError.UnknownWindow(id))
+
+    /** Accepts only a node with no parent that no window shows. */
+    private def free(id: NodeId): Applied[Unit] =
+      Either.cond(
+        !tree.parents.contains(id) && !tree.windows.values.exists(_.root === id),
+        (),
+        ReferenceError.NodeInUse(id),
+      )
+
+    /** If `id` is `ancestor`, or is below it. A node with no children has nothing below it, so a new node needs no walk
+      * to the root.
+      */
+    private def isInside(ancestor: NodeId, id: NodeId): Boolean =
+      id === ancestor || (tree.childrenOf(ancestor).nonEmpty && tree.hasAncestor(id, ancestor))
+
+    @tailrec
+    private def hasAncestor(id: NodeId, ancestor: NodeId): Boolean = tree.parents.get(id) match {
+      case Some(parent) => parent === ancestor || tree.hasAncestor(parent, ancestor)
+      case None => false
+    }
+
+    private def childrenOf(id: NodeId): Vector[NodeId] = tree.nodes.get(id) match {
+      case Some(ReferenceNode.Div(_, _, children)) => children
+      case Some(ReferenceNode.Text(_)) | None => Vector.empty
+    }
+
+    /** The given nodes and all nodes below them. */
+    @tailrec
+    private def descendants(ids: List[NodeId], found: List[NodeId]): List[NodeId] = ids match {
+      case Nil => found
+      case id :: rest => tree.descendants(tree.childrenOf(id).toList ::: rest, id :: found)
+    }
+  }
+
+  extension (div: ReferenceNode.Div) {
+    private def withChildren(children: Vector[NodeId]): ReferenceNode =
+      ReferenceNode.Div(div.style, div.listeners, children)
+
+    private def withStyle(style: Map[StylePropertyName, StyleProperty]): ReferenceNode =
+      ReferenceNode.Div(style, div.listeners, div.children)
+  }
+
+  private def checkIndex(parent: NodeId, index: ChildIndex, size: Int, limit: Int): Applied[Unit] =
+    Either.cond(index.value < limit, (), ReferenceError.IndexOutOfRange(parent, index, size))
+
+}
