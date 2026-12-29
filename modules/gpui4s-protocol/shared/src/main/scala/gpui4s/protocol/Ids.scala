@@ -17,6 +17,10 @@ object NodeId extends Newtype[Long], CatsEqShow[Long]
 type WindowId = WindowId.Type
 object WindowId extends Newtype[Long], CatsEqShow[Long]
 
+/** The ID of an image. The Scala runtime makes it, and never uses it again for a different image. */
+type ImageId = ImageId.Type
+object ImageId extends Newtype[Long], CatsEqShow[Long]
+
 /** The place of a node in the list of children of its parent. The first child has 0. */
 type ChildIndex = ChildIndex.Type
 object ChildIndex extends InlinedNumericMin[Int], CatsEqShow[Int] {

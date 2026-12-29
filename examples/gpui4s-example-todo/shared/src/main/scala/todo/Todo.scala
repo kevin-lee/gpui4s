@@ -6,8 +6,8 @@ import cats.syntax.all.*
 import gpui4s.core.FlexFactor
 import gpui4s.ui.*
 
-/** A list of tasks that scrolls. It shows the styles for the mouse, the scroll offset, the mouse events, the keys and the
-  * focus.
+/** A list of tasks that scrolls. It shows the styles for the mouse, the scroll offset, the mouse events, the keys, the
+  * focus, a picture and icons.
   *
   * It also works with the keyboard only:
   *
@@ -140,7 +140,7 @@ object Todo {
           .flex
           .itemsCenter
           .justifyBetween(
-            text(summary(model.tasks)),
+            div.flex.itemsCenter.gap(10.px)(img(Pictures.logo).size(32.px), text(summary(model.tasks))),
             button("Add")
               .withStyle(buttonStyle)
               .hover(buttonHover)
@@ -170,9 +170,9 @@ object Todo {
 
   /** It has a key, so a task that moves keeps its node and the mouse over it. */
   private def row(task: Task): Element[Msg] = {
-    val (mark, look) = task.status match {
-      case Status.Open => ("Done", Style.empty)
-      case Status.Done => ("Open", Style.empty.opacity(Opacity(0.4f)))
+    val (mark, icon, look) = task.status match {
+      case Status.Open => ("Done", Pictures.check, Style.empty)
+      case Status.Done => ("Open", Pictures.circle, Style.empty.opacity(Opacity(0.4f)))
     }
     div
       .flex
@@ -192,9 +192,9 @@ object Todo {
       .onKeyDownWith(rowKey(task.id, _))
       .onHover(Msg.Point(task.id, _))(
         div.flexGrow(FlexFactor(1f)).withStyle(look)(text(task.title)),
-        rowButton(mark, Msg.Toggle(task.id)),
-        rowButton("Up", Msg.MoveUp(task.id)),
-        rowButton("Remove", Msg.Remove(task.id)),
+        rowButton(mark, icon, Msg.Toggle(task.id)),
+        rowButton("Up", Pictures.up, Msg.MoveUp(task.id)),
+        rowButton("Remove", Pictures.cross, Msg.Remove(task.id)),
       )
   }
 
@@ -216,8 +216,12 @@ object Todo {
       none
     }
 
-  private def rowButton(label: String, msg: Msg): Element[Msg] =
-    button(label)
+  /** The icon has the text color of the button, also while the mouse is over it. */
+  private def rowButton(label: String, icon: ImageBytes, msg: Msg): Element[Msg] =
+    div
+      .flex
+      .itemsCenter
+      .gap(4.px)
       .cursorPointer
       .px(8.px)
       .rounded(4.px)
@@ -226,9 +230,9 @@ object Todo {
       .bg(Color.rgb(0xe0e0e0))
       .tabIndex(0)
       .focusVisible(focusBorder)
-      .hover(Style.empty.bg(Color.rgb(0xbdbdbd)))
+      .hover(Style.empty.bg(Color.rgb(0xbdbdbd)).textColor(Color.rgb(0x1565c0)))
       .active(pressed)
-      .onClick(msg)
+      .onClick(msg)(svg(icon).size(14.px), text(label))
 
   private def summary(tasks: List[Task]): String =
     s"${tasks.count(_.status === Status.Open).show} of ${tasks.length.show} open"

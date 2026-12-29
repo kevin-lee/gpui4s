@@ -56,4 +56,9 @@ enum Event derives Eq, Show {
 
   /** A person selected "wait" in the question before a close. */
   case CloseDelayed
+
+  /** The shim cannot show an image, for example because its bytes are broken or its address does not answer. It comes one
+    * time for each image.
+    */
+  case ImageFailed(id: ImageId, message: String)
 }

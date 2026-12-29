@@ -15,6 +15,7 @@ object ProtocolGens {
   def genId: Gen[Long]           = Gen.long(Range.linearFrom(0L, Long.MinValue, Long.MaxValue))
   def genNodeId: Gen[NodeId]     = genId.map(NodeId(_))
   def genWindowId: Gen[WindowId] = genId.map(WindowId(_))
+  def genImageId: Gen[ImageId]   = genId.map(ImageId(_))
   def genIndex: Gen[ChildIndex]  = Gen.int(Range.linear(0, Int.MaxValue)).map(ChildIndex.unsafeFrom)
 
   /** The match has no wildcard, so a new property without a generator does not compile. */
@@ -64,6 +65,15 @@ object ProtocolGens {
       case StylePropertyName.OverflowY => genOf(Overflow.values).map(StyleProperty.OverflowY(_))
     }
 
+  def genAnyImageSource: Gen[ImageSource] =
+    Gen.choice1(
+      for {
+        format <- genOf(ImageFormat.values)
+        bytes  <- genBytes(Range.linear(0, 40))
+      } yield ImageSource.bytes(format, ImageBytes(bytes)),
+      genText.map(ImageSource.uri(_)),
+    )
+
   def genCommand: Gen[Command] =
     Gen.choice1(
       for {
@@ -108,6 +118,19 @@ object ProtocolGens {
         focusability <- genFocusability
       } yield Command.SetFocusability(id, focusability),
       genNodeId.map(Command.FocusNode(_)),
+      for {
+        id    <- genNodeId
+        image <- genImageId
+      } yield Command.SetImage(id, image),
+      for {
+        id    <- genNodeId
+        style <- genImageStyle
+      } yield Command.SetImageStyle(id, style),
+      for {
+        id     <- genImageId
+        source <- genAnyImageSource
+      } yield Command.AddImage(id, source),
+      genImageId.map(Command.RemoveImage(_)),
       for {
         id     <- genWindowId
         title  <- genText
@@ -172,6 +195,10 @@ object ProtocolGens {
       genWindowId.map(Event.WindowOpened(_)),
       genWindowId.map(Event.WindowClosed(_)),
       Gen.constant(Event.CloseDelayed),
+      for {
+        id      <- genImageId
+        message <- genText
+      } yield Event.ImageFailed(id, message),
       for {
         id      <- genWindowId
         message <- genText

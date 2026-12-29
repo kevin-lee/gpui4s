@@ -44,6 +44,7 @@ object RuntimeSpec extends Properties {
     example("an exception of onError is ignored", testOnErrorFails),
     example("the first command starts when the window is open", testInitCommand),
     example("Cmd.attempt gives the result and the failure to its function", testAttempt),
+    example("an image that cannot show is reported, and an image that is gone is not", testImageFailed),
     example("Cmd.focus uses the tree after the update, and a handle with no element is reported", testFocus),
     example("Cmd.focus after Cmd.quitNow in the same command sends nothing", testFocusAfterQuit),
     example("Cmd.quit sends Quit one time, and ends the app", testQuit),
@@ -377,6 +378,30 @@ object RuntimeSpec extends Properties {
   }
 
   /** The message n adds the row n, and gives it the focus. A negative one gives the focus to a row and adds none. */
+  def testImageFailed: Result = {
+    val bytes  = ImageSource.bytes(ImageFormat.Png, ImageBytes(Array[Byte](1, 2, 3)))
+    val uri    = ImageSource.uri("https://example.com/a.png")
+    val app    = open(simple[Int, Int](0)((msg, _) => (msg, Cmd.none)) { model =>
+      val images = if (model === 0) List(img(bytes), img(uri)) else List(img(uri))
+      div(button("next").onClick(1) :: images*)
+    })
+    app.backend.send(List(Event.ImageFailed(ImageId(1L), "broken"), Event.ImageFailed(ImageId(2L), "404")))
+    clickButton(app.backend, "next")
+    // The first image is gone.
+    app.backend.send(List(Event.ImageFailed(ImageId(1L), "late")))
+    val errors = app.errors.toList
+    Result.all(
+      List(
+        errors ==== List(RuntimeError.ImageFailed(bytes, "broken"), RuntimeError.ImageFailed(uri, "404")),
+        errors.map(_.message) ==== List(
+          "The Png image with 3 bytes cannot show: broken",
+          "The image https://example.com/a.png cannot show: 404",
+        ),
+        app.backend.tree.images.values.toList ==== List(uri),
+      )
+    )
+  }
+
   def testFocus: Result = {
     val app                                  = open(
       Program[Id, List[Int], Int](

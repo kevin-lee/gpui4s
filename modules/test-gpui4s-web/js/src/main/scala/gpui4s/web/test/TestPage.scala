@@ -52,6 +52,12 @@ object TestPage {
     case _ => ""
   }
 
+  /** The part of the address of the page before the path, for example `http://127.0.0.1:8080`. */
+  def origin: String = (js.Dynamic.global.location.origin: Any) match {
+    case origin: String => origin
+    case _ => ""
+  }
+
 }
 
 /** The functions that exist only in a shim with the feature `test-support`.

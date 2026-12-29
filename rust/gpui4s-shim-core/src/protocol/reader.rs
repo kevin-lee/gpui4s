@@ -101,6 +101,12 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Reads a length, and gives that many bytes.
+    pub fn bytes(&mut self) -> Result<&'a [u8]> {
+        let section = self.section()?;
+        Ok(&section.bytes[section.position..section.limit])
+    }
+
     pub fn string(&mut self) -> Result<String> {
         let section = self.section()?;
         std::str::from_utf8(&section.bytes[section.position..section.limit])

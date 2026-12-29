@@ -28,7 +28,7 @@ object ProtocolFixtures {
       .filter(_.isFile)
       .flatMap(file => IO.relativize(fixtureDir, file).map(_.replace('\\', '/') -> IO.read(file)))
       .sortBy { case (path, _) => path }
-      .map { case (path, content) => s"    ${literal(path)} -> ${literal(content)}," }
+      .map { case (path, content) => s"    ${literal(path)} -> ${expression(content)}," }
 
     s"""package gpui4s.protocol
        |
@@ -40,6 +40,15 @@ object ProtocolFixtures {
        |}
        |""".stripMargin
   }
+
+  /** A class file has at most 65535 bytes for a literal, so a long text has more than one. A character that is not ASCII
+    * has at most 3 bytes. The compiler would join the parts of a `+`.
+    */
+  private val MaxLiteralLength: Int = 20000
+
+  private def expression(text: String): String =
+    if (text.length <= MaxLiteralLength) literal(text)
+    else text.grouped(MaxLiteralLength).map(literal).mkString("List(", ", ", ").mkString")
 
   /** Writes a Scala string literal with only ASCII letters, digits and some signs as they are. */
   private def literal(text: String): String =

@@ -1,5 +1,6 @@
 use super::error::{CodeKind, ProtocolError};
-use super::number::{ChildIndex, NodeId, Pixels, WindowId};
+use super::image::{ImageSource, ImageStyle};
+use super::number::{ChildIndex, ImageId, NodeId, Pixels, WindowId};
 use super::reader::{Read, Reader, Result};
 use super::style::{
     MIN_STYLE_PROPERTY_SIZE, StyleProperty, StylePropertyName, StyleState, coded_enum,
@@ -10,6 +11,10 @@ coded_enum! {
     NodeKind (NodeKind) {
         Div = 0,
         Text = 1,
+        /// An image with its own colors.
+        Img = 2,
+        /// The shape of an SVG image in the text color.
+        Svg = 3,
     }
 }
 
@@ -194,6 +199,15 @@ pub enum Command {
     FocusNode {
         id: NodeId,
     },
+    /// The node shows this image now. It needs an image that `AddImage` gave before.
+    SetImage {
+        id: NodeId,
+        image: ImageId,
+    },
+    SetImageStyle {
+        id: NodeId,
+        style: ImageStyle,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -216,6 +230,15 @@ pub enum Command {
     ClearCloseQuestion,
     /// Shows the question now, as a click on the close button does. It needs a question.
     AskBeforeQuit,
+    /// Gives an image to the shim. Many nodes can show it, and its bytes cross only here.
+    AddImage {
+        id: ImageId,
+        source: ImageSource,
+    },
+    /// The shim forgets the image and its decoded pixels. A node that has it shows an empty place.
+    RemoveImage {
+        id: ImageId,
+    },
 }
 
 /// The operation codes of the commands.
@@ -231,6 +254,8 @@ pub(super) mod code {
     pub const SET_LISTENERS: u16 = 0x0013;
     pub const SET_FOCUSABILITY: u16 = 0x0014;
     pub const FOCUS_NODE: u16 = 0x0015;
+    pub const SET_IMAGE: u16 = 0x0016;
+    pub const SET_IMAGE_STYLE: u16 = 0x0017;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -238,6 +263,8 @@ pub(super) mod code {
     pub const SET_CLOSE_QUESTION: u16 = 0x0031;
     pub const CLEAR_CLOSE_QUESTION: u16 = 0x0032;
     pub const ASK_BEFORE_QUIT: u16 = 0x0033;
+    pub const ADD_IMAGE: u16 = 0x0040;
+    pub const REMOVE_IMAGE: u16 = 0x0041;
 }
 
 impl Command {
@@ -292,6 +319,14 @@ impl Command {
             code::FOCUS_NODE => Command::FocusNode {
                 id: NodeId::read(reader)?,
             },
+            code::SET_IMAGE => Command::SetImage {
+                id: NodeId::read(reader)?,
+                image: ImageId::read(reader)?,
+            },
+            code::SET_IMAGE_STYLE => Command::SetImageStyle {
+                id: NodeId::read(reader)?,
+                style: ImageStyle::read(reader)?,
+            },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,
                 options: WindowOptions {
@@ -319,6 +354,13 @@ impl Command {
             },
             code::CLEAR_CLOSE_QUESTION => Command::ClearCloseQuestion,
             code::ASK_BEFORE_QUIT => Command::AskBeforeQuit,
+            code::ADD_IMAGE => Command::AddImage {
+                id: ImageId::read(reader)?,
+                source: ImageSource::read(reader)?,
+            },
+            code::REMOVE_IMAGE => Command::RemoveImage {
+                id: ImageId::read(reader)?,
+            },
             _ => return Ok(None),
         };
         Ok(Some(command))

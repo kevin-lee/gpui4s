@@ -43,6 +43,11 @@ object DiffSpec extends Properties {
     example("an equal memo inside a memo that changed does not render again", testNestedMemo),
     example("a memo can be the root, also when it gives a text", testMemoRoot),
     example("the key inside a memo has no effect on the parent", testKeyInMemo),
+    example("an image that shows already sends no bytes again", testImageOnce),
+    example("an image goes when its last node goes, also inside a memo", testImageRelease),
+    example("an image that moves to another node in the same pass stays", testImageMoves),
+    example("an equal memo with an image keeps it", testImageInMemo),
+    example("an img in the place of an svg is a new node", testImageKinds),
     example("100000 levels with keys, memos and maps do not overflow the stack", testDeep),
     example("100000 memos, maps and keys around 1 node do not overflow the stack", testDeepNode),
   )
@@ -70,7 +75,9 @@ object DiffSpec extends Properties {
         case id :: rest =>
           nodes.get(id) match {
             case Some(ReferenceNode.Div(_, _, _, children)) => go(children.toList ::: rest, id :: done)
-            case Some(ReferenceNode.Text(_)) | None => go(rest, id :: done)
+            case Some(ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) |
+                 None =>
+              go(rest, id :: done)
           }
       }
       go(List(rendered.root), List.empty)
@@ -78,7 +85,8 @@ object DiffSpec extends Properties {
 
     def childIds(id: NodeId): List[NodeId] = reference.toOption.flatMap(_.nodes.get(id)) match {
       case Some(ReferenceNode.Div(_, _, _, children)) => children.toList
-      case Some(ReferenceNode.Text(_)) | None => List.empty
+      case Some(ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None =>
+        List.empty
     }
 
     /** The IDs of the children of the root. */
@@ -119,6 +127,10 @@ object DiffSpec extends Properties {
       case Waiting.Of(Element.Keyed(_, inner), toMsg) :: rest => go(Waiting.Of(inner, toMsg) :: rest, done)
       case Waiting.Of(Element.Memo(_, dependency, _, render), toMsg) :: rest =>
         go(Waiting.Of(render(dependency), toMsg) :: rest, done)
+      case Waiting.Of(Element.Img(_, handlers, _, _, _), toMsg) :: rest =>
+        go(rest, CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg))).some :: done)
+      case Waiting.Of(Element.Svg(_, handlers, _, _), toMsg) :: rest =>
+        go(rest, CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg))).some :: done)
       case Waiting.Of(Element.Div(_, handlers, _, children), toMsg) :: rest =>
         val results = CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg)))
         go(children.map(Waiting.Of(_, toMsg)) ::: rest, results.some :: done)
@@ -126,10 +138,21 @@ object DiffSpec extends Properties {
     go(List(Waiting.Of(element, identity[Int])), List.empty)
   }
 
-  /** The backend shows the element, and it has no other node. */
+  /** The different images of a tree. The backend must have each of them one time, and no other image. */
+  private def sourcesOf(shape: TreeShape): Set[ImageSource] = shape
+    .nodes
+    .map(_.content)
+    .collect {
+      case TreeShape.Content.Img(_, _, _, source, _) => source
+      case TreeShape.Content.Svg(_, _, _, source) => source
+    }
+    .flatten
+    .toSet
+
+  /** The backend shows the element, and it has no other node and no other image. */
   private def shows(tree: Both, element: Element[Int]): Result = {
     val expected = TreeShape.ofView(element)
-    // A root that is a text has a `div` around it.
+    // A root that is a text or an image has a `div` around it.
     val around   = List.fill(expected.nodes.length - TreeShape.ofElement(element).nodes.length)(
       CoreGens.NodeEvents.simple.resultsOf(Handlers.none: Handlers[Int]).some
     )
@@ -137,6 +160,8 @@ object DiffSpec extends Properties {
       List(
         tree.reference.map(TreeShape.ofReference(_, tree.rendered.root)) ==== Right(Some(expected)),
         tree.reference.map(_.nodes.size) ==== Right(expected.nodes.length),
+        tree.reference.map(_.images.values.toList.length) ==== Right(sourcesOf(expected).size),
+        tree.reference.map(_.images.values.toSet) ==== Right(sourcesOf(expected)),
         tree.results ==== around ::: expectedResults(element),
       )
     )
@@ -423,6 +448,97 @@ object DiffSpec extends Properties {
   private val depth: Int = 100000
 
   /** Each level is a `div` in a memo with a key and a `map`. All memos change with the label. */
+  private val red: ImageSource  = ImageSource.bytes(ImageFormat.Png, ImageBytes(Array[Byte](1)))
+  private val blue: ImageSource = ImageSource.bytes(ImageFormat.Png, ImageBytes(Array[Byte](2)))
+
+  /** The commands that add or remove an image. */
+  private def imageCommands(tree: Both): List[Command] = tree.commands.collect {
+    case add @ Command.AddImage(_, _) => add
+    case remove @ Command.RemoveImage(_) => remove
+  }
+
+  def testImageOnce: Result = {
+    // Each call makes new values with the same bytes, as a `view` that does not use a `val`.
+    def view(label: String): Element[Int] = {
+      val source = ImageSource.bytes(ImageFormat.Png, ImageBytes(Array[Byte](1)))
+      div(text(label), img(source), img(source).grayscale)
+    }
+    val first                             = both(view("a"))
+    val second                            = first.update(view("a"))
+    val third                             = second.update(view("b"))
+    val restyled = third.update(div(text("b"), img(red).objectFit(ObjectFit.Cover), img(red).grayscale))
+    Result.all(
+      List(
+        shows(first, view("a")),
+        imageCommands(first) ==== List(Command.AddImage(ImageId(1L), red)),
+        second.commands ==== List.empty,
+        third.commands ==== List(Command.SetText(first.children.headOption.getOrElse(NodeId(0L)), "b")),
+        restyled.commands ==== first.children.lift(1).toList.map {
+          Command.SetImageStyle(_, ImageStyle(ObjectFit.Cover, ImageColors.Original))
+        },
+      )
+    )
+  }
+
+  def testImageRelease: Result = {
+    val both2       = both(div(img(red), div(memo(1)(_ => div(img(red), img(blue))))))
+    val one         = both2.update(div(img(red)))
+    val none        = one.update(div(text("a")))
+    val again       = none.update(div(img(red)))
+    val replaced    = again.update(div(img(blue)))
+    val changedRoot = replaced.update(img(red))
+    Result.all(
+      List(
+        imageCommands(both2) ==== List(Command.AddImage(ImageId(1L), red), Command.AddImage(ImageId(2L), blue)),
+        imageCommands(one) ==== List(Command.RemoveImage(ImageId(2L))),
+        imageCommands(none) ==== List(Command.RemoveImage(ImageId(1L))),
+        // No node shows the image when the backend removes it.
+        none.commands.lastOption ==== Some(Command.RemoveImage(ImageId(1L))),
+        // It never uses an ID again.
+        imageCommands(again) ==== List(Command.AddImage(ImageId(3L), red)),
+        imageCommands(replaced) ==== List(Command.AddImage(ImageId(4L), blue), Command.RemoveImage(ImageId(3L))),
+        replaced.children ==== again.children,
+        shows(changedRoot, img(red)),
+      )
+    )
+  }
+
+  def testImageMoves: Result = {
+    val first  = both(div(img(red).key(1), text("a").key(2)))
+    val second = first.update(div(div(img(red)).key(3), text("a").key(2)))
+    val third  = both(div(img(red), img(blue))).update(div(img(blue), img(red)))
+    Result.all(
+      List(
+        imageCommands(second) ==== List.empty,
+        shows(second, div(div(img(red)), text("a"))),
+        imageCommands(third) ==== List.empty,
+        shows(third, div(img(blue), img(red))),
+      )
+    )
+  }
+
+  def testImageInMemo: Result = {
+    def view(label: String): Element[Int] = div(text(label), memo(1)(_ => img(red)))
+    val second                            = both(view("a")).update(view("b"))
+    Result.all(List(imageCommands(second) ==== List.empty, shows(second, view("b"))))
+  }
+
+  def testImageKinds: Result = {
+    val icon   = ImageBytes.ofText("<svg/>")
+    val source = ImageSource.bytes(ImageFormat.Svg, icon)
+    val first  = both(div(svg(icon)))
+    val second = first.update(div(img(source)))
+    Result.all(
+      List(
+        // Both kinds use the same image of the backend.
+        imageCommands(first) ==== List(Command.AddImage(ImageId(1L), source)),
+        imageCommands(second) ==== List.empty,
+        Result.assert(second.children =!= first.children),
+        shows(second, div(img(source))),
+      )
+    )
+  }
+
   def testDeep: Result = {
     final case class Level(element: Element[Int], label: String)
     given levelEq: cats.Eq[Level]         = cats.Eq.by(_.label)

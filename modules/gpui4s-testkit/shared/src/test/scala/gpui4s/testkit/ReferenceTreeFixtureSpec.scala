@@ -83,8 +83,8 @@ object ReferenceTreeFixtureSpec extends Properties {
           case (_, errors) => errors
         }
     }
-    // `NotDecoded` is the first case, and `NoCloseQuestion` is the last one.
-    errors.distinct.sorted ==== (0 to 12).toList
+    // `NotDecoded` is the first case, and `NotSvg` is the last one.
+    errors.distinct.sorted ==== (0 to 15).toList
   }
 
 }

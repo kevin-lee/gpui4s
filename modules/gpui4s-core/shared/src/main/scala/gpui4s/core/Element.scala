@@ -5,7 +5,7 @@ import cats.syntax.all.*
 
 /** A description of a part of the User Interface (UI). It is immutable data.
   *
-  * Build it with [[div]], [[text]], [[button]] and [[memo]].
+  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]] and [[memo]].
   *
   * A deep tree can overflow the stack in `==`, `hashCode` and `toString`, because Scala makes them recursive.
   * No code of gpui4s calls them for an element. There is no `Eq` for it, because functions cannot be compared.
@@ -25,6 +25,23 @@ enum Element[+Msg] {
 
   /** GPUI takes the style of a text from the `div` around it. */
   case Text(content: String)
+
+  /** An image with its own colors. It has the size of the image when the style gives none. */
+  case Img[+Msg](
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focusOptions: FocusOptions,
+    source: ImageSource,
+    imageStyle: ImageStyle,
+  ) extends Element[Msg], HasStyle
+
+  /** The shape of an SVG image in the text color. It shows nothing when the style gives no size. */
+  case Svg[+Msg](
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focusOptions: FocusOptions,
+    data: ImageBytes,
+  ) extends Element[Msg], HasStyle
 
   /** The result of `map`. The runtime applies `f` when it reads a handler, so `map` does not visit the children. */
   case Mapped[A, B](element: Element[A], f: A => B) extends Element[B]
@@ -65,57 +82,60 @@ object Element {
     /** Adds children after the children that the element has. */
     def apply[B >: Msg](children: Element[B]*): Element.Div[B] =
       new Element.Div(div.styles, div.handlers, div.focusOptions, div.children ++ children.toList)
+  }
+
+  extension [E[+_], Msg](element: E[Msg])(using interactive: Interactive[E]) {
 
     /** Sends `msg` for each click. It replaces the handler that the element has. */
-    def onClick[B >: Msg](msg: B): Element.Div[B] =
-      div.onClickWith(_ => msg.some)
+    def onClick[B >: Msg](msg: B): E[B] =
+      element.onClickWith(_ => msg.some)
 
     /** Calls `handler` for each click. `None` sends no message. It replaces the handler that the element has. */
-    def onClickWith[B >: Msg](handler: ClickEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(click = handler.some))
+    def onClickWith[B >: Msg](handler: ClickEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(click = handler.some))
 
     /** Sends `msg` when this mouse button goes down over the element. It replaces the handler for all buttons. */
-    def onMouseDown[B >: Msg](button: MouseButton, msg: B): Element.Div[B] =
-      div.onMouseDownWith(event => Option.when(event.button === button)(msg))
+    def onMouseDown[B >: Msg](button: MouseButton, msg: B): E[B] =
+      element.onMouseDownWith(event => Option.when(event.button === button)(msg))
 
     /** Calls `handler` when a mouse button goes down over the element. */
-    def onMouseDownWith[B >: Msg](handler: MouseDownEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(mouseDown = handler.some))
+    def onMouseDownWith[B >: Msg](handler: MouseDownEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(mouseDown = handler.some))
 
     /** Sends `msg` when this mouse button goes up over the element. It replaces the handler for all buttons. */
-    def onMouseUp[B >: Msg](button: MouseButton, msg: B): Element.Div[B] =
-      div.onMouseUpWith(event => Option.when(event.button === button)(msg))
+    def onMouseUp[B >: Msg](button: MouseButton, msg: B): E[B] =
+      element.onMouseUpWith(event => Option.when(event.button === button)(msg))
 
     /** Calls `handler` when a mouse button goes up over the element. The press can have started somewhere else. */
-    def onMouseUpWith[B >: Msg](handler: MouseUpEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(mouseUp = handler.some))
+    def onMouseUpWith[B >: Msg](handler: MouseUpEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(mouseUp = handler.some))
 
     /** Sends a message for each move of the mouse over the element. `update` gets each one, and `view` runs one time for
       * all moves of a frame.
       */
-    def onMouseMove[B >: Msg](toMsg: MouseMoveEvent => B): Element.Div[B] =
-      div.onMouseMoveWith(event => toMsg(event).some)
+    def onMouseMove[B >: Msg](toMsg: MouseMoveEvent => B): E[B] =
+      element.onMouseMoveWith(event => toMsg(event).some)
 
-    def onMouseMoveWith[B >: Msg](handler: MouseMoveEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(mouseMove = handler.some))
+    def onMouseMoveWith[B >: Msg](handler: MouseMoveEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(mouseMove = handler.some))
 
     /** Sends a message when the mouse enters the element and when it leaves it. While a mouse button is down that went
       * down over the element, a move of the mouse counts as leaving it. For a different look, use [[hover]].
       */
-    def onHover[B >: Msg](toMsg: HoverEvent => B): Element.Div[B] =
-      div.onHoverWith(event => toMsg(event).some)
+    def onHover[B >: Msg](toMsg: HoverEvent => B): E[B] =
+      element.onHoverWith(event => toMsg(event).some)
 
-    def onHoverWith[B >: Msg](handler: HoverEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(hover = handler.some))
+    def onHoverWith[B >: Msg](handler: HoverEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(hover = handler.some))
 
     /** Sends a message for each scroll event over the element. An element scrolls its content without it, with
       * `overflowScroll`. `update` gets each event, and `view` runs one time for all events of a frame.
       */
-    def onScroll[B >: Msg](toMsg: ScrollEvent => B): Element.Div[B] =
-      div.onScrollWith(event => toMsg(event).some)
+    def onScroll[B >: Msg](toMsg: ScrollEvent => B): E[B] =
+      element.onScrollWith(event => toMsg(event).some)
 
-    def onScrollWith[B >: Msg](handler: ScrollEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(scroll = handler.some))
+    def onScrollWith[B >: Msg](handler: ScrollEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(scroll = handler.some))
 
     /** Sends `msg` when this key goes down with no modifier key, while the element or an element inside it has the focus.
       * A key that a person holds down sends more messages. It replaces the handler for all keys.
@@ -123,76 +143,111 @@ object Element {
       * The shim uses Tab and Shift+Tab to move the focus, so no handler gets them. When the element with the focus has
       * an `onClick`, Enter and Space also click it.
       */
-    def onKeyDown[B >: Msg](key: KeyName, msg: B): Element.Div[B] =
-      div.onKeyDownWith(event => Option.when(isOnly(key, event.keystroke))(msg))
+    def onKeyDown[B >: Msg](key: KeyName, msg: B): E[B] =
+      element.onKeyDownWith(event => Option.when(isOnly(key, event.keystroke))(msg))
 
     /** Calls `handler` when a key goes down while the element or an element inside it has the focus. */
-    def onKeyDownWith[B >: Msg](handler: KeyDownEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(keyDown = handler.some))
+    def onKeyDownWith[B >: Msg](handler: KeyDownEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(keyDown = handler.some))
 
     /** Sends `msg` when this key goes up with no modifier key. It replaces the handler for all keys. */
-    def onKeyUp[B >: Msg](key: KeyName, msg: B): Element.Div[B] =
-      div.onKeyUpWith(event => Option.when(isOnly(key, event.keystroke))(msg))
+    def onKeyUp[B >: Msg](key: KeyName, msg: B): E[B] =
+      element.onKeyUpWith(event => Option.when(isOnly(key, event.keystroke))(msg))
 
     /** Calls `handler` when a key goes up while the element or an element inside it has the focus. */
-    def onKeyUpWith[B >: Msg](handler: KeyUpEvent => Option[B]): Element.Div[B] =
-      div.withHandlers(_.copy(keyUp = handler.some))
+    def onKeyUpWith[B >: Msg](handler: KeyUpEvent => Option[B]): E[B] =
+      element.withHandlers(_.copy(keyUp = handler.some))
 
     /** Sends `msg` when the element gets the focus, also when its window becomes active again. The element needs
       * `focusable`, `tabIndex` or `trackFocus`.
       */
-    def onFocus[B >: Msg](msg: B): Element.Div[B] =
-      div.withHandlers(_.copy(focus = msg.some))
+    def onFocus[B >: Msg](msg: B): E[B] =
+      element.withHandlers(_.copy(focus = msg.some))
 
     /** Sends `msg` when the element loses the focus, also when another app becomes active. An element that goes away
       * sends nothing.
       */
-    def onBlur[B >: Msg](msg: B): Element.Div[B] =
-      div.withHandlers(_.copy(blur = msg.some))
+    def onBlur[B >: Msg](msg: B): E[B] =
+      element.withHandlers(_.copy(blur = msg.some))
 
     /** A click can give the focus to the element. */
-    def focusable: Element.Div[Msg] = div.withFocus(_.focusable)
+    def focusable: E[Msg] = element.withFocus(_.focusable)
 
     /** Tab and a click can give the focus to the element. An element with a smaller index comes first, and elements with
       * the same index have the order of the tree. So 0 is correct for most elements.
       */
-    def tabIndex(index: Int): Element.Div[Msg] = div.withFocus(_.tabStop(index))
+    def tabIndex(index: Int): E[Msg] = element.withFocus(_.tabStop(index))
 
     /** Names the element for `Cmd.focus`, and makes it focusable. A second call replaces the name. */
-    def trackFocus(handle: FocusHandle): Element.Div[Msg] = div.withFocus(_.tracked(handle))
+    def trackFocus(handle: FocusHandle): E[Msg] = element.withFocus(_.tracked(handle))
 
     /** Merges `style` into the style that the element has while the mouse is over it. */
-    def hover(style: Style): Element.Div[Msg] =
-      div.withStyles(styles => styles.copy(hover = styles.hover |+| style))
+    def hover(style: Style): E[Msg] =
+      element.withStyles(styles => styles.copy(hover = styles.hover |+| style))
 
     /** Merges `style` into the style that the element has from a press of a mouse button over it until the release. */
-    def active(style: Style): Element.Div[Msg] =
-      div.withStyles(styles => styles.copy(active = styles.active |+| style))
+    def active(style: Style): E[Msg] =
+      element.withStyles(styles => styles.copy(active = styles.active |+| style))
 
     /** Merges `style` into the style that the element has while it has the focus. The element needs `focusable`,
       * `tabIndex` or `trackFocus`, also for [[inFocus]] and [[focusVisible]].
       */
-    def focus(style: Style): Element.Div[Msg] =
-      div.withStyles(styles => styles.copy(focus = styles.focus |+| style))
+    def focus(style: Style): E[Msg] =
+      element.withStyles(styles => styles.copy(focus = styles.focus |+| style))
 
     /** Merges `style` into the style that the element has while it has the focus, or is inside an element that has it. */
-    def inFocus(style: Style): Element.Div[Msg] =
-      div.withStyles(styles => styles.copy(inFocus = styles.inFocus |+| style))
+    def inFocus(style: Style): E[Msg] =
+      element.withStyles(styles => styles.copy(inFocus = styles.inFocus |+| style))
 
     /** Merges `style` into the style that the element has while it has the focus and the last input came from the
       * keyboard. So a click with the mouse does not show it.
       */
-    def focusVisible(style: Style): Element.Div[Msg] =
-      div.withStyles(styles => styles.copy(focusVisible = styles.focusVisible |+| style))
+    def focusVisible(style: Style): E[Msg] =
+      element.withStyles(styles => styles.copy(focusVisible = styles.focusVisible |+| style))
 
-    private def withHandlers[B >: Msg](change: Handlers[B] => Handlers[B]): Element.Div[B] =
-      new Element.Div(div.styles, change(div.handlers), div.focusOptions, div.children)
+    private def withHandlers[B >: Msg](change: Handlers[B] => Handlers[B]): E[B] =
+      interactive.withParts(element)(
+        interactive.styles(element),
+        change(interactive.handlers(element)),
+        interactive.focusOptions(element),
+      )
 
-    private def withStyles(change: StateStyles => StateStyles): Element.Div[Msg] =
-      new Element.Div(change(div.styles), div.handlers, div.focusOptions, div.children)
+    private def withStyles(change: StateStyles => StateStyles): E[Msg] =
+      interactive.withParts(element)(
+        change(interactive.styles(element)),
+        interactive.handlers(element),
+        interactive.focusOptions(element),
+      )
 
-    private def withFocus(change: FocusOptions => FocusOptions): Element.Div[Msg] =
-      new Element.Div(div.styles, div.handlers, change(div.focusOptions), div.children)
+    private def withFocus(change: FocusOptions => FocusOptions): E[Msg] =
+      interactive.withParts(element)(
+        interactive.styles(element),
+        interactive.handlers(element),
+        change(interactive.focusOptions(element)),
+      )
+  }
+
+  extension [Msg](img: Element.Img[Msg]) {
+
+    /** Says how the image gets the size of the element. The default is [[ObjectFit.Contain]]. */
+    def objectFit(objectFit: ObjectFit): Element.Img[Msg] =
+      new Element.Img(
+        img.styles,
+        img.handlers,
+        img.focusOptions,
+        img.source,
+        img.imageStyle.copy(objectFit = objectFit),
+      )
+
+    /** Shows the image with no colors. */
+    def grayscale: Element.Img[Msg] =
+      new Element.Img(
+        img.styles,
+        img.handlers,
+        img.focusOptions,
+        img.source,
+        img.imageStyle.copy(colors = ImageColors.Grayscale),
+      )
   }
 
   private def isOnly(key: KeyName, keystroke: Keystroke): Boolean =
@@ -203,6 +258,27 @@ object Element {
 /** A container with no style, no handler and no children. */
 val div: Element.Div[Nothing] =
   new Element.Div(StateStyles.empty, Handlers.none, FocusOptions.none, List.empty)
+
+/** An image with its own colors, from its bytes or from an address. All elements with the same image share its memory, and
+  * the memory is free again when no element shows it.
+  *
+  * It has the size of the image when the style gives none. It is empty while the image loads. When the image cannot show,
+  * for example because its bytes are broken, it stays empty, and `onError` gets the problem one time.
+  *
+  * It also shows an SVG, but not sharp when it is larger than the size in the file. For an icon with one color, use
+  * [[svg]].
+  */
+def img(source: ImageSource): Element.Img[Nothing] =
+  new Element.Img(StateStyles.empty, Handlers.none, FocusOptions.none, source, ImageStyle.default)
+
+/** The shape of an SVG image, painted in the text color of the element or of an element around it. The colors of the file
+  * do not show. It is sharp in each size, and it shows nothing without a size:
+  * {{{
+  * svg(icon).size(16.px).textColor(blue).hover(Style.empty.textColor(red))
+  * }}}
+  */
+def svg(data: ImageBytes): Element.Svg[Nothing] =
+  new Element.Svg(StateStyles.empty, Handlers.none, FocusOptions.none, data)
 
 def text(content: String): Element[Nothing] = Element.Text(content)
 

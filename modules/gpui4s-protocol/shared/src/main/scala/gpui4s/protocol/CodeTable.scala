@@ -35,6 +35,45 @@ private[protocol] object CodeTable {
     {
       case NodeKind.Div => 0
       case NodeKind.Text => 1
+      case NodeKind.Img => 2
+      case NodeKind.Svg => 3
+    },
+  )
+
+  val imageFormat: CodeTable[ImageFormat] = CodeTable(
+    CodeKind.ImageFormat,
+    ImageFormat.values.toList,
+    {
+      case ImageFormat.Png => 0
+      case ImageFormat.Jpeg => 1
+      case ImageFormat.Webp => 2
+      case ImageFormat.Gif => 3
+      case ImageFormat.Svg => 4
+      case ImageFormat.Bmp => 5
+      case ImageFormat.Tiff => 6
+      case ImageFormat.Ico => 7
+      case ImageFormat.Pnm => 8
+    },
+  )
+
+  val objectFit: CodeTable[ObjectFit] = CodeTable(
+    CodeKind.ObjectFit,
+    ObjectFit.values.toList,
+    {
+      case ObjectFit.Fill => 0
+      case ObjectFit.Contain => 1
+      case ObjectFit.Cover => 2
+      case ObjectFit.ScaleDown => 3
+      case ObjectFit.None => 4
+    },
+  )
+
+  val imageColors: CodeTable[ImageColors] = CodeTable(
+    CodeKind.ImageColors,
+    ImageColors.values.toList,
+    {
+      case ImageColors.Original => 0
+      case ImageColors.Grayscale => 1
     },
   )
 

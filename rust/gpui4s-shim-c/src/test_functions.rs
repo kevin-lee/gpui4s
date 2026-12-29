@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui::{Modifiers, ScrollDelta, point, px};
 use gpui4s_shim_core::app::Terminate;
-use gpui4s_shim_core::protocol::NodeId;
+use gpui4s_shim_core::protocol::{ImageId, NodeId};
 use gpui4s_shim_core::test_support::TestApp;
 
 use super::*;
@@ -283,6 +283,27 @@ pub unsafe extern "C" fn g4s_test_drawn_texts(buffer: *mut u8, capacity: usize) 
     });
     // SAFETY: the caller promises it.
     unsafe { copy_out(texts.as_bytes(), buffer, capacity) }
+}
+
+/// Copies the IDs of the images that the last frame drew, with a line feed between them, and returns
+/// the full length.
+///
+/// # Safety
+///
+/// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_drawn_images(buffer: *mut u8, capacity: usize) -> usize {
+    let images =
+        SHIM.with_borrow(|shim| shim.as_ref().map_or(Vec::new(), |shim| shim.drawn_images()));
+    let images: Vec<String> = images.iter().map(u64::to_string).collect();
+    // SAFETY: the caller promises it.
+    unsafe { copy_out(images.join("\n").as_bytes(), buffer, capacity) }
+}
+
+/// Returns 1 when GPUI has the decoded pixels of an image, and 0 when it does not have them.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_has_image(image: u64) -> i32 {
+    with_app(|app| app.has_image(ImageId(image))).map_or(0, i32::from)
 }
 
 /// Copies the title of the first window, and returns the full length.

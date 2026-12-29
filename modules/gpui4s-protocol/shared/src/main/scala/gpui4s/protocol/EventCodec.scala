@@ -161,6 +161,11 @@ object EventCodec {
       }
     case Event.CloseDelayed =>
       writer.message(EventCode.CloseDelayed.code)(_ => ())
+    case Event.ImageFailed(id, message) =>
+      writer.message(EventCode.ImageFailed.code) { payload =>
+        payload.u64(id.value)
+        payload.string(message)
+      }
   }
 
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
@@ -289,6 +294,11 @@ object EventCodec {
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))
     case EventCode.CloseDelayed => Decoder.pure(Event.CloseDelayed)
+    case EventCode.ImageFailed =>
+      for {
+        id      <- Decoder.u64.map(ImageId(_))
+        message <- Decoder.string
+      } yield Event.ImageFailed(id, message)
   }
 
 }

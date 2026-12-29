@@ -26,6 +26,7 @@ use gpui4s_shim_core::protocol::PROTOCOL_VERSION;
 use gpui4s_shim_core::wake::WakeSignal;
 use gpui4s_shim_core::{self as shim_core, OnAppEnd};
 
+mod http;
 mod terminate;
 #[cfg(any(test, feature = "test-support"))]
 mod test_functions;
@@ -297,10 +298,12 @@ pub unsafe extern "C" fn g4s_run(config: *const u8, len: usize) -> i32 {
         STARTED.set(true);
         let _running = Running::start(&shim);
         terminate::install();
-        gpui_platform::application().run({
-            let shim = shim.clone();
-            move |cx| shim.launch(cx)
-        });
+        gpui_platform::application()
+            .with_http_client(Arc::new(http::DesktopHttpClient::new()))
+            .run({
+                let shim = shim.clone();
+                move |cx| shim.launch(cx)
+            });
         match shim.failure() {
             Some(_) => Err(Status::WindowNotOpened),
             None => Ok(()),

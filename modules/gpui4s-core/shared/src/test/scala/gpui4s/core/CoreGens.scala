@@ -337,6 +337,7 @@ object CoreGens {
     else
       Gen.frequency1(
         2 -> genText,
+        3 -> genImage,
         5 -> genDivWith(depth, siblingKeys),
         1 -> (for {
           element <- genElementWith(depth - 1, siblingKeys)
@@ -361,6 +362,46 @@ object CoreGens {
       genElementWith(part.depth, part.siblingKeys).run(Size(20), Seed.fromLong(part.seed.toLong)).value
     element.getOrElse(text("no element"))
   }
+
+  /** It has few different values, so the same image is often in 2 elements. */
+  def genImageBytes: Gen[ImageBytes] =
+    Gen.list(Gen.byte(Range.constant(0.toByte, 2.toByte)), Range.constant(0, 1)).map(bytes => ImageBytes(bytes.toArray))
+
+  def genImageSource: Gen[ImageSource] =
+    Gen.choice1(
+      for {
+        format <- Gen.element1(ImageFormat.Png, ImageFormat.Svg)
+        bytes  <- genImageBytes
+      } yield ImageSource.bytes(format, bytes),
+      Gen.element1("https://example.com/a.png", "https://example.com/b.png").map(ImageSource.uri(_)),
+    )
+
+  def genImageStyle: Gen[ImageStyle] =
+    for {
+      objectFit <- genOf(ObjectFit.values)
+      colors    <- genOf(ImageColors.values)
+    } yield ImageStyle(objectFit, colors)
+
+  def genImg: Gen[Element.Img[Int]] =
+    for {
+      styles   <- genStateStyles
+      handlers <- genHandlers
+      focus    <- genFocusOptions
+      source   <- genImageSource
+      style    <- genImageStyle
+    } yield new Element.Img(styles, handlers, focus, source, style)
+
+  def genSvg: Gen[Element.Svg[Int]] =
+    for {
+      styles   <- genStateStyles
+      handlers <- genHandlers
+      focus    <- genFocusOptions
+      data     <- genImageBytes
+    } yield new Element.Svg(styles, handlers, focus, data)
+
+  /** An `img` or an `svg`. */
+  def genImage: Gen[Element[Int]] =
+    Gen.choice1(genImg.map(img => img: Element[Int]), genSvg.map(svg => svg: Element[Int]))
 
   def genKey: Gen[Key] =
     for {

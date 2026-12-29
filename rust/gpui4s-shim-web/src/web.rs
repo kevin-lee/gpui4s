@@ -190,6 +190,13 @@ mod test_functions {
         FONT.set(Font::BROKEN);
     }
 
+    /// The IDs of the images that the last frame drew.
+    #[wasm_bindgen(js_name = testDrawnImages)]
+    pub fn test_drawn_images() -> Vec<f64> {
+        let images = running().map_or(Vec::new(), |shim| shim.drawn_images());
+        images.into_iter().map(|id| id as f64).collect()
+    }
+
     /// The texts of the last frame, from the root down.
     #[wasm_bindgen(js_name = testDrawnTexts)]
     pub fn test_drawn_texts() -> Vec<String> {

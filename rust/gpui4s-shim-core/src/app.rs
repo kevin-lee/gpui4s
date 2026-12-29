@@ -23,6 +23,7 @@
 //! stays open until a person answers, also when the work ends before that.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -35,7 +36,8 @@ use gpui::{
 use crate::OnAppEnd;
 use crate::element::{EventSink, InputLayer, MAX_DRAWN_LEVELS, build_root};
 use crate::handles::Handles;
-use crate::protocol::{Event, NodeId, StartFailure, WindowId, encode_events};
+use crate::images;
+use crate::protocol::{Event, ImageId, NodeId, StartFailure, WindowId, encode_events};
 use crate::tree::{BatchError, Node, RetainedTree, WindowTask};
 use crate::wake::WakeSignal;
 
@@ -89,10 +91,14 @@ struct State {
     /// Calls GPUI from [`Shim::should_terminate`], where the platform gives no context.
     gpui: Option<AsyncApp>,
     failure: Option<StartFailure>,
+    /// The images that GPUI cannot show, and that Scala knows about.
+    failed_images: HashSet<ImageId>,
     #[cfg(any(test, feature = "drawn-texts"))]
     drawn_texts: Vec<String>,
     #[cfg(any(test, feature = "drawn-texts"))]
     drawn_focus: Option<NodeId>,
+    #[cfg(any(test, feature = "drawn-texts"))]
+    drawn_images: HashSet<ImageId>,
     #[cfg(any(test, feature = "test-support"))]
     wake_count: u32,
 }
@@ -346,6 +352,10 @@ impl Shim {
             }
             WindowTask::Focus { id } => self.focus(id, cx),
             WindowTask::Quit => close(self.handles(|_| true), cx),
+            WindowTask::ReleaseImage { id, source } => {
+                self.state.borrow_mut().failed_images.remove(&id);
+                images::release(id, source, cx);
+            }
             WindowTask::Ask => {
                 if let Some(window) = self.handles(|_| true).first() {
                     let _ = window.update(cx, |_view, window, cx| self.ask(window, cx));
@@ -631,6 +641,16 @@ impl Shim {
         self.state.borrow().drawn_focus
     }
 
+    /// The images of the last frame that are ready, in the order of their IDs.
+    #[cfg(any(test, feature = "drawn-texts"))]
+    pub fn drawn_images(&self) -> Vec<u64> {
+        let mut images: Vec<u64> = (self.state.borrow().drawn_images.iter())
+            .map(|id| id.0)
+            .collect();
+        images.sort_unstable();
+        images
+    }
+
     /// The number of calls of `on_wake`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn wake_count(&self) -> u32 {
@@ -683,15 +703,15 @@ impl RootView {
         let shim = self.shim.clone();
         let handle = {
             let state = shim.state.borrow();
-            match state.tree.node(node) {
-                // A later batch can have changed the node.
-                Some(Node::Div(div)) if div.is_focusable() => {
-                    let handle = self.handles.focus(node, div.focusability, cx);
+            // A later batch can have changed the node.
+            match state.tree.node(node).and_then(Node::frame) {
+                Some(frame) if frame.is_focusable() => {
+                    let handle = self.handles.focus(node, frame.focusability, cx);
                     // The node can be new, and it must not miss its first event.
                     self.subscribe(&state.tree, window, cx);
                     Some(handle)
                 }
-                Some(Node::Div(_) | Node::Text(_)) | None => None,
+                Some(_) | None => None,
             }
         };
         if let Some(handle) = handle {
@@ -792,6 +812,8 @@ impl Render for RootView {
         {
             let mut state = shim.state.borrow_mut();
             state.drawn_texts = drawn.texts;
+            // The images come later, when GPUI paints.
+            state.drawn_images.clear();
             state.drawn_focus = self.handles.focused(window);
         }
         root.unwrap_or_else(|| div().into_any_element())
@@ -814,7 +836,30 @@ impl EventSink for Rc<Shim> {
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
-            | Event::CloseDelayed => self.send(event, cx),
+            | Event::CloseDelayed
+            | Event::ImageFailed { .. } => self.send(event, cx),
+        }
+    }
+
+    fn image_drawn(&self, id: ImageId, result: Result<(), &str>, cx: &mut App) {
+        let mut state = self.state.borrow_mut();
+        match result {
+            Ok(()) => {
+                #[cfg(any(test, feature = "drawn-texts"))]
+                state.drawn_images.insert(id);
+            }
+            Err(message) => {
+                // GPUI tries again in each frame, and Scala gets the problem one time.
+                if state.failed_images.insert(id) {
+                    let event = Event::ImageFailed {
+                        id,
+                        message: message.to_owned(),
+                    };
+                    let shim = self.clone();
+                    // GPUI draws now, and Scala can change the tree.
+                    cx.defer(move |cx| shim.send(event, cx));
+                }
+            }
         }
     }
 }

@@ -3,7 +3,7 @@ package gpui4s.runtime
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{FocusHandle, Key}
+import gpui4s.core.{FocusHandle, ImageSource, Key}
 import gpui4s.protocol.*
 
 /** The function of an app that threw an exception. */
@@ -90,6 +90,11 @@ enum RuntimeError {
   /** `Cmd.focus` got a handle that no element has, for example because `view` does not show the element now. */
   case FocusTargetNotFound(handle: FocusHandle)
 
+  /** An image cannot show, for example because its bytes are broken or its address does not answer. Its elements stay
+    * empty. It comes one time, and again only when the image went away and came back.
+    */
+  case ImageFailed(source: ImageSource, message: String)
+
   /** An effect of `Cmd.effect` failed. */
   case EffectFailed(cause: Throwable)
 }
@@ -113,6 +118,10 @@ object RuntimeError {
         s"2 or more children of the node ${parent.show} have the key ${key.show}. Only the first one keeps it"
       case RuntimeError.FocusTargetNotFound(handle) =>
         s"No element has the focus handle ${handle.key.show}, so the focus does not change"
+      case RuntimeError.ImageFailed(ImageSource.Bytes(format, bytes), message) =>
+        s"The ${format.show} image with ${bytes.length.show} bytes cannot show: $message"
+      case RuntimeError.ImageFailed(ImageSource.Uri(address), message) =>
+        s"The image $address cannot show: $message"
       case RuntimeError.EffectFailed(cause) => s"An effect failed: ${cause.toString}"
     }
   }

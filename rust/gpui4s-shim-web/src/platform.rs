@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -43,6 +44,7 @@ pub fn start(
     ));
     let on_problem = Rc::new(on_problem);
     let launched = Rc::new(Cell::new(false));
+    let http_client = Arc::new(platform.fetch_http_client());
     let handle = Application::with_platform(platform.clone()).run_embedded({
         let (launched, on_problem) = (launched.clone(), on_problem.clone());
         move |cx| {
@@ -50,6 +52,8 @@ pub fn start(
             // GPUI cannot quit in a browser, and only prints a warning.
             cx.set_quit_mode(QuitMode::Explicit);
             cx.set_prompt_builder(draw_question);
+            // It loads the images with an address.
+            cx.set_http_client(http_client);
             match load(font, cx) {
                 Ok(()) => on_ready(cx),
                 Err(reason) => on_problem(StartProblem::FontNotLoaded(reason), cx),

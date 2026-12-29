@@ -1,20 +1,22 @@
 //! Builds GPUI elements from the retained tree.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    KeyUpEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Point, ScrollEvent,
-    SharedString, Size, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    canvas, div,
+    AnyElement, App, Bounds, ClickEvent, Element, ElementId, GlobalElementId, ImageCacheError,
+    InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, LayoutId,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Point, ScrollEvent, SharedString,
+    Size, StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, Window, canvas, div,
+    img,
 };
 
 use crate::handles::{Handles, Scroller, scroll_into_view};
+use crate::images::{ImageLoader, ImageRequest, paint_svg};
 use crate::protocol::{
     AbsoluteLength, AlignContent, AlignItems, ClickCount, ClickSource, Color, CursorStyle,
-    DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, KeyPress,
-    Keystroke, Length, Lines, Listeners, Modifiers, MouseButton, NodeId, Overflow, Pixels,
-    Position, ScrollDelta, StyleProperty,
+    DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, ImageColors,
+    ImageId, ImageSource, KeyPress, Keystroke, Length, Lines, Listeners, Modifiers, MouseButton,
+    NodeId, ObjectFit, Overflow, Pixels, Position, ScrollDelta, StyleProperty,
 };
-use crate::tree::{DivNode, Node, RetainedTree, StyleTable};
+use crate::tree::{Frame, ImgNode, Node, RetainedTree, StyleTable, SvgNode};
 
 /// The number of levels that the shim draws. The root of a window is level 1.
 ///
@@ -36,6 +38,9 @@ pub(crate) struct Drawn {
 /// Gets the events of the nodes. GPUI keeps the copies of it until the next frame.
 pub(crate) trait EventSink: Clone + 'static {
     fn emit(&self, event: Event, window: &Window, cx: &mut App);
+
+    /// GPUI drew the image, or it cannot do so. It comes for each frame.
+    fn image_drawn(&self, id: ImageId, result: Result<(), &str>, cx: &mut App);
 }
 
 /// A transparent layer over all elements of a window. The mouse does not reach what is below it.
@@ -96,7 +101,7 @@ struct Builder<'a, S> {
 
 struct Built {
     element: AnyElement,
-    /// GPUI keeps state for this element or for one below it. `DivNode::has_state` has the kinds of
+    /// GPUI keeps state for this element or for one below it. `Frame::has_state` has the kinds of
     /// state. Each new kind must set it too.
     has_state: bool,
 }
@@ -126,46 +131,129 @@ impl<S: EventSink> Builder<'_, S> {
                     has_state: false,
                 })
             }
+            Node::Img(node) => Some(self.img(id, node)),
+            Node::Svg(node) => Some(self.svg(id, node)),
             Node::Div(node) => {
+                let frame = &node.frame;
                 let mut element = div();
-                refine(element.style(), &node.styles.base);
-                let mut has_state = node.has_state;
+                refine(element.style(), &frame.styles.base);
+                let mut has_state = frame.has_state;
                 for &child in &node.children {
                     if let Some(child) = self.build(child, level + 1, None) {
                         has_state |= child.has_state;
                         element = element.child(child.element);
                     }
                 }
-                let mut element = element
-                    .children(self.reveal_element(id, node))
+                let element = element
+                    .children(self.reveal_element(id, frame))
                     .children(layer.map(InputLayer::into_element));
-                listen(&mut element, id, node.listeners, self.sink);
-                // Only a build with `test-support` keeps the selector.
-                let element = element.debug_selector(|| debug_selector(id));
-                let element = if has_state {
-                    self.with_state(element.id(element_id(id)), id, node)
-                        .into_any_element()
-                } else {
-                    element.into_any_element()
-                };
-                Some(Built { element, has_state })
+                Some(self.finish(element, id, frame, has_state))
             }
         }
     }
 
+    /// Adds the listeners, and what needs state in GPUI.
+    fn finish<E>(&mut self, mut element: E, id: NodeId, frame: &Frame, has_state: bool) -> Built
+    where
+        E: InteractiveElement + Styled + Element,
+    {
+        listen(&mut element, id, frame.listeners, self.sink);
+        // Only a build with `test-support` keeps the selector.
+        let element = element.debug_selector(|| debug_selector(id));
+        let element = if has_state {
+            self.with_state(element.id(element_id(id)), id, frame)
+                .into_any_element()
+        } else {
+            element.into_any_element()
+        };
+        Built { element, has_state }
+    }
+
+    /// The image with this ID. It is `None` when Scala gave the node no image, or removed it.
+    fn request(&self, image: Option<ImageId>) -> Option<ImageRequest> {
+        let id = image?;
+        let source = self.tree.image(id)?.clone();
+        Some(ImageRequest { id, source })
+    }
+
+    /// While GPUI loads the image, and when it cannot show it, the element is empty. GPUI draws the
+    /// window again after the load.
+    fn img(&mut self, id: NodeId, node: &ImgNode) -> Built {
+        let request = self.request(node.image);
+        let sink = self.sink.clone();
+        let mut element = img(move |window: &mut Window, cx: &mut App| {
+            let request = request.as_ref()?;
+            let loaded = window.use_asset::<ImageLoader>(request, cx)?;
+            let result = loaded.as_ref().map(|_| ()).map_err(SharedString::as_ref);
+            sink.image_drawn(request.id, result, cx);
+            Some(loaded.map_err(ImageCacheError::Asset))
+        })
+        .object_fit(match node.style.object_fit {
+            ObjectFit::Fill => gpui::ObjectFit::Fill,
+            ObjectFit::Contain => gpui::ObjectFit::Contain,
+            ObjectFit::Cover => gpui::ObjectFit::Cover,
+            ObjectFit::ScaleDown => gpui::ObjectFit::ScaleDown,
+            ObjectFit::None => gpui::ObjectFit::None,
+        })
+        .grayscale(match node.style.colors {
+            ImageColors::Original => false,
+            ImageColors::Grayscale => true,
+        });
+        refine(element.style(), &node.frame.styles.base);
+        let mut built = self.finish(element, id, &node.frame, node.frame.has_state);
+        // An image has no children, so the invisible element goes around it.
+        if let Some((_, scrollers)) = self.reveal.take_if(|(node, _)| *node == id) {
+            let element = built.element;
+            built.element = Revealed { element, scrollers }.into_any_element();
+        }
+        built
+    }
+
+    /// The shape fills the element. An element with no size shows nothing, as in GPUI.
+    fn svg(&mut self, id: NodeId, node: &SvgNode) -> Built {
+        let shape = self.request(node.image).and_then(|request| {
+            let ImageSource::Bytes { bytes, .. } = request.source else {
+                return None;
+            };
+            let sink = self.sink.clone();
+            let paint =
+                move |bounds: Bounds<gpui::Pixels>, _: (), window: &mut Window, cx: &mut App| {
+                    // GPUI gives an error for an empty element, and that is no problem of the image.
+                    if !bounds.is_empty() {
+                        let result = paint_svg(request.id, &bytes, bounds, window, cx);
+                        sink.image_drawn(
+                            request.id,
+                            result.as_ref().map(|_| ()).map_err(String::as_str),
+                            cx,
+                        );
+                    }
+                };
+            Some(
+                canvas(|_, _, _| (), paint)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        });
+        let mut element = div();
+        refine(element.style(), &node.frame.styles.base);
+        let element = element
+            .children(shape)
+            .children(self.reveal_element(id, &node.frame));
+        self.finish(element, id, &node.frame, node.frame.has_state)
+    }
+
     /// An invisible child with the size of the node. GPUI tells it where it is, and it then scrolls
     /// the node into view. The next frame shows the result.
-    fn reveal_element(&mut self, id: NodeId, node: &DivNode) -> Option<AnyElement> {
+    fn reveal_element(&mut self, id: NodeId, frame: &Frame) -> Option<AnyElement> {
         let (_, scrollers) = self.reveal.take_if(|(node, _)| *node == id)?;
-        let border = focused_border(node);
+        let border = focused_border(frame);
         let element = canvas(
             move |bounds, window, cx| {
                 // The child is inside the border.
                 let border = border.map(|width| width.to_pixels(window.rem_size()));
-                if scroll_into_view(bounds.extend(border), &scrollers) {
-                    // GPUI ignores a request for a new frame while it draws.
-                    window.defer(cx, |window, _cx| window.refresh());
-                }
+                reveal(bounds.extend(border), &scrollers, window, cx);
             },
             |_, _, _, _| {},
         );
@@ -182,12 +270,12 @@ impl<S: EventSink> Builder<'_, S> {
 
     /// Adds what needs state in GPUI: clicks, the hover event, the scroll offset, the focus, and the
     /// styles of the states.
-    fn with_state(
+    fn with_state<E: StatefulInteractiveElement>(
         &mut self,
-        mut element: Stateful<Div>,
+        mut element: E,
         id: NodeId,
-        node: &DivNode,
-    ) -> Stateful<Div> {
+        node: &Frame,
+    ) -> E {
         let styles = &node.styles;
         if node.listeners.contains(EventKind::Click) {
             let sink = self.sink.clone();
@@ -237,8 +325,75 @@ impl<S: EventSink> Builder<'_, S> {
     }
 }
 
+fn reveal(bounds: Bounds<gpui::Pixels>, scrollers: &[Scroller], window: &mut Window, cx: &mut App) {
+    if scroll_into_view(bounds, scrollers) {
+        // GPUI ignores a request for a new frame while it draws.
+        window.defer(cx, |window, _cx| window.refresh());
+    }
+}
+
+/// An invisible element around an image that must come into view. It changes nothing in the layout.
+struct Revealed {
+    element: AnyElement,
+    scrollers: Vec<Scroller>,
+}
+
+impl Element for Revealed {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<gpui::Pixels>,
+        _layout: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.prepaint(window, cx);
+        reveal(bounds, &self.scrollers, window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<gpui::Pixels>,
+        _layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+    }
+}
+
 /// Adds the listeners that need no state in GPUI.
-fn listen(element: &mut Div, id: NodeId, listeners: Listeners, sink: &impl EventSink) {
+fn listen(
+    element: &mut impl InteractiveElement,
+    id: NodeId,
+    listeners: Listeners,
+    sink: &impl EventSink,
+) {
     let interactivity = element.interactivity();
     if listeners.contains(EventKind::MouseDown) {
         let sink = sink.clone();
@@ -279,7 +434,7 @@ fn listen(element: &mut Div, id: NodeId, listeners: Listeners, sink: &impl Event
 }
 
 /// The border of a node while it has the focus.
-fn focused_border(node: &DivNode) -> gpui::Edges<gpui::AbsoluteLength> {
+fn focused_border(node: &Frame) -> gpui::Edges<gpui::AbsoluteLength> {
     let mut style = StyleRefinement::default();
     let styles = &node.styles;
     for properties in [

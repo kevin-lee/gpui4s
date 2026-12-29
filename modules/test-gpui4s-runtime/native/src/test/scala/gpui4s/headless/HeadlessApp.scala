@@ -1,8 +1,8 @@
 package gpui4s.headless
 
 import cats.syntax.all.*
-import gpui4s.core.KeyPress
-import gpui4s.protocol.{EventKind, NodeId}
+import gpui4s.core.{ImageSource, KeyPress}
+import gpui4s.protocol.{EventKind, ImageId, NodeId}
 import gpui4s.runtime.{BackendError, NativeBackend, StartError, UnsafeRun}
 import gpui4s.testkit.ReferenceNode
 import gpui4s.ui.AppEntry
@@ -100,7 +100,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
         nodes.get(id) match {
           case Some(ReferenceNode.Text(text)) => text.some
           case Some(ReferenceNode.Div(_, _, _, children)) => go(children.toList ::: rest)
-          case None => go(rest)
+          case Some(ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None => go(rest)
         }
     }
     go(focused.toList)
@@ -110,13 +110,42 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
   def nextFrame(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.nextFrame())
 
   /** Where the window shows the node with this label. */
-  def bounds(label: String): Option[HeadlessApp.Bounds] = nodeOf(label).flatMap { node =>
+  def bounds(label: String): Option[HeadlessApp.Bounds] = nodeOf(label).flatMap(boundsOf)
+
+  def boundsOf(node: NodeId): Option[HeadlessApp.Bounds] = {
     val out = stackalloc[CFloat](4)
     Option.when(ShimTestC.bounds(node.value, out) === 0)(HeadlessApp.Bounds(out(0), out(1), out(2), out(3)))
   }
 
   /** The texts of the last frame, from the root down. */
   def drawnTexts: List[String] = HeadlessBackend.drawnTexts
+
+  /** The nodes that show an image, in the order of their IDs. */
+  def imageNodes: List[NodeId] = backend
+    .referenceTree
+    .nodes
+    .toList
+    .collect {
+      case (id, ReferenceNode.Img(_, _, _, _, _)) => id
+      case (id, ReferenceNode.Svg(_, _, _, _)) => id
+    }
+    .sortBy(_.value)
+
+  /** The images that the shim has now. */
+  def images: Map[ImageId, ImageSource] = backend.referenceTree.images
+
+  /** The images that the last frame drew. */
+  def drawnImages: Set[ImageSource] =
+    NativeBackend
+      .readText(ShimTestC.drawnImages(_, _))
+      .split("\n")
+      .toList
+      .flatMap(_.toLongOption)
+      .flatMap(id => images.get(ImageId(id)))
+      .toSet
+
+  /** If GPUI has the decoded pixels of the image. */
+  def hasInMemory(image: ImageId): Boolean = ShimTestC.hasImage(image.value) === 1
 
   /** The number of times that the shim called `onWake`. */
   def wakeCount: Int = ShimTestC.wakeCount().toInt

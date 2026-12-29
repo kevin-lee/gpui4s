@@ -40,6 +40,14 @@ fn one_of<A: Copy + std::fmt::Debug + 'static>(values: &'static [A]) -> impl Str
 arbitrary! {
     NodeId => any::<u64>().prop_map(NodeId);
     WindowId => any::<u64>().prop_map(WindowId);
+    ImageId => any::<u64>().prop_map(ImageId);
+    ImageStyle => (one_of(ObjectFit::ALL), one_of(ImageColors::ALL))
+        .prop_map(|(object_fit, colors)| ImageStyle { object_fit, colors });
+    ImageSource => prop_oneof![
+        (one_of(ImageFormat::ALL), vec(any::<u8>(), 0..40))
+            .prop_map(|(format, bytes)| ImageSource::Bytes { format, bytes: bytes.into() }),
+        any::<String>().prop_map(|uri| ImageSource::Uri { uri: uri.into() }),
+    ];
     Pixels => any_finite().prop_map(|value| valid(Pixels::new(value)));
     Rems => any_finite().prop_map(|value| valid(Rems::new(value)));
     Fraction => any_finite().prop_map(|value| valid(Fraction::new(value)));
@@ -106,6 +114,12 @@ arbitrary! {
         any::<(NodeId, Focusability)>()
             .prop_map(|(id, focusability)| Command::SetFocusability { id, focusability }),
         any::<NodeId>().prop_map(|id| Command::FocusNode { id }),
+        any::<(NodeId, ImageId)>().prop_map(|(id, image)| Command::SetImage { id, image }),
+        any::<(NodeId, ImageStyle)>()
+            .prop_map(|(id, style)| Command::SetImageStyle { id, style }),
+        any::<(ImageId, ImageSource)>()
+            .prop_map(|(id, source)| Command::AddImage { id, source }),
+        any::<ImageId>().prop_map(|id| Command::RemoveImage { id }),
         any::<(WindowId, String, Pixels, Pixels, NodeId)>().prop_map(
             |(id, title, width, height, root_node)| Command::OpenWindow {
                 id,
@@ -185,6 +199,8 @@ arbitrary! {
             failure: StartFailure::FontNotLoaded { message },
         }),
         Just(Event::CloseDelayed),
+        any::<(ImageId, String)>()
+            .prop_map(|(id, message)| Event::ImageFailed { id, message }),
     ];
 }
 
@@ -257,7 +273,7 @@ proptest! {
     #[test]
     fn random_bytes_after_the_header_never_make_the_decoder_panic(
         count in 0_u32..4,
-        code in 0_u16..0x34,
+        code in 0_u16..0x42,
         payload in vec(any::<u8>(), 0..64),
         rest in vec(any::<u8>(), 0..32),
     ) {

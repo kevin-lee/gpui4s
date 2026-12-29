@@ -3,7 +3,7 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{CloseQuestion, Focusability, Pixels, WindowOptions}
+import gpui4s.core.{CloseQuestion, Focusability, ImageFormat, ImageSource, ImageStyle, Pixels, WindowOptions}
 import gpui4s.protocol.*
 
 import scala.annotation.tailrec
@@ -39,6 +39,11 @@ enum ReferenceError derives Eq, Show {
 
   /** `AskBeforeQuit` needs a question. */
   case NoCloseQuestion
+  case UnknownImage(id: ImageId)
+  case DuplicateImage(id: ImageId)
+
+  /** A node of the kind `Svg` needs the bytes of an SVG image. */
+  case NotSvg(id: ImageId)
 }
 object ReferenceError {
 
@@ -64,6 +69,9 @@ object ReferenceError {
       case ReferenceError.DuplicateWindow(id) => s"The window ${id.value.show} exists already"
       case ReferenceError.NotFocusable(id) => s"The node ${id.value.show} cannot have the focus"
       case ReferenceError.NoCloseQuestion => "No close question is set"
+      case ReferenceError.UnknownImage(id) => s"The image ${id.value.show} does not exist"
+      case ReferenceError.DuplicateImage(id) => s"The image ${id.value.show} exists already"
+      case ReferenceError.NotSvg(id) => s"The image ${id.value.show} does not have the bytes of an SVG"
     }
   }
 }
@@ -79,6 +87,23 @@ enum ReferenceNode {
     children: Vector[NodeId],
   )
   case Text(content: String)
+
+  /** @param image can be an image that is gone, and then the node shows an empty place */
+  case Img(
+    styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+    listeners: Set[EventKind],
+    focusability: Focusability,
+    image: Option[ImageId],
+    imageStyle: ImageStyle,
+  )
+
+  /** @param image as for `Img` */
+  case Svg(
+    styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+    listeners: Set[EventKind],
+    focusability: Focusability,
+    image: Option[ImageId],
+  )
 }
 
 final case class ReferenceWindow(title: String, width: Pixels, height: Pixels, root: NodeId) derives Eq, Show
@@ -99,6 +124,7 @@ final case class ReferenceTree(
   nodes: Map[NodeId, ReferenceNode],
   parents: Map[NodeId, NodeId],
   windows: Map[WindowId, ReferenceWindow],
+  images: Map[ImageId, ImageSource],
   closeQuestion: Option[CloseQuestion],
   app: AppState,
 )
@@ -106,7 +132,15 @@ object ReferenceTree {
 
   type Applied[A] = Either[ReferenceError, A]
 
-  val empty: ReferenceTree = ReferenceTree(Map.empty, Map.empty, Map.empty, none[CloseQuestion], AppState.Open)
+  val empty: ReferenceTree =
+    ReferenceTree(Map.empty, Map.empty, Map.empty, Map.empty, none[CloseQuestion], AppState.Open)
+
+  /** What each node has that is not a text. */
+  final private case class Frame(
+    styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+    listeners: Set[EventKind],
+    focusability: Focusability,
+  )
 
   extension (tree: ReferenceTree) {
 
@@ -127,6 +161,9 @@ object ReferenceTree {
         val node = kind match {
           case NodeKind.Div => ReferenceNode.Div(Map.empty, Set.empty, Focusability.NotFocusable, Vector.empty)
           case NodeKind.Text => ReferenceNode.Text("")
+          case NodeKind.Img =>
+            ReferenceNode.Img(Map.empty, Set.empty, Focusability.NotFocusable, none[ImageId], ImageStyle.default)
+          case NodeKind.Svg => ReferenceNode.Svg(Map.empty, Set.empty, Focusability.NotFocusable, none[ImageId])
         }
         Either.cond(!tree.nodes.contains(id), tree.put(id, node), ReferenceError.DuplicateNode(id))
 
@@ -170,35 +207,59 @@ object ReferenceTree {
       case Command.SetText(id, text) =>
         tree.node(id).flatMap {
           case ReferenceNode.Text(_) => tree.put(id, ReferenceNode.Text(text)).asRight
-          case ReferenceNode.Div(_, _, _, _) => ReferenceError.WrongKind(id, NodeKind.Text).asLeft
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) =>
+            ReferenceError.WrongKind(id, NodeKind.Text).asLeft
         }
 
       case Command.SetStyle(id, state, properties) =>
-        tree
-          .divNode(id)
-          .map { div =>
-            tree.put(
-              id,
-              div.withStyle(state, div.style(state) ++ properties.map(property => property.name -> property))
-            )
-          }
+        tree.changeFrame(id)(
+          _.changeStyle(state)(_ ++ properties.map(property => property.name -> property))
+        )
 
-      case Command.ClearStyle(id, state, names) =>
-        tree.divNode(id).map(div => tree.put(id, div.withStyle(state, div.style(state) -- names)))
+      case Command.ClearStyle(id, state, names) => tree.changeFrame(id)(_.changeStyle(state)(_ -- names))
 
-      case Command.SetListeners(id, events) =>
-        tree.divNode(id).map(div => tree.put(id, ReferenceNode.Div(div.styles, events, div.focusability, div.children)))
+      case Command.SetListeners(id, events) => tree.changeFrame(id)(_.copy(listeners = events))
 
-      case Command.SetFocusability(id, focusability) =>
-        tree
-          .divNode(id)
-          .map(div => tree.put(id, ReferenceNode.Div(div.styles, div.listeners, focusability, div.children)))
+      case Command.SetFocusability(id, focusability) => tree.changeFrame(id)(_.copy(focusability = focusability))
 
       // The focus is not a part of the tree, because the Tab key and a click change it with no command.
       case Command.FocusNode(id) =>
-        tree.divNode(id).flatMap { div =>
-          Either.cond(div.focusability =!= Focusability.NotFocusable, tree, ReferenceError.NotFocusable(id))
+        tree.frameOf(id).flatMap { frame =>
+          Either.cond(frame.focusability =!= Focusability.NotFocusable, tree, ReferenceError.NotFocusable(id))
         }
+
+      case Command.SetImage(id, image) =>
+        tree.node(id).flatMap {
+          case ReferenceNode.Img(styles, listeners, focusability, _, imageStyle) =>
+            tree
+              .image(image)
+              .map(_ => tree.put(id, ReferenceNode.Img(styles, listeners, focusability, image.some, imageStyle)))
+          case ReferenceNode.Svg(styles, listeners, focusability, _) =>
+            tree.image(image).flatMap {
+              case ImageSource.Bytes(ImageFormat.Svg, _) =>
+                tree.put(id, ReferenceNode.Svg(styles, listeners, focusability, image.some)).asRight
+              case ImageSource.Bytes(_, _) | ImageSource.Uri(_) => ReferenceError.NotSvg(image).asLeft
+            }
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) =>
+            ReferenceError.WrongKind(id, NodeKind.Img).asLeft
+        }
+
+      case Command.SetImageStyle(id, style) =>
+        tree.node(id).flatMap {
+          case ReferenceNode.Img(styles, listeners, focusability, image, _) =>
+            tree.put(id, ReferenceNode.Img(styles, listeners, focusability, image, style)).asRight
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Svg(_, _, _, _) =>
+            ReferenceError.WrongKind(id, NodeKind.Img).asLeft
+        }
+
+      case Command.AddImage(id, source) =>
+        Either.cond(
+          !tree.images.contains(id),
+          tree.copy(images = tree.images.updated(id, source)),
+          ReferenceError.DuplicateImage(id),
+        )
+
+      case Command.RemoveImage(id) => tree.image(id).map(_ => tree.copy(images = tree.images - id))
 
       case Command.OpenWindow(id, WindowOptions(title, width, height), root) =>
         for {
@@ -223,23 +284,24 @@ object ReferenceTree {
     }
 
     /** The commands that make this tree from an empty one, in one fixed order. The retained tree of the Rust shim has
-      * the same function, so a test compares the 2 trees with it.
+      * the same function, so a test compares the 2 trees with it. An image of a node that is gone does not show in them.
       */
     def toCommands: List[Command] = {
       val nodes    = tree.nodes.toList.sortBy { case (id, _) => id.value }
+      val images   = tree.images.toList.sortBy { case (id, _) => id.value }.map {
+        case (id, source) => Command.AddImage(id, source)
+      }
       val content  = nodes.flatMap {
         case (id, ReferenceNode.Text(text)) => List(Command.CreateNode(id, NodeKind.Text), Command.SetText(id, text))
-        case (id, div @ ReferenceNode.Div(_, listeners, focusability, _)) =>
-          val styles = StyleState
-            .values
-            .toList
-            .filter(state => state === StyleState.Base || div.styles.contains(state))
-            .map(state => Command.SetStyle(id, state, div.style(state).values.toList.sortBy(_.name.ordinal)))
-          val focus  = focusability match {
-            case Focusability.NotFocusable => List.empty
-            case Focusability.Focusable | Focusability.TabStop(_) => List(Command.SetFocusability(id, focusability))
-          }
-          Command.CreateNode(id, NodeKind.Div) :: styles ::: Command.SetListeners(id, listeners) :: focus
+        case (id, ReferenceNode.Div(styles, listeners, focusability, _)) =>
+          Command.CreateNode(id, NodeKind.Div) :: Frame(styles, listeners, focusability).commandsOf(id)
+        case (id, ReferenceNode.Img(styles, listeners, focusability, image, imageStyle)) =>
+          val style = if (imageStyle === ImageStyle.default) List.empty else List(Command.SetImageStyle(id, imageStyle))
+          Command.CreateNode(id, NodeKind.Img) ::
+            Frame(styles, listeners, focusability).commandsOf(id) ::: tree.setImage(id, image) ::: style
+        case (id, ReferenceNode.Svg(styles, listeners, focusability, image)) =>
+          Command.CreateNode(id, NodeKind.Svg) ::
+            Frame(styles, listeners, focusability).commandsOf(id) ::: tree.setImage(id, image)
       }
       val children = nodes.flatMap {
         case (parent, _) =>
@@ -256,7 +318,7 @@ object ReferenceTree {
         case AppState.Open => List.empty
         case AppState.Quit => List(Command.Quit)
       }
-      content ::: children ::: windows ::: question ::: quit
+      images ::: content ::: children ::: windows ::: question ::: quit
     }
 
     private def put(id: NodeId, node: ReferenceNode): ReferenceTree = tree.copy(nodes = tree.nodes.updated(id, node))
@@ -266,8 +328,39 @@ object ReferenceTree {
 
     private def divNode(id: NodeId): Applied[ReferenceNode.Div] = tree.node(id).flatMap {
       case div @ ReferenceNode.Div(_, _, _, _) => div.asRight
+      case ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) =>
+        ReferenceError.WrongKind(id, NodeKind.Div).asLeft
+    }
+
+    private def frameOf(id: NodeId): Applied[Frame] = tree.node(id).flatMap {
+      case ReferenceNode.Div(styles, listeners, focusability, _) => Frame(styles, listeners, focusability).asRight
+      case ReferenceNode.Img(styles, listeners, focusability, _, _) => Frame(styles, listeners, focusability).asRight
+      case ReferenceNode.Svg(styles, listeners, focusability, _) => Frame(styles, listeners, focusability).asRight
       case ReferenceNode.Text(_) => ReferenceError.WrongKind(id, NodeKind.Div).asLeft
     }
+
+    private def changeFrame(id: NodeId)(change: Frame => Frame): Applied[ReferenceTree] =
+      for {
+        frame <- tree.frameOf(id).map(change)
+        node  <- tree.node(id)
+      } yield tree.put(
+        id,
+        node match {
+          case ReferenceNode.Div(_, _, _, children) =>
+            ReferenceNode.Div(frame.styles, frame.listeners, frame.focusability, children)
+          case ReferenceNode.Img(_, _, _, image, imageStyle) =>
+            ReferenceNode.Img(frame.styles, frame.listeners, frame.focusability, image, imageStyle)
+          case ReferenceNode.Svg(_, _, _, image) =>
+            ReferenceNode.Svg(frame.styles, frame.listeners, frame.focusability, image)
+          case ReferenceNode.Text(_) => node
+        },
+      )
+
+    private def image(id: ImageId): Applied[ImageSource] =
+      tree.images.get(id).toRight(ReferenceError.UnknownImage(id))
+
+    private def setImage(id: NodeId, image: Option[ImageId]): List[Command] =
+      image.filter(tree.images.contains).map(Command.SetImage(id, _)).toList
 
     private def window(id: WindowId): Applied[ReferenceWindow] =
       tree.windows.get(id).toRight(ReferenceError.UnknownWindow(id))
@@ -294,7 +387,8 @@ object ReferenceTree {
 
     private def childrenOf(id: NodeId): Vector[NodeId] = tree.nodes.get(id) match {
       case Some(ReferenceNode.Div(_, _, _, children)) => children
-      case Some(ReferenceNode.Text(_)) | None => Vector.empty
+      case Some(ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None =>
+        Vector.empty
     }
 
     /** The given nodes and all nodes below them. */
@@ -308,13 +402,30 @@ object ReferenceTree {
   extension (div: ReferenceNode.Div) {
     private def withChildren(children: Vector[NodeId]): ReferenceNode =
       ReferenceNode.Div(div.styles, div.listeners, div.focusability, children)
+  }
 
+  extension (frame: Frame) {
     private def style(state: StyleState): Map[StylePropertyName, StyleProperty] =
-      div.styles.getOrElse(state, Map.empty)
+      frame.styles.getOrElse(state, Map.empty)
 
-    private def withStyle(state: StyleState, style: Map[StylePropertyName, StyleProperty]): ReferenceNode = {
-      val styles = if (style.isEmpty) div.styles - state else div.styles.updated(state, style)
-      ReferenceNode.Div(styles, div.listeners, div.focusability, div.children)
+    private def changeStyle(state: StyleState)(
+      change: Map[StylePropertyName, StyleProperty] => Map[StylePropertyName, StyleProperty]
+    ): Frame = {
+      val style = change(frame.style(state))
+      frame.copy(styles = if (style.isEmpty) frame.styles - state else frame.styles.updated(state, style))
+    }
+
+    private def commandsOf(id: NodeId): List[Command] = {
+      val styles = StyleState
+        .values
+        .toList
+        .filter(state => state === StyleState.Base || frame.styles.contains(state))
+        .map(state => Command.SetStyle(id, state, frame.style(state).values.toList.sortBy(_.name.ordinal)))
+      val focus  = frame.focusability match {
+        case Focusability.NotFocusable => List.empty
+        case Focusability.Focusable | Focusability.TabStop(_) => List(Command.SetFocusability(id, frame.focusability))
+      }
+      styles ::: Command.SetListeners(id, frame.listeners) :: focus
     }
   }
 

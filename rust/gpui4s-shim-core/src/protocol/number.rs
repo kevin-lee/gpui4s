@@ -10,6 +10,10 @@ pub struct NodeId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WindowId(pub u64);
 
+/// The ID of an image. Scala makes it, and never uses it again for a different image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageId(pub u64);
+
 macro_rules! id_codec {
     ($($name:ident),*) => {$(
         impl Read for $name {
@@ -26,7 +30,7 @@ macro_rules! id_codec {
     )*};
 }
 
-id_codec!(NodeId, WindowId);
+id_codec!(NodeId, WindowId, ImageId);
 
 /// Makes a type for the `f32` values that `$accepts` accepts. NaN and infinity are never valid.
 macro_rules! finite_number {

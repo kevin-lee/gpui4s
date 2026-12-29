@@ -26,6 +26,10 @@ pub enum CodeKind {
     KeyPress,
     KeyChar,
     StartFailure,
+    ImageSource,
+    ImageFormat,
+    ObjectFit,
+    ImageColors,
 }
 
 /// The part of a message that has a number with limits.

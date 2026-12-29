@@ -92,19 +92,24 @@ object FixtureSpec extends Properties {
     List(Command.SetStyle(node(1), StyleState.Base, properties.toList))
 
   private lazy val commandCases: List[(String, List[Command])] = List(
-    "empty-batch"      -> List.empty,
-    "create-node"      -> List(Command.CreateNode(node(1), NodeKind.Div), Command.CreateNode(node(2), NodeKind.Text)),
-    "remove-node"      -> List(Command.RemoveNode(node(3))),
-    "insert-child"     -> List(Command.InsertChild(node(1), index(5), node(2))),
-    "move-child"       -> List(Command.MoveChild(node(1), index(2), index(0))),
-    "remove-child"     -> List(Command.RemoveChild(node(1), node(2))),
-    "set-text"         -> List(
+    "empty-batch"               -> List.empty,
+    "create-node"               -> List(
+      Command.CreateNode(node(1), NodeKind.Div),
+      Command.CreateNode(node(2), NodeKind.Text),
+      Command.CreateNode(node(3), NodeKind.Img),
+      Command.CreateNode(node(4), NodeKind.Svg),
+    ),
+    "remove-node"               -> List(Command.RemoveNode(node(3))),
+    "insert-child"              -> List(Command.InsertChild(node(1), index(5), node(2))),
+    "move-child"                -> List(Command.MoveChild(node(1), index(2), index(0))),
+    "remove-child"              -> List(Command.RemoveChild(node(1), node(2))),
+    "set-text"                  -> List(
       Command.SetText(node(2), "Hello, gpui4s"),
       Command.SetText(node(2), ""),
       Command.SetText(node(2), "é 한글 😀 \u0000 end"),
     ),
-    "set-style-empty"  -> setStyle(),
-    "set-style-layout" -> setStyle(
+    "set-style-empty"           -> setStyle(),
+    "set-style-layout"          -> setStyle(
       StyleProperty.Display(Display.Block),
       StyleProperty.Display(Display.Flex),
       StyleProperty.Display(Display.None),
@@ -211,6 +216,27 @@ object FixtureSpec extends Properties {
       Focusability.TabStop(Int.MinValue),
     ).map(Command.SetFocusability(node(1), _)),
     "focus-node"                -> List(Command.FocusNode(node(1))),
+    "set-image"                 -> List(Command.SetImage(node(3), ImageId(9L))),
+    "set-image-style"           -> (for {
+      objectFit <- ObjectFit.values.toList
+      colors    <- ImageColors.values.toList
+    } yield Command.SetImageStyle(node(3), ImageStyle(objectFit, colors))),
+    "add-image"                 -> (
+      ImageFormat
+        .values
+        .toList
+        .zipWithIndex
+        .map {
+          case (format, code) =>
+            val bytes = Array[Byte](0, 0x7f, 0x80.toByte, 0xff.toByte, code.toByte)
+            ImageSource.bytes(format, ImageBytes(bytes))
+        } ::: List(
+        ImageSource.bytes(ImageFormat.Png, ImageBytes(Array.empty[Byte])),
+        ImageSource.uri("https://example.com/그림.png"),
+        ImageSource.uri(""),
+      )
+    ).map(Command.AddImage(ImageId(9L), _)),
+    "remove-image"              -> List(Command.RemoveImage(ImageId(-1L))),
     "open-window"               -> List(
       Command.OpenWindow(window(1), WindowOptions("Counter 카운터", Pixels(480f), Pixels(320f)), node(7))
     ),
@@ -306,6 +332,7 @@ object FixtureSpec extends Properties {
       Event.StartFailed(StartFailure.FontNotLoaded("not a font: 글꼴")),
     ),
     "close-delayed"    -> List(Event.CloseDelayed),
+    "image-failed"     -> List(Event.ImageFailed(ImageId(9L), "not an image: 그림")),
     "several-messages" -> List(
       Event.WindowOpened(window(1)),
       click(ClickSource.Mouse, 3f, 4f, 1),
@@ -329,7 +356,7 @@ object FixtureSpec extends Properties {
     "string-length-too-large"     -> ProtocolError.LengthTooLarge(MaxU32, 1, 26),
     "invalid-utf8"                -> ProtocolError.InvalidUtf8(30),
     "cut-off-utf8"                -> ProtocolError.InvalidUtf8(30),
-    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 2L, 26),
+    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 4L, 26),
     "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 6L, 26),
     "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
     "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 43L, 31),
@@ -353,6 +380,11 @@ object FixtureSpec extends Properties {
     "unknown-listener"            -> ProtocolError.UnknownCode(CodeKind.Listeners, 0x80000000L, 26),
     "unknown-focusability"        -> ProtocolError.UnknownCode(CodeKind.Focusability, 3L, 26),
     "cut-off-tab-index"           -> ProtocolError.CutOff(4, 2, 27),
+    "unknown-object-fit"          -> ProtocolError.UnknownCode(CodeKind.ObjectFit, 5L, 26),
+    "unknown-image-colors"        -> ProtocolError.UnknownCode(CodeKind.ImageColors, 2L, 27),
+    "unknown-image-source"        -> ProtocolError.UnknownCode(CodeKind.ImageSource, 2L, 26),
+    "unknown-image-format"        -> ProtocolError.UnknownCode(CodeKind.ImageFormat, 9L, 27),
+    "image-length-too-large"      -> ProtocolError.LengthTooLarge(3L, 2, 28),
   )
 
   private lazy val brokenEventCases: List[(String, ProtocolError)] = List(

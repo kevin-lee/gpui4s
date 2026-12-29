@@ -13,6 +13,7 @@
 pub mod app;
 pub mod element;
 mod handles;
+mod images;
 pub mod protocol;
 pub mod question;
 pub mod tree;
