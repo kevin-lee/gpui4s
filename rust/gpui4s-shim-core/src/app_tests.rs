@@ -61,6 +61,13 @@ fn listen(id: u64) -> Command {
     }
 }
 
+fn stop_listening(id: u64) -> Command {
+    Command::SetListeners {
+        id: NodeId(id),
+        events: Listeners::new(&[]),
+    }
+}
+
 fn open(window: u64, root: u64) -> Command {
     Command::OpenWindow {
         id: WindowId(window),
@@ -157,6 +164,17 @@ impl Scala {
 
     fn events(&self) -> Vec<Event> {
         self.events.borrow().clone()
+    }
+
+    /// The nodes that got a click.
+    fn clicks(&self) -> Vec<NodeId> {
+        self.events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Click { node, .. } => Some(*node),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -269,14 +287,7 @@ fn clicks_when_changed_while_pressed(batch: &[Command], released: u64) -> Vec<No
     assert_ne!(before.1, after.1);
     assert!(app.release(NodeId(released)));
 
-    let clicks = scala
-        .events()
-        .iter()
-        .filter_map(|event| match event {
-            Event::Click { node, .. } => Some(*node),
-            _ => None,
-        })
-        .collect();
+    let clicks = scala.clicks();
     app.end();
     clicks
 }
@@ -317,6 +328,107 @@ fn a_node_that_was_created_again_has_no_gpui_state() {
     ];
 
     assert_eq!(clicks_when_changed_while_pressed(&created_again, 5), []);
+}
+
+enum Step {
+    Press(u64),
+    Release(u64),
+    Send(Command),
+}
+
+/// Does the steps in an app with 2 buttons, and gives the nodes that got a click. The button 3 is in
+/// the container 5, the container 5 and the button 4 are in the container 1.
+fn clicks_after(steps: Vec<Step>) -> Vec<NodeId> {
+    let mut commands = two_buttons();
+    commands.extend([
+        Command::RemoveChild {
+            parent: NodeId(1),
+            child: NodeId(3),
+        },
+        create(5, NodeKind::Div),
+        insert(5, 0, 3),
+        insert(1, 1, 5),
+    ]);
+    let scala = Scala::new(&commands, no_reaction);
+    let mut app = TestApp::launch(&scala.shim);
+    for step in steps {
+        match step {
+            Step::Press(id) => assert!(app.press(NodeId(id))),
+            Step::Release(id) => assert!(app.release(NodeId(id))),
+            Step::Send(command) => send(&scala, &app, &[command]),
+        }
+    }
+    let clicks = scala.clicks();
+    app.end();
+    clicks
+}
+
+#[test]
+fn a_child_keeps_its_gpui_state_when_a_container_gets_a_listener() {
+    for container in [1, 5] {
+        let clicks = clicks_after(vec![
+            Step::Press(3),
+            Step::Send(listen(container)),
+            Step::Release(3),
+        ]);
+        assert_eq!(clicks, [NodeId(3)], "the container {container}");
+    }
+}
+
+#[test]
+fn a_child_keeps_its_gpui_state_when_a_container_loses_its_listener() {
+    for container in [1, 5] {
+        let clicks = clicks_after(vec![
+            Step::Send(listen(container)),
+            Step::Press(3),
+            Step::Send(stop_listening(container)),
+            Step::Release(3),
+        ]);
+        assert_eq!(clicks, [NodeId(3)], "the container {container}");
+    }
+}
+
+#[test]
+fn a_node_that_lost_its_listener_sends_no_click() {
+    let clicks = clicks_after(vec![
+        Step::Send(stop_listening(3)),
+        Step::Press(3),
+        Step::Release(3),
+        Step::Press(4),
+        Step::Send(stop_listening(4)),
+        Step::Release(4),
+    ]);
+    assert_eq!(clicks, []);
+}
+
+/// GPUI ends a press only on a node with a listener. Without the click tracking that stays, the node
+/// would still be pressed when it gets its listener back.
+#[test]
+fn a_press_that_ended_without_a_listener_gives_no_later_click() {
+    for (node, pressed) in [(3, 3), (1, 3)] {
+        let clicks = clicks_after(vec![
+            Step::Send(stop_listening(3)),
+            Step::Send(listen(node)),
+            Step::Press(pressed),
+            Step::Send(stop_listening(node)),
+            Step::Release(pressed),
+            Step::Send(listen(node)),
+            // No press on the node before this release.
+            Step::Release(pressed),
+        ]);
+        assert_eq!(clicks, [], "the node {node}");
+    }
+}
+
+#[test]
+fn a_node_that_gets_its_listener_back_during_a_press_sends_the_click() {
+    let clicks = clicks_after(vec![
+        Step::Press(3),
+        Step::Send(stop_listening(3)),
+        Step::Send(listen(3)),
+        Step::Release(3),
+    ]);
+    assert_eq!(clicks, [NodeId(3)]);
 }
 
 #[test]

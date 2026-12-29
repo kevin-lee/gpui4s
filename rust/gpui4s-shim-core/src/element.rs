@@ -66,10 +66,24 @@ pub(crate) fn build_root(
     handlers: &impl ClickHandlers,
     drawn: &mut Drawn,
 ) -> Option<AnyElement> {
-    build(tree, root, 1, layer, handlers, drawn)
+    build(tree, root, 1, layer, handlers, drawn).map(|built| built.element)
+}
+
+struct Built {
+    element: AnyElement,
+    /// GPUI keeps state for this element or for one below it.
+    ///
+    /// Today the only state is a press. Each new kind, for example a scroll offset or the focus, must
+    /// set it too.
+    has_state: bool,
 }
 
 /// Builds the element of a node and of everything below it.
+///
+/// GPUI stores the state of an element under its ID and the IDs of all elements around it. So each
+/// element with state below it has an ID, also without a listener. Then a listener that comes or goes
+/// changes no ID around a state. An element with no state in it needs no ID, and an ID costs time in
+/// each frame.
 ///
 /// It is recursive, and [`MAX_DRAWN_LEVELS`] limits its depth.
 fn build(
@@ -79,7 +93,7 @@ fn build(
     layer: Option<InputLayer>,
     handlers: &impl ClickHandlers,
     drawn: &mut Drawn,
-) -> Option<AnyElement> {
+) -> Option<Built> {
     if level > MAX_DRAWN_LEVELS {
         drawn.too_deep = true;
         return None;
@@ -89,27 +103,40 @@ fn build(
             #[cfg(any(test, feature = "drawn-texts"))]
             drawn.texts.push(text.clone());
             // A text has no style. GPUI gives it the text style of the elements around it.
-            Some(SharedString::from(text.clone()).into_any_element())
+            Some(Built {
+                element: SharedString::from(text.clone()).into_any_element(),
+                has_state: false,
+            })
         }
         Node::Div(node) => {
             let mut element = div();
             for property in node.style.values() {
                 apply_style(element.style(), *property);
             }
+            let mut has_state = node.tracks_clicks;
             for &child in &node.children {
-                element = element.children(build(tree, child, level + 1, None, handlers, drawn));
+                if let Some(child) = build(tree, child, level + 1, None, handlers, drawn) {
+                    has_state |= child.has_state;
+                    element = element.child(child.element);
+                }
             }
             let element = element.children(layer.map(InputLayer::into_element));
             // Only a build with `test-support` keeps the selector.
             let element = element.debug_selector(|| debug_selector(id));
-            Some(if node.listeners.contains(EventKind::Click) {
-                element
-                    .id(element_id(id))
-                    .on_click(handlers.handler(id))
-                    .into_any_element()
-            } else {
+            let element = if !has_state {
                 element.into_any_element()
-            })
+            } else {
+                let element = element.id(element_id(id));
+                if node.listeners.contains(EventKind::Click) {
+                    element.on_click(handlers.handler(id)).into_any_element()
+                } else if node.tracks_clicks {
+                    // It only ends a press that started before the listener went away.
+                    element.on_click(|_, _, _| {}).into_any_element()
+                } else {
+                    element.into_any_element()
+                }
+            };
+            Some(Built { element, has_state })
         }
     }
 }
