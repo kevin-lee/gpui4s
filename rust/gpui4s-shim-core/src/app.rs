@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, EntityId, IntoElement, Render, TitlebarOptions, Window,
@@ -20,9 +21,13 @@ use crate::OnAppEnd;
 use crate::element::{ClickHandlers, Drawn, MAX_DRAWN_LEVELS, build, click_event};
 use crate::protocol::{Event, NodeId, StartFailure, WindowId, encode_events};
 use crate::tree::{BatchError, RetainedTree, WindowTask};
+use crate::wake::WakeSignal;
 
 /// The function that gets each batch of events. It must not panic.
 pub type OnEvent = Rc<dyn Fn(&[u8])>;
+
+/// The function that the shim calls after another thread finished work. It must not panic.
+pub type OnWake = Rc<dyn Fn()>;
 
 struct OpenWindow {
     id: WindowId,
@@ -44,23 +49,29 @@ struct State {
     failure: Option<StartFailure>,
     #[cfg(any(test, feature = "test-support"))]
     drawn_texts: Vec<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    wake_count: u32,
 }
 
 /// One running app. All functions run on the User Interface (UI) thread.
 pub struct Shim {
     state: RefCell<State>,
     on_event: OnEvent,
+    on_wake: OnWake,
     on_app_end: OnAppEnd,
+    wake_signal: Arc<WakeSignal>,
 }
 
 impl Shim {
     /// `on_app_end` gets the GPUI context one time, when the app has no window left. The front end
     /// must end the event loop there, in the way of its platform.
-    pub fn new(on_event: OnEvent, on_app_end: OnAppEnd) -> Rc<Self> {
+    pub fn new(on_event: OnEvent, on_wake: OnWake, on_app_end: OnAppEnd) -> Rc<Self> {
         Rc::new(Self {
             state: RefCell::default(),
             on_event,
+            on_wake,
             on_app_end,
+            wake_signal: Arc::new(WakeSignal::new()),
         })
     }
 
@@ -73,6 +84,12 @@ impl Shim {
         state.redraw |= changes.redraw;
         state.tasks.extend(changes.tasks);
         Ok(())
+    }
+
+    /// Other threads use it to wake this app. The front end must call `WakeSignal::end` before the
+    /// GPUI app goes away.
+    pub fn wake_signal(&self) -> &Arc<WakeSignal> {
+        &self.wake_signal
     }
 
     /// Why a window did not open, if that happened.
@@ -107,6 +124,22 @@ impl Shim {
             });
         })
         .detach();
+        let shim = self.clone();
+        cx.spawn(async move |cx| {
+            while shim.wake_signal.next().await {
+                cx.update(|cx| shim.woken(cx));
+            }
+        })
+        .detach();
+    }
+
+    fn woken(self: &Rc<Self>, cx: &mut App) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.state.borrow_mut().wake_count += 1;
+        }
+        (self.on_wake)();
+        self.after_callback(cx);
     }
 
     fn send(self: &Rc<Self>, event: Event, cx: &mut App) {
@@ -268,6 +301,7 @@ impl Shim {
             state.ended = true;
             std::mem::take(&mut state.windows)
         };
+        self.wake_signal.end();
         for window in windows {
             self.send(Event::WindowClosed { id: window.id }, cx);
         }
@@ -287,6 +321,7 @@ impl Shim {
             ends
         };
         if ends {
+            self.wake_signal.end();
             (self.on_app_end)(cx);
         }
     }
@@ -295,6 +330,12 @@ impl Shim {
     #[cfg(any(test, feature = "test-support"))]
     pub fn drawn_texts(&self) -> Vec<String> {
         self.state.borrow().drawn_texts.clone()
+    }
+
+    /// The number of calls of `on_wake`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wake_count(&self) -> u32 {
+        self.state.borrow().wake_count
     }
 
     /// The tree as a batch of commands ([`RetainedTree::to_commands`]).

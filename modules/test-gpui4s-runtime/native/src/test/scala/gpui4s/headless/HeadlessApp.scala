@@ -6,6 +6,7 @@ import gpui4s.runtime.{BackendError, NativeBackend, StartError, UnsafeRun}
 import gpui4s.testkit.ReferenceNode
 import gpui4s.ui.AppEntry
 
+import scala.annotation.tailrec
 import scala.scalanative.unsigned.*
 
 /** An app that runs in a GPUI test window. The functions do what a person does, and read what the window shows.
@@ -38,6 +39,18 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   /** The texts of the last frame, from the root down. */
   def drawnTexts: List[String] = HeadlessBackend.drawnTexts
+
+  /** The number of times that the shim called `onWake`. */
+  def wakeCount: Int = ShimTestC.wakeCount().toInt
+
+  /** Waits inside the shim, as a real app does between 2 events, until the window shows the texts.
+    * It gives `false` when no wake changes them in 10 seconds.
+    */
+  @tailrec
+  final def awaitTexts(expected: List[String]): Boolean =
+    if (drawnTexts === expected) true
+    else if (ShimTestC.waitForWakes((wakeCount + 1).toUInt, 10000.toUInt) === 0) awaitTexts(expected)
+    else drawnTexts === expected
 
   def title: String = NativeBackend.readText(ShimTestC.title(_, _))
 

@@ -48,7 +48,7 @@ pub unsafe extern "C" fn g4s_test_start(config: *const u8, len: usize) -> i32 {
         let config = unsafe { bytes_of(config, len) }?;
         ENDED.set(false);
         let shim = new_shim(config, Rc::new(|_cx| ENDED.set(true)))?;
-        SHIM.set(Some(shim.clone()));
+        set_running(&shim);
         TEST_APP.set(Some(TestApp::launch(&shim)));
         Ok(())
     })
@@ -80,6 +80,24 @@ pub extern "C" fn g4s_test_quit() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn g4s_test_has_ended() -> i32 {
     i32::from(ENDED.get())
+}
+
+/// Runs the app until the shim called `on_wake` `count` times since the start of the app. It waits for
+/// `timeout_millis` milliseconds at most, and then returns `G4S_ERR_INVALID_ARGUMENT`.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_wait_for_wakes(count: u32, timeout_millis: u32) -> i32 {
+    guard(|| {
+        let timeout = Duration::from_millis(u64::from(timeout_millis));
+        found(with_app(|app| {
+            app.run_until(|| g4s_test_wake_count() >= count, timeout)
+        })?)
+    })
+}
+
+/// The number of calls of `on_wake` since the start of the app.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_wake_count() -> u32 {
+    SHIM.with_borrow(|shim| shim.as_ref().map_or(0, |shim| shim.wake_count()))
 }
 
 /// Copies the texts of the last frame, with a line feed between them, and returns the full length.
@@ -131,7 +149,7 @@ fn end_app() {
     if let Some(app) = TEST_APP.take() {
         app.end();
     }
-    SHIM.set(None);
+    clear_running();
 }
 
 /// Ends the app of the calling thread. It does nothing when no app runs.

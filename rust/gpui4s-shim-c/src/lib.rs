@@ -3,11 +3,12 @@
 //! Rules of the design (sections 3.3 and 4.2) that this file follows:
 //!
 //! - Scala calls these functions only on the User Interface (UI) thread, and the shim calls Scala
-//!   only on that thread.
+//!   only on that thread. `g4s_wake` is the exception: each thread can call it.
 //! - The UI thread owns the state of the shim. It is in thread-local cells, with no lock. So a
-//!   thread that did not call `g4s_set_callbacks` has no callback and no app.
-//! - No pointer outlives a call. The shim copies what it needs, and keeps only the function pointer
-//!   of the callback.
+//!   thread that did not call `g4s_set_callbacks` has no callback and no app. Only the wake signals
+//!   are in a global list with a lock.
+//! - No pointer outlives a call. The shim copies what it needs, and keeps only the function pointers
+//!   of the callbacks.
 //! - The shim holds no borrow of its state while it calls Scala, so Scala can call `g4s_apply` from
 //!   inside `on_event`.
 //! - A Rust panic never crosses the boundary. Each function catches it and returns a status.
@@ -18,9 +19,11 @@ compile_error!("gpui4s-shim-c supports only macOS in step 4b of the design");
 use std::cell::{Cell, RefCell};
 use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui4s_shim_core::app::Shim;
 use gpui4s_shim_core::protocol::PROTOCOL_VERSION;
+use gpui4s_shim_core::wake::WakeSignal;
 use gpui4s_shim_core::{self as shim_core, OnAppEnd};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -64,8 +67,31 @@ enum Status {
 /// an exception into the shim, because the process then ends.
 pub type OnEvent = unsafe extern "C" fn(batch: *const u8, len: usize);
 
+/// The callback for finished work. The shim calls it on the UI thread after a call of `g4s_wake`.
+///
+/// Scala then reads its queue of finished effects. The callback must not throw an exception into the
+/// shim, because the process then ends.
+pub type OnWake = unsafe extern "C" fn();
+
+#[derive(Clone, Copy)]
+struct Callbacks {
+    on_event: OnEvent,
+    on_wake: OnWake,
+}
+
+/// The wake signal of each running app. An app process has one app. Several apps run only in tests,
+/// where each thread can have one, and `g4s_wake` then wakes all of them. A wake with no finished
+/// work does nothing in Scala.
+///
+/// No code calls Scala while it holds this lock.
+static WAKE_SIGNALS: Mutex<Vec<Arc<WakeSignal>>> = Mutex::new(Vec::new());
+
+fn with_wake_signals<A>(body: impl FnOnce(&mut Vec<Arc<WakeSignal>>) -> A) -> A {
+    body(&mut WAKE_SIGNALS.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 thread_local! {
-    static ON_EVENT: Cell<Option<OnEvent>> = const { Cell::new(None) };
+    static CALLBACKS: Cell<Option<Callbacks>> = const { Cell::new(None) };
     static SHIM: RefCell<Option<Rc<Shim>>> = const { RefCell::new(None) };
     static STARTED: Cell<bool> = const { Cell::new(false) };
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
@@ -76,14 +102,29 @@ struct Running;
 
 impl Running {
     fn start(shim: &Rc<Shim>) -> Self {
-        SHIM.set(Some(shim.clone()));
+        set_running(shim);
         Self
+    }
+}
+
+fn set_running(shim: &Rc<Shim>) {
+    with_wake_signals(|signals| signals.push(shim.wake_signal().clone()));
+    SHIM.set(Some(shim.clone()));
+}
+
+/// After this function, no thread can wake the app of this thread.
+fn clear_running() {
+    if let Some(shim) = SHIM.take() {
+        with_wake_signals(|signals| {
+            signals.retain(|signal| !Arc::ptr_eq(signal, shim.wake_signal()))
+        });
+        shim.wake_signal().end();
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        SHIM.set(None);
+        clear_running();
     }
 }
 
@@ -141,13 +182,17 @@ fn apply_to(shim: &Shim, batch: &[u8]) -> Result<(), Status> {
 
 /// Makes the app of the calling thread from the first batch of commands.
 fn new_shim(config: &[u8], on_app_end: OnAppEnd) -> Result<Rc<Shim>, Status> {
-    let on_event = ON_EVENT.get().ok_or(Status::CallbacksNotSet)?;
+    let Callbacks { on_event, on_wake } = CALLBACKS.get().ok_or(Status::CallbacksNotSet)?;
     let shim = Shim::new(
         Rc::new(move |batch: &[u8]| {
             // SAFETY: Scala gave this function pointer to `g4s_set_callbacks` on this thread. It is
             // a static function, so it is valid for the whole life of the process. The pointer and
             // the length describe a valid batch.
             unsafe { on_event(batch.as_ptr(), batch.len()) };
+        }),
+        Rc::new(move || {
+            // SAFETY: as for `on_event`. The function has no argument.
+            unsafe { on_wake() };
         }),
         on_app_end,
     );
@@ -196,16 +241,30 @@ pub extern "C" fn g4s_protocol_version() -> u32 {
     PROTOCOL_VERSION
 }
 
-/// Stores the callback of the calling thread. Call it on the UI thread before `g4s_run`.
+/// Stores the callbacks of the calling thread. Call it on the UI thread before `g4s_run`.
 ///
-/// Returns `G4S_ERR_INVALID_ARGUMENT` for a null callback.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when a callback is null.
 #[unsafe(no_mangle)]
-pub extern "C" fn g4s_set_callbacks(on_event: Option<OnEvent>) -> i32 {
+pub extern "C" fn g4s_set_callbacks(on_event: Option<OnEvent>, on_wake: Option<OnWake>) -> i32 {
     guard(|| {
         let on_event = on_event.ok_or(Status::InvalidArgument)?;
-        ON_EVENT.set(Some(on_event));
+        let on_wake = on_wake.ok_or(Status::InvalidArgument)?;
+        CALLBACKS.set(Some(Callbacks { on_event, on_wake }));
         Ok(())
     })
+}
+
+/// Asks the UI thread to call `on_wake` soon. Each thread can call it, and it does not wait for the
+/// UI thread. Several calls can give one call of `on_wake`, which comes after the last of them.
+///
+/// It does nothing before the start and after the end of the app.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_wake() {
+    // A panic has no status here. `guard` prints it.
+    let _ = guard(|| {
+        with_wake_signals(|signals| signals.iter().for_each(|signal| signal.wake()));
+        Ok(())
+    });
 }
 
 /// Starts GPUI with the first batch of commands, and blocks until the app ends.

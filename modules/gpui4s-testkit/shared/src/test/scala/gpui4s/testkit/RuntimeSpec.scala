@@ -76,6 +76,8 @@ object RuntimeSpec extends Properties {
 
     override def apply(batch: Array[Byte]): Either[BackendError, Unit] =
       onApply().flatMap(_ => reference.apply(batch))
+
+    override def wake(): Unit = reference.wake()
   }
 
   final private case class App(backend: ReferenceBackend, errors: Errors, started: Either[StartError, Unit])

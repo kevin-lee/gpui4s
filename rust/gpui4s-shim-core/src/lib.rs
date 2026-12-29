@@ -4,17 +4,19 @@
 //! - [`tree`]: the nodes and the windows that Scala described.
 //! - [`element`]: the GPUI elements for the nodes.
 //! - [`app`]: a running app, with its windows and its events.
+//! - [`wake`]: how another thread asks the UI thread to call Scala.
 //!
 //! The rest of this file is the spike of step 2 of the design: one window with one fixed element.
 //! Only the web front end uses it, until step 7 of the design.
 //!
-//! Thread rule: all functions of this crate run on the User Interface (UI) thread, and the crate
-//! calls the functions that the front end gives only on that thread.
+//! Thread rule: all functions of this crate run on the User Interface (UI) thread, except for
+//! `WakeSignal::wake`. The crate calls the functions that the front end gives only on that thread.
 
 pub mod app;
 pub mod element;
 pub mod protocol;
 pub mod tree;
+pub mod wake;
 
 use std::borrow::Cow;
 use std::fmt;

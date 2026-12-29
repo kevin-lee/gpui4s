@@ -1,6 +1,8 @@
 //! Runs an app in GPUI test windows, with no display.
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, Modifiers, MouseButton, Pixels, Point, TestAppContext, TestDispatcher, VisualTestContext,
@@ -9,6 +11,7 @@ use gpui::{
 use crate::app::Shim;
 use crate::element::debug_selector;
 use crate::protocol::NodeId;
+use crate::wake::WakeSignal;
 
 /// An app in the test platform of GPUI. Call [`TestApp::end`] at the end of a test.
 ///
@@ -17,6 +20,7 @@ use crate::protocol::NodeId;
 pub struct TestApp {
     cx: TestAppContext,
     dispatcher: TestDispatcher,
+    wake_signal: Arc<WakeSignal>,
 }
 
 impl TestApp {
@@ -24,11 +28,34 @@ impl TestApp {
     pub fn launch(shim: &Rc<Shim>) -> Self {
         let dispatcher = TestDispatcher::new(0);
         let cx = TestAppContext::build(dispatcher.clone(), None);
+        // Without it, the test scheduler reports a wake from another thread as an error.
+        cx.background_executor.allow_parking();
         // `Application::run` calls the launch function in this way. `TestAppContext::update` would
         // also run the deferred functions after it, and the real platform does not.
         shim.launch(&mut cx.app.borrow_mut());
         cx.run_until_parked();
-        Self { cx, dispatcher }
+        Self {
+            cx,
+            dispatcher,
+            wake_signal: shim.wake_signal().clone(),
+        }
+    }
+
+    /// Runs the app until `done` gives `true`, and waits for wakes of other threads in that time.
+    /// `false` means that it did not happen before the timeout.
+    pub fn run_until(&self, done: impl Fn() -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.cx.run_until_parked();
+            let rest = deadline.saturating_duration_since(Instant::now());
+            if done() {
+                return true;
+            } else if rest.is_zero() {
+                return false;
+            }
+            // A wake puts a task into the test scheduler, and that unparks this thread.
+            std::thread::park_timeout(rest);
+        }
     }
 
     /// Clicks the center of a node. `false` means that no window shows the node.
@@ -122,7 +149,12 @@ impl TestApp {
 
     /// The same steps that the `gpui::test` macro runs at the end of a test.
     pub fn end(self) {
-        let Self { cx, dispatcher } = self;
+        let Self {
+            cx,
+            dispatcher,
+            wake_signal,
+        } = self;
+        wake_signal.end();
         let scheduler = dispatcher.scheduler().clone();
         cx.run_until_parked();
         cx.update(|cx| {

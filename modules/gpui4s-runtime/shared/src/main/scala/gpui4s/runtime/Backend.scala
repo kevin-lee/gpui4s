@@ -6,7 +6,8 @@ import cats.{Eq, Show}
 
 /** Moves bytes to and from the code that draws the User Interface (UI). It knows nothing about messages and models.
   *
-  * No function throws. The runtime calls each function on the UI thread, and the backend calls the callbacks there.
+  * No function throws. The runtime calls each function except [[wake]] on the UI thread, and the backend calls the
+  * callbacks there.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -28,11 +29,20 @@ trait Backend {
     * The runtime can call it while the backend calls `onEvent`.
     */
   def apply(batch: Array[Byte]): Either[BackendError, Unit]
+
+  /** Asks the backend to call `onWake` soon on the UI thread. Each thread can call it, and it does not wait.
+    *
+    * Several calls can give one call of `onWake`, which comes after the last of them.
+    * It does nothing before the start and after the end of the app.
+    */
+  def wake(): Unit
 }
 object Backend {
 
-  /** @param onEvent gets a batch of events. It does not throw */
-  final case class Callbacks(onEvent: Array[Byte] => Unit)
+  /** @param onEvent gets a batch of events. It does not throw
+    * @param onWake  handles the results of finished effects. It does not throw
+    */
+  final case class Callbacks(onEvent: Array[Byte] => Unit, onWake: () => Unit)
 }
 
 /** Why a function of a [[Backend]] did not complete. */

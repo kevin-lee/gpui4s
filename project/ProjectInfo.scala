@@ -46,7 +46,7 @@ object ProjectInfo {
 
     val CatsVersion = "2.13.0"
 
-    val CatsEffectVersion = "3.7.1"
+    val CatsEffectVersion = "3.7.2"
 
     val KittensVersion = "3.5.0"
 
@@ -87,6 +87,10 @@ object ProjectInfo {
       "org.typelevel" %% "cats-core" % props.CatsVersion,
     )
 
+    lazy val catsEffect = Def.setting(
+      "org.typelevel" %% "cats-effect" % props.CatsEffectVersion
+    )
+
     lazy val kittens = Def.setting(
       "org.typelevel" %% "kittens" % props.KittensVersion
     )
@@ -112,7 +116,8 @@ object ProjectInfo {
 
       lazy val catsEffect = Def.setting(
         List(
-          "org.typelevel" %% "cats-effect" % props.CatsEffectVersion % Test
+          "org.typelevel" %% "cats-effect"           % props.CatsEffectVersion % Test,
+          "io.kevinlee"   %% "effectie-cats-effect3" % props.EffectieVersion   % Test,
         )
       )
     }

@@ -33,6 +33,7 @@ object NativeBackendSpec extends Properties {
     example("a first batch that is not valid is the result of start", testRejectedStart),
     example("apply before the start gives NotRunning", testNotRunning),
     example("an exception in the event callback does not go into the shim", testException),
+    example("an exception in the wake callback does not go into the shim", testWakeException),
     example("a Rust panic does not cross the boundary", testPanic),
     example("a test does not run on the main thread, and the callback runs on its thread", testThread),
     example("the callback allocates and runs a garbage collection inside the @blocking call", testGcInCallback),
@@ -170,11 +171,18 @@ object NativeBackendSpec extends Properties {
   /** A backend with no runtime, so that a test sees the events and sends its own batches. */
   private def withBackend(config: List[Command], onEvent: HeadlessBackend => Event => Unit)(
     test: (HeadlessBackend, Either[BackendError, Unit]) => Result
+  ): Result = withCallbacks(config, onEvent, () => ())(test)
+
+  private def withCallbacks(config: List[Command], onEvent: HeadlessBackend => Event => Unit, onWake: () => Unit)(
+    test: (HeadlessBackend, Either[BackendError, Unit]) => Result
   ): Result = {
     val backend = HeadlessBackend.create()
     val started = backend.start(
       CommandCodec.encode(config),
-      Backend.Callbacks(bytes => EventCodec.decode(bytes).foreach(_.messages.foreach(onEvent(backend)))),
+      Backend.Callbacks(
+        bytes => EventCodec.decode(bytes).foreach(_.messages.foreach(onEvent(backend))),
+        onWake,
+      ),
     )
     try test(backend, started)
     finally {
@@ -256,6 +264,27 @@ object NativeBackendSpec extends Properties {
       val clicks = List.fill(2)(clickRoot(0))
       Result.all(List(clicks ==== List.fill(2)(Right(())), calls.get ==== 2))
     }
+  }
+
+  def testWakeException: Result = {
+    val calls = new AtomicReference(0)
+    withCallbacks(
+      buttonWindow,
+      _ => ignore,
+      () => {
+        val _ = calls.updateAndGet(_ + 1)
+        sys.error("the wake fails")
+      },
+    ) { (backend, _) =>
+      backend.wake()
+      val woken = waitForWakes(1)
+      Result.all(List(woken ==== Right(()), Result.assert(calls.get >= 1), clickRoot(0) ==== Right(())))
+    }
+  }
+
+  private def waitForWakes(count: Int): Either[BackendError, Unit] = {
+    import scala.scalanative.unsigned.*
+    HeadlessBackend.result(ShimTestC.waitForWakes(count.toUInt, 10000.toUInt))
   }
 
   def testPanic: Result = {

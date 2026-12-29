@@ -1,4 +1,6 @@
 use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use gpui::Modifiers;
 
@@ -133,7 +135,9 @@ impl Scala {
                         }
                     }
                 }),
+                on_wake: Rc::new(|| {}),
                 on_app_end: Rc::new(move |_cx| ends.set(ends.get() + 1)),
+                wake_signal: Arc::default(),
             }
         });
         shim.apply(&encode_commands(config))
@@ -569,4 +573,149 @@ fn only_the_first_256_levels_show() {
         .expect("the thread starts")
         .join()
         .expect("no stack overflow and no panic");
+}
+
+/// The button app with a queue that other threads fill. `on_wake` shows the number of all results.
+struct WakeApp {
+    shim: Rc<Shim>,
+    app: TestApp,
+    queue: Arc<AtomicUsize>,
+    handled: Rc<Cell<usize>>,
+}
+
+impl WakeApp {
+    fn launch() -> Self {
+        let queue: Arc<AtomicUsize> = Arc::default();
+        let handled: Rc<Cell<usize>> = Rc::default();
+        let ui_thread = std::thread::current().id();
+        let shim = Rc::new_cyclic(|weak: &std::rc::Weak<Shim>| {
+            let (weak, queue, handled) = (weak.clone(), queue.clone(), handled.clone());
+            Shim {
+                state: RefCell::default(),
+                on_event: Rc::new(|_bytes| {}),
+                on_wake: Rc::new(move || {
+                    assert_eq!(std::thread::current().id(), ui_thread);
+                    handled.set(handled.get() + queue.swap(0, Ordering::SeqCst));
+                    let batch = encode_commands(&[text(2, &handled.get().to_string())]);
+                    let shim = weak.upgrade().expect("the app runs");
+                    shim.apply(&batch).expect("the batch is valid");
+                }),
+                on_app_end: Rc::new(|_cx| {}),
+                wake_signal: Arc::default(),
+            }
+        });
+        shim.apply(&encode_commands(&button_app()))
+            .expect("the first batch is valid");
+        let app = TestApp::launch(&shim);
+        Self {
+            shim,
+            app,
+            queue,
+            handled,
+        }
+    }
+
+    /// The work of another thread: it puts `count` results into the queue, one after the other.
+    fn worker(&self, count: usize) -> impl FnOnce() + Send + 'static {
+        let (queue, signal) = (self.queue.clone(), self.shim.wake_signal().clone());
+        move || {
+            for _ in 0..count {
+                queue.fetch_add(1, Ordering::SeqCst);
+                signal.wake();
+            }
+        }
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(10);
+
+#[test]
+fn a_wake_from_another_thread_calls_on_wake_on_this_thread_and_draws_the_window_again() {
+    let test = WakeApp::launch();
+    assert_eq!(test.shim.drawn_texts(), ["before"]);
+
+    let worker = std::thread::spawn(test.worker(1));
+    assert!(test.app.run_until(|| test.handled.get() == 1, WAIT));
+
+    worker.join().expect("the worker does not panic");
+    assert_eq!(test.shim.drawn_texts(), ["1"]);
+    assert_eq!(test.shim.wake_count(), 1);
+    test.app.end();
+}
+
+#[test]
+fn results_of_several_threads_are_not_lost() {
+    let test = WakeApp::launch();
+
+    let workers: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(test.worker(5_000)))
+        .collect();
+    assert!(test.app.run_until(|| test.handled.get() == 40_000, WAIT));
+
+    for worker in workers {
+        worker.join().expect("the worker does not panic");
+    }
+    assert_eq!(test.shim.drawn_texts(), ["40000"]);
+    test.app.end();
+}
+
+#[test]
+fn results_that_arrive_while_this_thread_is_busy_need_one_call_of_on_wake() {
+    let test = WakeApp::launch();
+
+    let workers: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(test.worker(1_000)))
+        .collect();
+    for worker in workers {
+        worker.join().expect("the worker does not panic");
+    }
+    assert_eq!(test.handled.get(), 0);
+    assert!(test.app.run_until(|| test.handled.get() == 8_000, WAIT));
+
+    assert_eq!(test.shim.wake_count(), 1);
+    test.app.end();
+}
+
+#[test]
+fn a_wake_after_the_end_of_the_app_does_nothing() {
+    let test = WakeApp::launch();
+    assert!(test.app.close_window());
+
+    std::thread::spawn(test.worker(1))
+        .join()
+        .expect("the wake does not panic");
+    test.app.update(|_cx| {});
+    assert_eq!(test.shim.wake_count(), 0);
+    let worker = test.worker(1);
+    test.app.end();
+
+    // The GPUI app does not exist any more.
+    std::thread::spawn(worker)
+        .join()
+        .expect("the wake does not panic");
+    assert_eq!(test.shim.wake_count(), 0);
+}
+
+/// For example a quit from the Dock. The process ends soon after it.
+#[test]
+fn a_wake_after_a_quit_of_the_process_does_nothing() {
+    let test = WakeApp::launch();
+    test.app.quit();
+
+    std::thread::spawn(test.worker(1))
+        .join()
+        .expect("the wake does not panic");
+    test.app.update(|_cx| {});
+
+    assert_eq!(test.shim.wake_count(), 0);
+    test.app.end();
+}
+
+#[test]
+fn run_until_stops_at_the_timeout() {
+    let test = WakeApp::launch();
+
+    assert!(!test.app.run_until(|| false, Duration::from_millis(5)));
+
+    test.app.end();
 }

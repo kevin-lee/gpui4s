@@ -51,6 +51,8 @@ object AppEntrySpec extends Properties {
     }
 
     override def apply(batch: Array[Byte]): Either[BackendError, Unit] = ().asRight
+
+    override def wake(): Unit = ()
   }
 
   private def newSeen: AtomicReference[List[Seen]] = new AtomicReference(List.empty[Seen])

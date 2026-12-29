@@ -2,7 +2,9 @@ package gpui4s.runtime
 
 import cats.{Id, Monad}
 import cats.syntax.all.*
+import cats.effect.IO
 import effectie.core.Fx
+import effectie.instances.ce3.fx.given
 import effectie.instances.future.fx.*
 import effectie.instances.tries.fx.*
 import effectie.syntax.all.*
@@ -11,7 +13,7 @@ import hedgehog.*
 import hedgehog.runner.*
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.util.Try
 
 /** @author Kevin Lee
@@ -22,7 +24,7 @@ object UnsafeRunSpec extends Properties {
   override def tests: List[Test] = List(
     property("UnsafeRun[Id]: onDone gets the value one time, before the call returns", testValue),
     property("UnsafeRun[Id]: an exception becomes a Left, and the call does not throw", testFailure),
-    example("one update with Fx[F] makes commands for Try and for Future, and starts no work", testFx),
+    example("one update with Fx[F] makes commands for Try, Future and IO, and starts no work", testFx),
   )
 
   private def results(value: => Int): List[Either[Throwable, Int]] = {
@@ -53,13 +55,23 @@ object UnsafeRunSpec extends Properties {
     val started            = new AtomicInteger(0)
     val (a, tryCmd)        = update[Try](started)(1, 2)
     val (b, futureCmd)     = update[Future](started)(1, 2)
+    val (c, ioCmd)         = update[IO](started)(1, 2)
     Result.all(
       List(
-        (a, b) ==== ((3, 3)),
-        (tryCmd.actions.length, futureCmd.actions.length) ==== ((1L, 1L)),
+        (a, b, c) ==== ((3, 3, 3)),
+        (tryCmd.actions.length, futureCmd.actions.length, ioCmd.actions.length) ==== ((1L, 1L, 1L)),
         started.get ==== 0,
       )
     )
+  }
+
+  /** The first result of an effect, for the tests that wait with munit. */
+  def firstResult[F[*]: UnsafeRun, A](fa: => F[A]): Future[Either[Throwable, A]] = {
+    val done = Promise[Either[Throwable, A]]()
+    UnsafeRun[F].unsafeRunAsync(fa) { result =>
+      val _ = done.trySuccess(result)
+    }
+    done.future
   }
 
 }
