@@ -74,6 +74,7 @@ lazy val root = (project in file("."))
     benchmarkNative,
     testRuntimeNative,
     counterNative,
+    effectsNative,
     spikeWebJs,
   )
 
@@ -152,6 +153,18 @@ lazy val counter = exampleModule("counter", crossProject(NativePlatform))
   .dependsOn(runtime, testRuntime % "test->test")
 
 lazy val counterNative = counter
+  .native
+  .settings(nativeSettings)
+  .settings(ShimBuild.settings)
+
+/* An example with slow work on another thread. `sbt effectsNative/run` opens a real window. It is not published, and it
+ * needs what `testRuntime` needs.
+ */
+lazy val effects = exampleModule("effects", crossProject(NativePlatform))
+  .settings(noPublish)
+  .dependsOn(runtime, testRuntime % "test->test")
+
+lazy val effectsNative = effects
   .native
   .settings(nativeSettings)
   .settings(ShimBuild.settings)
