@@ -21,6 +21,7 @@ object AppEntrySpec extends Properties {
     example("the app runs with its window and its program", testRun),
     example("onError gets a problem after the start", testOnError),
     example("onStartError gets the reason of a failed start", testOnStartError),
+    example("onStartError gets the reason when the backend did not load", testNotLoaded),
     example("an exception in onStartError does not leave the start", testOnStartErrorFails),
     example("the reason of StartFailed comes before the error of the backend", testStartFailed),
   )
@@ -83,6 +84,13 @@ object AppEntrySpec extends Properties {
     val seen    = newSeen
     val started = new App(seen).runWith(new FailingBackend(List.empty, BackendError.Panicked.asLeft))
     val error   = StartError.BackendFailed(BackendError.Panicked)
+    Result.all(List(started ==== Left(error), seen.get ==== List(Seen.OfStart(error))))
+  }
+
+  def testNotLoaded: Result = {
+    val seen    = newSeen
+    val started = new App(seen).runWithLoaded(BackendError.NotLoaded("no file").asLeft)
+    val error   = StartError.BackendFailed(BackendError.NotLoaded("no file"))
     Result.all(List(started ==== Left(error), seen.get ==== List(Seen.OfStart(error))))
   }
 

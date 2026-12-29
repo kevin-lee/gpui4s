@@ -71,6 +71,12 @@ enum BackendError derives Eq, Show {
 
   /** A status that this version does not know. */
   case UnknownStatus(status: Int)
+
+  /** The browser could not load the module of the backend. */
+  case NotLoaded(reason: String)
+
+  /** A call ended with an exception that is not a Rust panic. Only the browser has it. */
+  case UnexpectedException(reason: String)
 }
 object BackendError {
 
@@ -84,6 +90,8 @@ object BackendError {
       case BackendError.NotRunning => "No app runs on this thread"
       case BackendError.BatchRejected(reason) => s"The backend rejected a batch of commands: $reason"
       case BackendError.UnknownStatus(status) => s"The backend returned the unknown status ${status.show}"
+      case BackendError.NotLoaded(reason) => s"The browser could not load the backend: $reason"
+      case BackendError.UnexpectedException(reason) => s"A call of the backend ended with an exception: $reason"
     }
   }
 }

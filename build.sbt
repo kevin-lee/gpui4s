@@ -22,6 +22,8 @@ ThisBuild / scmInfo :=
 
 ThisBuild / scalaJsUseWebAssembly := false
 
+ShimWebBuild.buildSettings
+
 /* Runs the tests of the Scala.js projects on the WebAssembly output. It needs Node.js 25 or later.
  * When a test fails, the commands after it do not run, so `scalaJsUseWebAssembly` stays `true` until the next `reload`.
  */
@@ -35,21 +37,22 @@ addCommandAlias(
     "testkitJS/test",
     "catsEffect3JS/test",
     "benchmarkJS/test",
-    "spikeWebJS/test",
+    "counterJS/test",
+    "effectsJS/test",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
 )
 
-/* Runs the browser test of the web spike for the JavaScript output and for the WebAssembly output.
+/* Runs the browser test of the examples and of the `js/` backend for the JavaScript output and for the WebAssembly output.
  * It needs the installed Chrome, Node.js 22 or later, Cargo and `wasm-bindgen` (see `ShimWebBuild`).
  * When a test fails, `scalaJsUseWebAssembly` can stay `true`, as for `testWasm`.
  */
 addCommandAlias(
   "testBrowser",
   List(
-    "spikeWebJS/spikeWebBrowserTest",
+    "webTestJS/webBrowserTest",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := true",
-    "spikeWebJS/spikeWebBrowserTest",
+    "webTestJS/webBrowserTest",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
 )
@@ -73,9 +76,11 @@ lazy val root = (project in file("."))
     benchmarkJs,
     benchmarkNative,
     testRuntimeNative,
+    counterJs,
     counterNative,
+    effectsJs,
     effectsNative,
-    spikeWebJs,
+    webTestJs,
   )
 
 lazy val core = module("core", crossProject(JSPlatform, NativePlatform))
@@ -145,29 +150,56 @@ lazy val testRuntimeNative = testRuntime
   .settings(nativeSettings)
   .settings(ShimBuild.settings)
 
-/* The counter example. `sbt counterNative/run` opens a real window. It is not published, and it needs what
- * `testRuntime` needs. Step 7 of the design adds the browser.
+/* The counter example. It is not published.
+ * `sbt counterNative/run` opens a real window. It needs what `testRuntime` needs.
+ * `sbt counterJS/webPage` makes the page for a browser. It needs what `ShimWebBuild` needs, and the tests do not.
  */
-lazy val counter = exampleModule("counter", crossProject(NativePlatform))
+lazy val counter = exampleModule("counter", crossProject(JSPlatform, NativePlatform))
   .settings(noPublish)
-  .dependsOn(runtime, testRuntime % "test->test")
+  .dependsOn(runtime)
+
+lazy val counterJs = counter
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.pageSettings)
 
 lazy val counterNative = counter
   .native
   .settings(nativeSettings)
   .settings(ShimBuild.settings)
+  .dependsOn(testRuntimeNative % "test->test")
 
-/* An example with slow work on another thread. `sbt effectsNative/run` opens a real window. It is not published, and it
- * needs what `testRuntime` needs.
+/* An example with slow work: on another thread on the desktop, and with timers in a browser.
+ * `sbt effectsNative/run` and `sbt effectsJS/webPage` work as for the counter.
  */
-lazy val effects = exampleModule("effects", crossProject(NativePlatform))
+lazy val effects = exampleModule("effects", crossProject(JSPlatform, NativePlatform))
   .settings(noPublish)
-  .dependsOn(runtime, testRuntime % "test->test")
+  .dependsOn(runtime)
+
+lazy val effectsJs = effects
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.pageSettings)
 
 lazy val effectsNative = effects
   .native
   .settings(nativeSettings)
   .settings(ShimBuild.settings)
+  .dependsOn(testRuntimeNative % "test->test")
+
+/* The browser test of the `js/` backend and of the examples, with an app that only the test uses. It is not published.
+ * `sbt testBrowser` runs it for both outputs of Scala.js.
+ */
+lazy val webTest = testModule("web", crossProject(JSPlatform))
+  .settings(noPublish)
+  .dependsOn(runtime, catsEffect3)
+
+lazy val webTestJs = webTest
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.pageSettings)
+  .settings(ShimWebBuild.browserTestSettings(List("counterJS", "effectsJS", "webTestJS")))
+  .settings(Compile / mainClass := "gpui4s.web.test.WebTestMain".some)
 
 /* Measures `view`, the diff and the encoder. It is not published, and it needs no Cargo.
  * `benchmarkNative/run` and `benchmarkJS/run` print the results. The tests link in the normal mode.
@@ -192,17 +224,3 @@ lazy val benchmarkNative = benchmark
     nativeConfig ~= (_.withMultithreading(true)),
     Compile / nativeConfig ~= (_.withMode(scala.scalanative.build.Mode.releaseFull)),
   )
-
-/* The web spike of step 2 of the design: a Scala.js `main` that calls the Rust shim in a browser.
- * It is not published. Its unit tests need no Cargo. Its page and its browser test do (see `ShimWebBuild`).
- */
-lazy val spikeWeb = module("spike-web", crossProject(JSPlatform))
-  .settings(noPublish)
-  .settings(
-    libraryDependencies += libs.cats.value
-  )
-
-lazy val spikeWebJs = spikeWeb
-  .js
-  .settings(jsSettings)
-  .settings(ShimWebBuild.settings)

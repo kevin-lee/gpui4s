@@ -5,11 +5,11 @@ import sbt.Keys.*
 
 import scala.sys.process.{Process, ProcessLogger}
 
-/** Builds the page of the web spike: the Rust shim with Cargo and `wasm-bindgen`, and the Scala.js output.
+/** Builds the page of an app for a browser: the Rust shim with Cargo and `wasm-bindgen`, and the Scala.js output.
   *
-  * This is the build code of the web spike (step 2 of the design). It needs Cargo, the Rust target
-  * `wasm32-unknown-unknown`, and `wasm-bindgen` with the version of `rust/Cargo.toml`. Only the tasks of this
-  * object need them. `compile` and `test` of the spike do not. The sbt plugin of step 9 of the design replaces it.
+  * It needs Cargo, the Rust target `wasm32-unknown-unknown`, and `wasm-bindgen` with the version of `rust/Cargo.toml`.
+  * Only the tasks of this object need them. `compile` and `test` do not. The sbt plugin of step 9 of the design replaces
+  * it.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -22,63 +22,104 @@ object ShimWebBuild {
   lazy val shimWebModule =
     taskKey[File]("Builds the ECMAScript module of the web shim with Cargo and wasm-bindgen, and gives its folder")
 
-  lazy val spikeWebPage =
+  lazy val shimWebTestModule =
+    taskKey[File]("The same as `shimWebModule`, with the functions that the browser test calls")
+
+  lazy val webPage =
     taskKey[File]("Puts the page, the Scala.js output and the web shim into one folder")
 
-  lazy val spikeWebBrowserTest =
-    taskKey[Unit]("Runs the browser test of the web spike with the installed Chrome and Node.js 22 or later")
+  lazy val webTestPage =
+    taskKey[File]("The same as `webPage`, with the shim of the browser test")
+
+  lazy val webBrowserTest =
+    taskKey[Unit]("Runs the browser test with the installed Chrome and Node.js 22 or later")
 
   private val WasmTarget = "wasm32-unknown-unknown"
 
   private val ModuleFileName = "gpui4s-shim-web.js"
 
-  /** `Compile` has the normal shim. `Test` has the shim with the `test-support` feature, for the browser test. */
-  lazy val settings: Seq[Def.Setting[?]] =
-    List(
-      shimWebProfile := "dev",
-      Compile / scalaJSUseMainModuleInitializer := true,
-      spikeWebBrowserTest := Def.uncached {
-        val page   = (Test / spikeWebPage).value
-        val output = outputName((ThisBuild / scalaJsUseWebAssembly).value)
-        val script = baseDirectory.value / "browser" / "browser-test.mjs"
-        run(
-          List("node", script.getAbsolutePath, page.getAbsolutePath, output, s"${page.getAbsolutePath}.png"),
-          baseDirectory.value,
-          streams.value.log,
-        )
-      },
-    ) ++
-      inConfig(Compile)(configSettings(testSupport = false)) ++
-      inConfig(Test)(configSettings(testSupport = true))
-
-  private def configSettings(testSupport: Boolean): Seq[Def.Setting[?]] = List(
+  /** All pages use the same shim, so it belongs to the build and not to a project. */
+  lazy val buildSettings: Seq[Def.Setting[?]] = List(
+    ThisBuild / shimWebProfile := "dev",
     // Not cached by sbt: Cargo decides if the module is up to date.
-    shimWebModule := Def.uncached {
+    ThisBuild / shimWebModule := Def.uncached {
       buildShim(
         rustDir = (LocalRootProject / baseDirectory).value / "rust",
-        profile = shimWebProfile.value,
-        testSupport = testSupport,
+        profile = (ThisBuild / shimWebProfile).value,
+        testSupport = false,
         log = streams.value.log,
       )
     },
-    spikeWebPage := Def.uncached {
-      val shim          = shimWebModule.value
-      val profile       = shimWebProfile.value
-      val scalaJsOutput = Def.taskIf {
-        if (shimWebProfile.value == "release") (Compile / fullLinkJSOutput).value
-        else (Compile / fastLinkJSOutput).value
-      }.value
-      val output        = outputName((ThisBuild / scalaJsUseWebAssembly).value)
-      val variant       = if (testSupport) "-test-support" else ""
-      // Each variant has its own folder, so a page never has files of another variant.
-      val page          = target.value / "web-page" / s"$output-$profile$variant"
-      IO.copyDirectory(baseDirectory.value / "src" / "main" / "web", page, overwrite = true)
-      IO.copyDirectory(scalaJsOutput, page / "scala", overwrite = true)
-      IO.copyDirectory(shim, page / "shim", overwrite = true)
-      streams.value.log.info(s"The page is in $page")
-      page
+    ThisBuild / shimWebTestModule := Def.uncached {
+      buildShim(
+        rustDir = (LocalRootProject / baseDirectory).value / "rust",
+        profile = (ThisBuild / shimWebProfile).value,
+        testSupport = true,
+        log = streams.value.log,
+      )
     },
   )
+
+  /** For a project with an app that runs in a browser. */
+  lazy val pageSettings: Seq[Def.Setting[?]] = List(
+    Compile / scalaJSUseMainModuleInitializer := true,
+    webPage := Def.uncached {
+      val page   = makePage(
+        html = webDir.value,
+        scalaJsOutput = scalaJsOutput.value,
+        shim = (ThisBuild / shimWebModule).value,
+        page = target.value / "web-page" / variantName.value,
+      )
+      val server = webDir.value / "server.mjs"
+      streams.value.log.info(s"Start a server for the page, and open the address that it prints: node $server $page")
+      page
+    },
+    webTestPage := Def.uncached {
+      makePage(
+        html = webDir.value,
+        scalaJsOutput = scalaJsOutput.value,
+        shim = (ThisBuild / shimWebTestModule).value,
+        page = target.value / "web-page" / s"${variantName.value}-test-support",
+      )
+    },
+  )
+
+  /** `apps` are the projects whose pages the test opens. The script gets each page as `<project ID>=<folder>`. */
+  def browserTestSettings(apps: List[String]): Seq[Def.Setting[?]] = List(
+    webBrowserTest := Def.uncached {
+      val pages  =
+        apps.map(app => (LocalProject(app) / webTestPage).map(page => s"$app=${page.getAbsolutePath}")).join.value
+      val output = outputName((ThisBuild / scalaJsUseWebAssembly).value)
+      val images = target.value / "web-screenshots" / output
+      IO.createDirectory(images)
+      run(
+        List("node", (baseDirectory.value / "browser" / "browser-test.mjs").getAbsolutePath, output) ++
+          List(images.getAbsolutePath) ++
+          pages,
+        baseDirectory.value,
+        streams.value.log,
+      )
+    }
+  )
+
+  private lazy val webDir = Def.setting((LocalRootProject / baseDirectory).value / "examples" / "web")
+
+  /** Each variant has its own folder, so a page never has files of another variant. */
+  private lazy val variantName = Def.setting {
+    s"${outputName((ThisBuild / scalaJsUseWebAssembly).value)}-${(ThisBuild / shimWebProfile).value}"
+  }
+
+  private lazy val scalaJsOutput = Def.taskIf {
+    if ((ThisBuild / shimWebProfile).value == "release") (Compile / fullLinkJSOutput).value
+    else (Compile / fastLinkJSOutput).value
+  }
+
+  private def makePage(html: File, scalaJsOutput: File, shim: File, page: File): File = {
+    IO.copyFile(html / "index.html", page / "index.html")
+    IO.copyDirectory(scalaJsOutput, page / "scala", overwrite = true)
+    IO.copyDirectory(shim, page / "shim", overwrite = true)
+    page
+  }
 
   private def outputName(useWebAssembly: Boolean): String = if (useWebAssembly) "WebAssembly" else "JavaScript"
 

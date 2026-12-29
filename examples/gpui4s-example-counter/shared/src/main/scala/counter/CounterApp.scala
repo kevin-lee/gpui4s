@@ -3,7 +3,8 @@ package counter
 import cats.Id
 import gpui4s.ui.*
 
-/** The counter in a real window: `sbt counterNative/run`.
+/** The counter, with the same source for the desktop and for a browser. `sbt counterNative/run` opens a real window, and
+  * `sbt counterJS/webPage` makes a page and prints how to open it.
   *
   * @author Kevin Lee
   * @since 2026-12-29

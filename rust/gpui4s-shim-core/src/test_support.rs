@@ -133,6 +133,26 @@ impl TestApp {
         closed
     }
 
+    /// Draws each question in the window, as GPUI does in a browser. [`TestApp::question`] and
+    /// [`TestApp::answer`] do not find such a question.
+    pub fn draw_questions_in_the_window(&self) {
+        self.update(|cx| cx.set_prompt_builder(crate::question::draw_question));
+    }
+
+    /// If the first window shows a question that GPUI drew.
+    pub fn draws_a_question(&self) -> bool {
+        self.window()
+            .is_some_and(|mut window| window.update(|window, _cx| window.has_active_prompt()))
+    }
+
+    /// Clicks a place in the first window, in pixels.
+    pub fn click_at(&self, x: f32, y: f32) {
+        if let Some(mut window) = self.window() {
+            window.simulate_click(gpui::point(gpui::px(x), gpui::px(y)), Modifiers::none());
+        }
+        self.cx.run_until_parked();
+    }
+
     /// The message and the detail of the question that waits for an answer.
     pub fn question(&self) -> Option<(String, String)> {
         self.cx.pending_prompt()
