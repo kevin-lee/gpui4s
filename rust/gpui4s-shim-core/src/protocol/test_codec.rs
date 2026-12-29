@@ -5,9 +5,10 @@ use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
 use super::command::{Command, code as command_code};
 use super::error::{CodeKind, ProtocolError};
 use super::event::{
-    ClickSource, Event, Modifiers, Position, StartFailure, code as event_code, start_failure,
+    ClickSource, Event, HoverEvent, Modifiers, MouseButton, NO_BUTTON, Position, ScrollDelta,
+    StartFailure, code as event_code, scroll_unit, start_failure,
 };
-use super::number::{ClickCount, NodeId, Pixels, WindowId};
+use super::number::{ClickCount, Lines, NodeId, Pixels, WindowId};
 use super::reader::{Read, Reader, Result};
 use super::style::{AbsoluteLength, Color, DefiniteLength, Length};
 use super::writer::{Write, Writer};
@@ -185,6 +186,41 @@ fn read_modifiers(reader: &mut Reader<'_>) -> Result<Modifiers> {
     }
 }
 
+impl Read for Position {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        Ok(Position {
+            x: Pixels::read(reader)?,
+            y: Pixels::read(reader)?,
+        })
+    }
+}
+
+fn read_pressed(reader: &mut Reader<'_>) -> Result<Option<MouseButton>> {
+    reader.code(CodeKind::MouseButton, |code| match code {
+        NO_BUTTON => Some(None),
+        _ => MouseButton::from_code(code).map(Some),
+    })
+}
+
+fn read_scroll_delta(reader: &mut Reader<'_>) -> Result<ScrollDelta> {
+    let position = reader.position();
+    match reader.u8()? {
+        scroll_unit::PIXELS => Ok(ScrollDelta::InPixels {
+            x: Pixels::read(reader)?,
+            y: Pixels::read(reader)?,
+        }),
+        scroll_unit::LINES => Ok(ScrollDelta::InLines {
+            x: Lines::read(reader)?,
+            y: Lines::read(reader)?,
+        }),
+        code => Err(ProtocolError::UnknownCode {
+            kind: CodeKind::ScrollUnit,
+            code: u32::from(code),
+            position,
+        }),
+    }
+}
+
 fn read_start_failure(reader: &mut Reader<'_>) -> Result<StartFailure> {
     let position = reader.position();
     match reader.u8()? {
@@ -208,12 +244,39 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         event_code::CLICK => Event::Click {
             node: NodeId::read(reader)?,
             source: ClickSource::read(reader)?,
-            position: Position {
-                x: Pixels::read(reader)?,
-                y: Pixels::read(reader)?,
-            },
+            position: Position::read(reader)?,
             modifiers: read_modifiers(reader)?,
             count: ClickCount::read(reader)?,
+        },
+        event_code::MOUSE_DOWN => Event::MouseDown {
+            node: NodeId::read(reader)?,
+            button: MouseButton::read(reader)?,
+            position: Position::read(reader)?,
+            modifiers: read_modifiers(reader)?,
+            count: ClickCount::read(reader)?,
+        },
+        event_code::MOUSE_UP => Event::MouseUp {
+            node: NodeId::read(reader)?,
+            button: MouseButton::read(reader)?,
+            position: Position::read(reader)?,
+            modifiers: read_modifiers(reader)?,
+            count: ClickCount::read(reader)?,
+        },
+        event_code::MOUSE_MOVE => Event::MouseMove {
+            node: NodeId::read(reader)?,
+            position: Position::read(reader)?,
+            pressed: read_pressed(reader)?,
+            modifiers: read_modifiers(reader)?,
+        },
+        event_code::HOVER => Event::Hover {
+            node: NodeId::read(reader)?,
+            event: HoverEvent::read(reader)?,
+        },
+        event_code::SCROLL => Event::Scroll {
+            node: NodeId::read(reader)?,
+            position: Position::read(reader)?,
+            delta: read_scroll_delta(reader)?,
+            modifiers: read_modifiers(reader)?,
         },
         event_code::WINDOW_OPENED => Event::WindowOpened {
             id: WindowId::read(reader)?,

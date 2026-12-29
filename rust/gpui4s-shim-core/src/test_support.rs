@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Modifiers, MouseButton, Pixels, Point, TestAppContext, TestDispatcher, VisualTestContext,
+    App, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    TestDispatcher, VisualTestContext, point, px,
 };
 
 use crate::app::Shim;
@@ -84,6 +85,58 @@ impl TestApp {
         self.at_center(node, |window, center| {
             window.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
         })
+    }
+
+    /// Moves the mouse to a place in the first window, with no button down.
+    pub fn move_to(&self, x: f32, y: f32) {
+        self.move_with(x, y, None);
+    }
+
+    pub fn move_with(&self, x: f32, y: f32, pressed: Option<MouseButton>) {
+        if let Some(mut window) = self.window() {
+            window.simulate_mouse_move(point(px(x), px(y)), pressed, Modifiers::none());
+        }
+        self.cx.run_until_parked();
+    }
+
+    pub fn button_down(&self, x: f32, y: f32, button: MouseButton) {
+        if let Some(mut window) = self.window() {
+            window.simulate_mouse_down(point(px(x), px(y)), button, Modifiers::none());
+        }
+        self.cx.run_until_parked();
+    }
+
+    pub fn button_up(&self, x: f32, y: f32, button: MouseButton) {
+        if let Some(mut window) = self.window() {
+            window.simulate_mouse_up(point(px(x), px(y)), button, Modifiers::none());
+        }
+        self.cx.run_until_parked();
+    }
+
+    /// Moves the mouse to the center of a node. `false` means that no window shows the node.
+    pub fn move_over(&mut self, node: NodeId) -> bool {
+        self.at_center(node, |window, center| {
+            window.simulate_mouse_move(center, None, Modifiers::none());
+        })
+    }
+
+    /// Scrolls with the mouse over the center of a node. A negative `y` shows what is below.
+    pub fn scroll(&mut self, node: NodeId, delta: ScrollDelta) -> bool {
+        self.at_center(node, |window, position| {
+            window.simulate_event(ScrollEvent {
+                position,
+                delta,
+                ..Default::default()
+            });
+        })
+    }
+
+    /// Does what GPUI does directly before it draws a frame. The test platform has no frames.
+    pub fn next_frame(&self) {
+        if let Some(mut window) = self.window() {
+            window.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        self.cx.run_until_parked();
     }
 
     fn at_center(

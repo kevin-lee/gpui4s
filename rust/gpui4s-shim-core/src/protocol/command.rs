@@ -13,18 +13,38 @@ coded_enum! {
     }
 }
 
-/// The kind of event that a node can listen to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EventKind {
-    Click,
+/// Makes the enum of the kinds of events, with one bit of the mask for each kind.
+macro_rules! event_kinds {
+    ($($(#[$doc:meta])* $name:ident = $bit:literal,)*) => {
+        /// The kind of event that a node can listen to.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum EventKind {
+            $($(#[$doc])* $name,)*
+        }
+
+        impl EventKind {
+            pub const ALL: &'static [EventKind] = &[$(EventKind::$name,)*];
+
+            fn bit(self) -> u32 {
+                match self {
+                    $(EventKind::$name => 1 << $bit,)*
+                }
+            }
+        }
+
+        /// The bits of all kinds.
+        const KNOWN_LISTENERS: u32 = $((1 << $bit) |)* 0;
+    };
 }
 
-impl EventKind {
-    fn bit(self) -> u32 {
-        match self {
-            EventKind::Click => 1,
-        }
-    }
+event_kinds! {
+    Click = 0,
+    MouseDown = 1,
+    MouseUp = 2,
+    MouseMove = 3,
+    /// The mouse enters the node or leaves it.
+    Hover = 4,
+    Scroll = 5,
 }
 
 /// The kinds of events that a node listens to, with one bit for each kind.
@@ -32,8 +52,6 @@ impl EventKind {
 pub struct Listeners(u32);
 
 impl Listeners {
-    const KNOWN: u32 = 1;
-
     pub fn new(events: &[EventKind]) -> Self {
         Self(events.iter().fold(0, |mask, event| mask | event.bit()))
     }
@@ -51,7 +69,7 @@ impl Read for Listeners {
     fn read(reader: &mut Reader<'_>) -> Result<Self> {
         let position = reader.position();
         let mask = reader.u32()?;
-        match mask & !Self::KNOWN {
+        match mask & !KNOWN_LISTENERS {
             0 => Ok(Self(mask)),
             unknown => Err(ProtocolError::UnknownCode {
                 kind: CodeKind::Listeners,

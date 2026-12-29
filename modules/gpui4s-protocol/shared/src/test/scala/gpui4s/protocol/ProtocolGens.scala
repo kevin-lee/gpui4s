@@ -58,6 +58,10 @@ object ProtocolGens {
       case StylePropertyName.BorderColor => genColor.map(StyleProperty.BorderColor(_))
       case StylePropertyName.TextColor => genColor.map(StyleProperty.TextColor(_))
       case StylePropertyName.TextSize => genAbsoluteLength.map(StyleProperty.TextSize(_))
+      case StylePropertyName.Opacity => genOpacity.map(StyleProperty.Opacity(_))
+      case StylePropertyName.Cursor => genOf(CursorStyle.values).map(StyleProperty.Cursor(_))
+      case StylePropertyName.OverflowX => genOf(Overflow.values).map(StyleProperty.OverflowX(_))
+      case StylePropertyName.OverflowY => genOf(Overflow.values).map(StyleProperty.OverflowY(_))
     }
 
   def genCommand: Gen[Command] =
@@ -97,8 +101,8 @@ object ProtocolGens {
       } yield Command.ClearStyle(id, state, properties),
       for {
         id     <- genNodeId
-        events <- Gen.element1(Set.empty[EventKind], Set(EventKind.Click))
-      } yield Command.SetListeners(id, events),
+        events <- Gen.list(genOf(EventKind.values), Range.linear(0, 6))
+      } yield Command.SetListeners(id, events.toSet),
       for {
         id     <- genWindowId
         title  <- genText
@@ -130,6 +134,26 @@ object ProtocolGens {
         node  <- genNodeId
         click <- genClickEvent
       } yield Event.Click(node, click.source, click.position, click.modifiers, click.count),
+      for {
+        node <- genNodeId
+        down <- genMouseDownEvent
+      } yield Event.MouseDown(node, down.button, down.position, down.modifiers, down.count),
+      for {
+        node <- genNodeId
+        up   <- genMouseDownEvent
+      } yield Event.MouseUp(node, up.button, up.position, up.modifiers, up.count),
+      for {
+        node <- genNodeId
+        move <- genMouseMoveEvent
+      } yield Event.MouseMove(node, move.position, move.pressedButton, move.modifiers),
+      for {
+        node  <- genNodeId
+        event <- genOf(HoverEvent.values)
+      } yield Event.Hover(node, event),
+      for {
+        node   <- genNodeId
+        scroll <- genScrollEvent
+      } yield Event.Scroll(node, scroll.position, scroll.delta, scroll.modifiers),
       genWindowId.map(Event.WindowOpened(_)),
       genWindowId.map(Event.WindowClosed(_)),
       Gen.constant(Event.CloseDelayed),

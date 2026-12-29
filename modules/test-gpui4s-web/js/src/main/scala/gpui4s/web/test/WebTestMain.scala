@@ -15,7 +15,12 @@ import scala.scalajs.concurrent.JSExecutionContext
 object WebTestMain {
 
   def main(args: Array[String]): Unit = {
-    TestPage.install(WebTestApp.finishSaves, () => WebTestApp.countSaves)
+    TestPage.install(
+      WebTestApp.finishSaves,
+      () => WebTestApp.countSaves,
+      () => MouseTestApp.countViews,
+      () => MouseTestApp.ask(),
+    )
     TestPage.search match {
       case "?checks" => WebBackend.load().foreach(_.foreach(runChecks))(JSExecutionContext.queue)
       case "?broken-font" =>
@@ -26,6 +31,7 @@ object WebTestMain {
             ShimWebTest.testBreakFont()
             WebTestApp.main(args)
           }(JSExecutionContext.queue)
+      case "?mouse" => MouseTestApp.main(args)
       case _ => WebTestApp.main(args)
     }
   }

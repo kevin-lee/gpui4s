@@ -4,13 +4,19 @@ import cats.derived.*
 import cats.{Eq, Show}
 import gpui4s.core
 
-/** The state of a node that a style applies to. Version 1 of the protocol has only the base style.
+/** The state of a node that a style applies to. The style of a later state wins.
   *
   * @author Kevin Lee
   * @since 2026-12-29
   */
 enum StyleState derives Eq, Show {
   case Base
+
+  /** While the mouse is over the node. */
+  case Hover
+
+  /** While a mouse button is down that went down over the node. */
+  case Active
 }
 
 /** One property of a style with its value. */
@@ -53,6 +59,10 @@ enum StyleProperty {
   case BorderColor(value: core.Color)
   case TextColor(value: core.Color)
   case TextSize(value: core.AbsoluteLength)
+  case Opacity(value: core.Opacity)
+  case Cursor(value: core.CursorStyle)
+  case OverflowX(value: core.Overflow)
+  case OverflowY(value: core.Overflow)
 }
 object StyleProperty {
   /* kittens cannot derive these instances, because the enum has more than 32 cases.
@@ -101,6 +111,10 @@ object StyleProperty {
       case StyleProperty.BorderColor(_) => StylePropertyName.BorderColor
       case StyleProperty.TextColor(_) => StylePropertyName.TextColor
       case StyleProperty.TextSize(_) => StylePropertyName.TextSize
+      case StyleProperty.Opacity(_) => StylePropertyName.Opacity
+      case StyleProperty.Cursor(_) => StylePropertyName.Cursor
+      case StyleProperty.OverflowX(_) => StylePropertyName.OverflowX
+      case StyleProperty.OverflowY(_) => StylePropertyName.OverflowY
     }
   }
 }
@@ -145,6 +159,10 @@ enum StylePropertyName(val code: Int) {
   case BorderColor extends StylePropertyName(36)
   case TextColor extends StylePropertyName(37)
   case TextSize extends StylePropertyName(38)
+  case Opacity extends StylePropertyName(39)
+  case Cursor extends StylePropertyName(40)
+  case OverflowX extends StylePropertyName(41)
+  case OverflowY extends StylePropertyName(42)
 }
 object StylePropertyName {
   given stylePropertyNameEq: Eq[StylePropertyName]     = Eq.fromUniversalEquals

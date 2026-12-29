@@ -85,12 +85,17 @@ object DiffSpec extends Properties {
     def children: List[NodeId] = childIds(rendered.root)
 
     /** What a click on each node sends. */
-    def messages: List[Option[Int]] = ids.map(rendered.click(_).flatMap(_(event)))
+    def messages: List[Option[Int]] = ids.map(rendered.handlers(_).flatMap(_.click).flatMap(_(event)))
+
+    /** What each event on each node sends. It is `None` for a text. */
+    def results: List[Option[List[Option[Option[Int]]]]] =
+      ids.map(rendered.handlers(_).map(CoreGens.NodeEvents.simple.resultsOf(_)))
 
     /** What a click on the innermost button sends. [[messages]] goes through the tree for each node, so it is too slow
       * for a deep tree.
       */
-    def innermost: Option[Int] = ids.dropRight(1).lastOption.flatMap(rendered.click(_)).flatMap(_(event))
+    def innermost: Option[Int] =
+      ids.dropRight(1).lastOption.flatMap(rendered.handlers(_)).flatMap(_.click).flatMap(_(event))
   }
 
   private def both(element: Element[Int]): Both = {
@@ -98,21 +103,25 @@ object DiffSpec extends Properties {
     Both(rendering.tree, ReferenceTree.empty.applyAll(rendering.commands), rendering.commands, rendering.errors)
   }
 
-  /** What a click on each node of the element must send, in the order of [[Both.ids]]. */
-  private def expectedMessages(element: Element[Int]): List[Option[Int]] = {
+  /** What each event on each node of the element must send, in the order of [[Both.ids]]. */
+  private def expectedResults(element: Element[Int]): List[Option[List[Option[Option[Int]]]]] = {
     enum Waiting {
       case Of[A](element: Element[A], toMsg: A => Int)
     }
     @tailrec
-    def go(waiting: List[Waiting], done: List[Option[Int]]): List[Option[Int]] = waiting match {
+    def go(
+      waiting: List[Waiting],
+      done: List[Option[List[Option[Option[Int]]]]],
+    ): List[Option[List[Option[Option[Int]]]]] = waiting match {
       case Nil => done.reverse
       case Waiting.Of(Element.Text(_), _) :: rest => go(rest, None :: done)
       case Waiting.Of(Element.Mapped(inner, f), toMsg) :: rest => go(Waiting.Of(inner, f.andThen(toMsg)) :: rest, done)
       case Waiting.Of(Element.Keyed(_, inner), toMsg) :: rest => go(Waiting.Of(inner, toMsg) :: rest, done)
       case Waiting.Of(Element.Memo(_, dependency, _, render), toMsg) :: rest =>
         go(Waiting.Of(render(dependency), toMsg) :: rest, done)
-      case Waiting.Of(Element.Div(_, handler, children), toMsg) :: rest =>
-        go(children.map(Waiting.Of(_, toMsg)) ::: rest, handler.flatMap(_(event)).map(toMsg) :: done)
+      case Waiting.Of(Element.Div(_, handlers, children), toMsg) :: rest =>
+        val results = CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg)))
+        go(children.map(Waiting.Of(_, toMsg)) ::: rest, results.some :: done)
     }
     go(List(Waiting.Of(element, identity[Int])), List.empty)
   }
@@ -121,12 +130,14 @@ object DiffSpec extends Properties {
   private def shows(tree: Both, element: Element[Int]): Result = {
     val expected = TreeShape.ofView(element)
     // A root that is a text has a `div` around it.
-    val around   = List.fill(expected.nodes.length - TreeShape.ofElement(element).nodes.length)(None)
+    val around   = List.fill(expected.nodes.length - TreeShape.ofElement(element).nodes.length)(
+      CoreGens.NodeEvents.simple.resultsOf(Handlers.none: Handlers[Int]).some
+    )
     Result.all(
       List(
         tree.reference.map(TreeShape.ofReference(_, tree.rendered.root)) ==== Right(Some(expected)),
         tree.reference.map(_.nodes.size) ==== Right(expected.nodes.length),
-        tree.messages ==== around ::: expectedMessages(element),
+        tree.results ==== around ::: expectedResults(element),
       )
     )
   }

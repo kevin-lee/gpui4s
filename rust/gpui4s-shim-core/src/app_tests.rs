@@ -7,10 +7,13 @@ use gpui::Modifiers;
 use super::*;
 use crate::protocol::{
     AbsoluteLength, ChildIndex, ClickCount, ClickSource, Command, DefiniteLength, Display,
-    EventKind, FlexDirection, Length, Listeners, NodeKind, Pixels, Position, StyleProperty,
+    EventKind, FlexDirection, Length, Listeners, NodeId, NodeKind, Pixels, Position, StyleProperty,
     StyleState, decode_events, encode_commands,
 };
 use crate::test_support::TestApp;
+
+#[path = "mouse_tests.rs"]
+mod mouse;
 
 fn pixels(value: f32) -> Pixels {
     Pixels::new(value).expect("valid pixels")
@@ -47,25 +50,30 @@ fn text(id: u64, text: &str) -> Command {
 }
 
 fn style(id: u64, properties: Vec<StyleProperty>) -> Command {
+    style_in(id, StyleState::Base, properties)
+}
+
+fn style_in(id: u64, state: StyleState, properties: Vec<StyleProperty>) -> Command {
     Command::SetStyle {
         id: NodeId(id),
-        state: StyleState::Base,
+        state,
         properties,
     }
 }
 
 fn listen(id: u64) -> Command {
+    listen_to(id, &[EventKind::Click])
+}
+
+fn listen_to(id: u64, events: &[EventKind]) -> Command {
     Command::SetListeners {
         id: NodeId(id),
-        events: Listeners::new(&[EventKind::Click]),
+        events: Listeners::new(events),
     }
 }
 
 fn stop_listening(id: u64) -> Command {
-    Command::SetListeners {
-        id: NodeId(id),
-        events: Listeners::new(&[]),
-    }
+    listen_to(id, &[])
 }
 
 fn open(window: u64, root: u64) -> Command {
@@ -118,6 +126,8 @@ type Reaction = fn(&Event) -> Vec<Command>;
 struct Scala {
     shim: Rc<Shim>,
     events: Rc<RefCell<Vec<Event>>>,
+    /// The number of events in each batch.
+    batches: Rc<RefCell<Vec<usize>>>,
     ends: Rc<Cell<usize>>,
     /// The answers to the platform after `Terminate::Later`.
     replies: Rc<RefCell<Vec<bool>>>,
@@ -128,14 +138,17 @@ impl Scala {
         let events: Rc<RefCell<Vec<Event>>> = Rc::default();
         let ends: Rc<Cell<usize>> = Rc::default();
         let replies: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let batches: Rc<RefCell<Vec<usize>>> = Rc::default();
         let shim = Rc::new_cyclic(|weak: &std::rc::Weak<Shim>| {
             let (weak, events, ends) = (weak.clone(), events.clone(), ends.clone());
+            let batches = batches.clone();
             let replies = replies.clone();
             Shim {
                 state: RefCell::default(),
                 on_event: Rc::new(move |bytes| {
                     let batch = decode_events(bytes).expect("the events are valid");
                     assert!(batch.skipped.is_empty());
+                    batches.borrow_mut().push(batch.messages.len());
                     for event in batch.messages {
                         let commands = react(&event);
                         events.borrow_mut().push(event);
@@ -157,9 +170,20 @@ impl Scala {
         Self {
             shim,
             events,
+            batches,
             ends,
             replies,
         }
+    }
+
+    /// Forgets the events until now.
+    fn forget(&self) {
+        self.events.borrow_mut().clear();
+        self.batches.borrow_mut().clear();
+    }
+
+    fn batches(&self) -> Vec<usize> {
+        self.batches.borrow().clone()
     }
 
     fn events(&self) -> Vec<Event> {

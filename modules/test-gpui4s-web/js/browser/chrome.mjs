@@ -135,6 +135,11 @@ async function connect(socket) {
       await call("Input.dispatchMouseEvent", { type: "mousePressed", ...event });
       await call("Input.dispatchMouseEvent", { type: "mouseReleased", ...event });
     },
+    /** `type` is `mouseMoved`, `mousePressed` or `mouseReleased`. */
+    mouse: (type, { x, y }) =>
+      call("Input.dispatchMouseEvent", { type, x, y, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) }),
+    /** A positive `y` shows what is below, as in a browser. */
+    wheel: ({ x, y }, deltaY) => call("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY }),
     /** Waits until the browser drew 2 more frames. */
     nextFrames: () =>
       evaluate(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`),

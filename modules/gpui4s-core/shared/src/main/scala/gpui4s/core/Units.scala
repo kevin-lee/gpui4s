@@ -44,6 +44,23 @@ object FlexFactor extends Refined[Float], CatsEqShow[Float] {
   override inline def predicate(a: Float): Boolean    = a >= 0f && a <= Float.MaxValue
 }
 
+/** How much of an element shows. 0 is invisible, and 1 is opaque.
+  *
+  * It is not an `InlinedNumericMinMax` for the same reason as [[FlexFactor]].
+  */
+type Opacity = Opacity.Type
+object Opacity extends Refined[Float], CatsEqShow[Float] {
+  override inline def invalidReason(a: Float): String = expectedMessage("a number from 0 to 1")
+  override inline def predicate(a: Float): Boolean    = a >= 0f && a <= 1f
+}
+
+/** A number of text lines, which a mouse wheel scrolls. */
+type Lines = Lines.Type
+object Lines extends InlinedNumericMinMax[Float], CatsEqShow[Float] {
+  override inline def minValue: Float = Float.MinValue
+  override inline def maxValue: Float = Float.MaxValue
+}
+
 extension (number: Int) {
 
   /** A length in pixels. Each `Int` gives a finite number, so it cannot fail.

@@ -13,6 +13,7 @@ object UnitsSpec extends Properties {
     example("no number type accepts NaN or infinity", testNotFinite),
     property("FlexFactor accepts only the finite numbers that are 0 or more", testFlexFactor),
     example("FlexFactor accepts -0.0, as the Rust side does", testFlexFactorNegativeZero),
+    property("Opacity accepts exactly the numbers from 0 to 1", testOpacity),
     property("ColorChannel accepts only the numbers from 0 to 255", testColorChannel),
     example("a literal that is not in the range does not compile", testLiterals),
   )
@@ -47,6 +48,8 @@ object UnitsSpec extends Properties {
           Result.assert(Rems.from(value).isLeft).log("Rems"),
           Result.assert(Fraction.from(value).isLeft).log("Fraction"),
           Result.assert(FlexFactor.from(value).isLeft).log("FlexFactor"),
+          Result.assert(Opacity.from(value).isLeft).log("Opacity"),
+          Result.assert(Lines.from(value).isLeft).log("Lines"),
         )
       }
     )
@@ -57,7 +60,24 @@ object UnitsSpec extends Properties {
     } yield FlexFactor.from(value).toOption.map(_.value) ==== Option.when(value >= 0f)(value)
 
   def testFlexFactorNegativeZero: Result =
-    FlexFactor.from(-0f).map(factor => bits(factor.value)) ==== Right(bits(-0f))
+    Result.all(
+      List(
+        FlexFactor.from(-0f).map(factor => bits(factor.value)) ==== Right(bits(-0f)),
+        Opacity.from(-0f).map(opacity => bits(opacity.value)) ==== Right(bits(-0f)),
+      )
+    )
+
+  def testOpacity: Property =
+    for {
+      value <- Gen.double(Range.linearFracFrom(0d, -1d, 2d)).map(_.toFloat).log("value")
+    } yield Result.all(
+      List(
+        Opacity.from(value).toOption.map(_.value) ==== Option.when(value >= 0f && value <= 1f)(value),
+        Opacity(0f).value ==== 0f,
+        Opacity(1f).value ==== 1f,
+        Result.assert(!scala.compiletime.testing.typeChecks("Opacity(1.1f)")).log("Opacity(1.1f)"),
+      )
+    )
 
   def testColorChannel: Property =
     for {

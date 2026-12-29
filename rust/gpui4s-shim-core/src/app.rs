@@ -8,6 +8,11 @@
 //!   it has the GPUI context there.
 //! - The shim holds no borrow of its state while it calls Scala.
 //!
+//! Mouse moves and scroll events can come many times in one frame. GPUI calls a Rust listener for each
+//! one, and draws one time. The shim does the same for Scala: it keeps these events, and sends all of
+//! them as one batch directly before GPUI draws. Scala runs `update` for each, and `view` one time.
+//! Each other event sends the waiting ones first, so the order stays the same.
+//!
 //! The question before a close: Scala sets it while work runs that must not be lost. So the shim can
 //! answer the close button at once, with no call to Scala. The question is a dialog of the platform
 //! that does not block, so the app continues behind it. GPUI cannot close the dialog from code, so it
@@ -24,8 +29,8 @@ use gpui::{
 };
 
 use crate::OnAppEnd;
-use crate::element::{ClickHandlers, Drawn, InputLayer, MAX_DRAWN_LEVELS, build_root, click_event};
-use crate::protocol::{Event, NodeId, StartFailure, WindowId, encode_events};
+use crate::element::{Drawn, EventSink, InputLayer, MAX_DRAWN_LEVELS, build_root};
+use crate::protocol::{Event, StartFailure, WindowId, encode_events};
 use crate::tree::{BatchError, RetainedTree, WindowTask};
 use crate::wake::WakeSignal;
 
@@ -64,6 +69,8 @@ struct State {
     /// The window commands that wait for a GPUI context.
     tasks: Vec<WindowTask>,
     windows: Vec<OpenWindow>,
+    /// The mouse moves and the scroll events that wait for the next frame.
+    waiting: Vec<Event>,
     /// The number of windows that GPUI opens now.
     opening: usize,
     ended: bool,
@@ -212,13 +219,52 @@ impl Shim {
         {
             self.state.borrow_mut().wake_count += 1;
         }
+        // They came before the work was done, and Scala can remove their nodes now.
+        self.send_waiting(cx);
         (self.on_wake)();
         self.after_callback(cx);
     }
 
     fn send(self: &Rc<Self>, event: Event, cx: &mut App) {
-        (self.on_event)(&encode_events(&[event]));
+        let mut events = self.take_waiting();
+        events.push(event);
+        (self.on_event)(&encode_events(&events));
         self.after_callback(cx);
+    }
+
+    fn send_waiting(self: &Rc<Self>, cx: &mut App) {
+        let events = self.take_waiting();
+        if !events.is_empty() {
+            (self.on_event)(&encode_events(&events));
+            self.after_callback(cx);
+        }
+    }
+
+    /// In a browser, Scala can change the tree at each time. So a node can be gone, or can have no
+    /// listener any more, and then Scala has no handler for the event.
+    fn take_waiting(&self) -> Vec<Event> {
+        let mut state = self.state.borrow_mut();
+        let mut events = std::mem::take(&mut state.waiting);
+        events.retain(|event| {
+            event
+                .target()
+                .is_none_or(|(node, kind)| state.tree.listens(node, kind))
+        });
+        events
+    }
+
+    /// Keeps an event until the next frame. When the window closes before that, `WindowClosed` sends
+    /// it.
+    fn send_with_next_frame(self: &Rc<Self>, event: Event, window: &Window) {
+        let is_first = {
+            let waiting = &mut self.state.borrow_mut().waiting;
+            waiting.push(event);
+            waiting.len() == 1
+        };
+        if is_first {
+            let shim = self.clone();
+            window.on_next_frame(move |_window, cx| shim.send_waiting(cx));
+        }
     }
 
     /// Shows what Scala changed during a callback.
@@ -580,10 +626,21 @@ impl Render for RootView {
     }
 }
 
-impl ClickHandlers for Rc<Shim> {
-    fn handler(&self, id: NodeId) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
-        let shim = self.clone();
-        move |click, _window, cx| shim.send(click_event(id, click), cx)
+impl EventSink for Rc<Shim> {
+    fn emit(&self, event: Event, window: &Window, cx: &mut App) {
+        match event {
+            Event::MouseMove { .. } | Event::Scroll { .. } => {
+                self.send_with_next_frame(event, window);
+            }
+            Event::Click { .. }
+            | Event::MouseDown { .. }
+            | Event::MouseUp { .. }
+            | Event::Hover { .. }
+            | Event::WindowOpened { .. }
+            | Event::WindowClosed { .. }
+            | Event::StartFailed { .. }
+            | Event::CloseDelayed => self.send(event, cx),
+        }
     }
 }
 

@@ -105,7 +105,8 @@ private[gpui4s] object Loop {
     state: LoopState[Model, Msg],
     inbound: List[Inbound[Msg]],
   ): Step[F, Model, Msg] = {
-    val start    = Progress[F, Model, Msg](state.phase, state.model, state.work, Rendered.Same, Cmd.none, Chain.empty)
+    val start    =
+      Progress[F, Model, Msg](state.phase, state.model, state.work, Rendered.Same, Cmd.none, Chain.empty, Map.empty)
     val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree))
     val next     = LoopState(progress.phase, progress.model, state.tree, progress.work)
     (progress.phase, progress.rendered) match {
@@ -159,6 +160,7 @@ private[gpui4s] object Loop {
     case Old
   }
 
+  /** @param handlers the handlers of the nodes that got an event in this pass. The tree of a pass does not change */
   final private case class Progress[F[*], Model, Msg](
     phase: Phase,
     model: Model,
@@ -166,6 +168,7 @@ private[gpui4s] object Loop {
     rendered: Rendered,
     cmd: Cmd[F, Msg],
     errors: Chain[RuntimeError],
+    handlers: Map[NodeId, Handlers[Msg]],
   )
 
   private enum Signal[Msg] {
@@ -211,14 +214,17 @@ private[gpui4s] object Loop {
     event: Event,
   ): Progress[F, Model, Msg] = event match {
     case Event.Click(node, source, position, modifiers, count) =>
-      tree.click(node) match {
-        case Some(handler) =>
-          Either.catchNonFatal(handler(ClickEvent(source, position, modifiers, count))) match {
-            case Right(msg) => msg.fold(progress)(update(program, progress, _))
-            case Left(cause) => fail(progress, RuntimeError.AppFailed(AppFunction.Handler, cause))
-          }
-        case None => fail(progress, RuntimeError.HandlerNotFound(node))
-      }
+      handleNodeEvent(program, tree, progress, node, ClickEvent(source, position, modifiers, count))(_.click)
+    case Event.MouseDown(node, button, position, modifiers, count) =>
+      handleNodeEvent(program, tree, progress, node, MouseDownEvent(button, position, modifiers, count))(_.mouseDown)
+    case Event.MouseUp(node, button, position, modifiers, count) =>
+      handleNodeEvent(program, tree, progress, node, MouseUpEvent(button, position, modifiers, count))(_.mouseUp)
+    case Event.MouseMove(node, position, pressed, modifiers) =>
+      handleNodeEvent(program, tree, progress, node, MouseMoveEvent(position, pressed, modifiers))(_.mouseMove)
+    case Event.Hover(node, hover) =>
+      handleNodeEvent(program, tree, progress, node, hover)(_.hover)
+    case Event.Scroll(node, position, delta, modifiers) =>
+      handleNodeEvent(program, tree, progress, node, ScrollEvent(position, delta, modifiers))(_.scroll)
     case Event.WindowOpened(MainWindow) =>
       progress.phase match {
         case Phase.Starting =>
@@ -232,6 +238,25 @@ private[gpui4s] object Loop {
     case Event.WindowClosed(id) => fail(progress, RuntimeError.UnknownWindow(id))
     case Event.StartFailed(failure) =>
       fail(progress.copy(phase = Phase.Ended(EndReason.StartFailed(failure))), RuntimeError.StartFailed(failure))
+  }
+
+  private def handleNodeEvent[F[*], Model, Msg, E](
+    program: Program[F, Model, Msg],
+    tree: RenderedTree[Msg],
+    progress: Progress[F, Model, Msg],
+    node: NodeId,
+    event: E,
+  )(select: Handlers[Msg] => Option[E => Option[Msg]]): Progress[F, Model, Msg] = {
+    val handlers = progress.handlers.get(node).orElse(tree.handlers(node)).getOrElse(Handlers.none)
+    val next     = progress.copy(handlers = progress.handlers.updated(node, handlers))
+    select(handlers) match {
+      case Some(handler) =>
+        Either.catchNonFatal(handler(event)) match {
+          case Right(msg) => msg.fold(next)(update(program, next, _))
+          case Left(cause) => fail(next, RuntimeError.AppFailed(AppFunction.Handler, cause))
+        }
+      case None => fail(next, RuntimeError.HandlerNotFound(node))
+    }
   }
 
   private def update[F[*], Model, Msg](

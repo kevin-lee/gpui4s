@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::protocol::{
-    ChildIndex, CloseQuestion, Command, EventKind, Listeners, NodeId, NodeKind, ProtocolError,
-    StyleProperty, StyleState, WindowId, WindowOptions, decode_commands,
+    ChildIndex, CloseQuestion, Command, EventKind, Listeners, NodeId, NodeKind, Overflow,
+    ProtocolError, StyleProperty, StyleState, WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -146,15 +146,71 @@ impl std::error::Error for BatchError {}
 
 type Result<A> = std::result::Result<A, TreeError>;
 
-/// A container. The style is in the order of the codes of its properties.
+/// The properties of one style, in the order of their codes.
+pub type StyleTable = BTreeMap<u8, StyleProperty>;
+
+/// The style for each state of a node.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StateStyles {
+    pub base: StyleTable,
+    pub hover: StyleTable,
+    pub active: StyleTable,
+}
+
+impl StateStyles {
+    fn of_mut(&mut self, state: StyleState) -> &mut StyleTable {
+        match state {
+            StyleState::Base => &mut self.base,
+            StyleState::Hover => &mut self.hover,
+            StyleState::Active => &mut self.active,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn of(&self, state: StyleState) -> &StyleTable {
+        match state {
+            StyleState::Base => &self.base,
+            StyleState::Hover => &self.hover,
+            StyleState::Active => &self.active,
+        }
+    }
+
+    /// A person can scroll the content.
+    fn scrolls(&self) -> bool {
+        self.base.values().any(|property| {
+            matches!(
+                property,
+                StyleProperty::OverflowX(Overflow::Scroll)
+                    | StyleProperty::OverflowY(Overflow::Scroll)
+            )
+        })
+    }
+}
+
+/// A container.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DivNode {
-    pub style: BTreeMap<u8, StyleProperty>,
+    pub styles: StateStyles,
     pub listeners: Listeners,
     /// The node has a click listener, or had one before. It stays `true`, because GPUI ends a press
     /// only on an element that tracks clicks.
     pub tracks_clicks: bool,
+    /// GPUI keeps state for the node, or did so before: a press, the mouse over it, or a scroll
+    /// offset. It stays `true`, so the state is still there when the node needs it again.
+    pub has_state: bool,
     pub children: Vec<NodeId>,
+}
+
+impl DivNode {
+    /// Call it after each change of the styles or of the listeners.
+    fn update_state(&mut self) {
+        self.tracks_clicks |= self.listeners.contains(EventKind::Click);
+        self.has_state |= self.tracks_clicks
+            || self.listeners.contains(EventKind::Hover)
+            || !self.styles.hover.is_empty()
+            || !self.styles.active.is_empty()
+            || self.styles.scrolls();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,6 +287,11 @@ impl RetainedTree {
 
     pub fn window(&self, id: WindowId) -> Option<&WindowNode> {
         self.windows.get(&id)
+    }
+
+    /// If the node exists and listens to this kind of event.
+    pub fn listens(&self, id: NodeId, event: EventKind) -> bool {
+        matches!(self.node(id), Some(Node::Div(div)) if div.listeners.contains(event))
     }
 
     /// What a person gets before a close. `None` means that a close needs no question.
@@ -351,21 +412,23 @@ impl RetainedTree {
             }
             Command::SetStyle {
                 id,
-                state: StyleState::Base,
+                state,
                 properties,
             } => {
-                let style = &mut self.div_mut(id, saved)?.style;
+                let div = self.div_mut(id, saved)?;
+                let style = div.styles.of_mut(state);
                 for property in properties {
                     style.insert(property.name().code(), property);
                 }
+                div.update_state();
                 changes.redraw = true;
             }
             Command::ClearStyle {
                 id,
-                state: StyleState::Base,
+                state,
                 properties,
             } => {
-                let style = &mut self.div_mut(id, saved)?.style;
+                let style = self.div_mut(id, saved)?.styles.of_mut(state);
                 for name in properties {
                     style.remove(&name.code());
                 }
@@ -374,7 +437,7 @@ impl RetainedTree {
             Command::SetListeners { id, events } => {
                 let div = self.div_mut(id, saved)?;
                 div.listeners = events;
-                div.tracks_clicks |= events.contains(EventKind::Click);
+                div.update_state();
                 changes.redraw = true;
             }
             Command::OpenWindow {
@@ -501,7 +564,8 @@ impl RetainedTree {
     /// The commands that make this tree from an empty one, in one fixed order. Two trees are equal
     /// for Scala when their commands are equal. `ReferenceTree` has the same function.
     ///
-    /// They do not show [`DivNode::tracks_clicks`] of a node that lost its listener.
+    /// They do not show [`DivNode::tracks_clicks`] and [`DivNode::has_state`]. A node has a command
+    /// for the hover and the active style only when that style has a property.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -520,21 +584,27 @@ impl RetainedTree {
                     text: text.clone(),
                 },
             ],
-            Node::Div(div) => vec![
-                Command::CreateNode {
+            Node::Div(div) => {
+                let styles = StyleState::ALL
+                    .iter()
+                    .map(|&state| (state, div.styles.of(state)))
+                    .filter(|(state, style)| *state == StyleState::Base || !style.is_empty())
+                    .map(|(state, style)| Command::SetStyle {
+                        id,
+                        state,
+                        properties: style.values().copied().collect(),
+                    });
+                std::iter::once(Command::CreateNode {
                     id,
                     kind: NodeKind::Div,
-                },
-                Command::SetStyle {
-                    id,
-                    state: StyleState::Base,
-                    properties: div.style.values().copied().collect(),
-                },
-                Command::SetListeners {
+                })
+                .chain(styles)
+                .chain([Command::SetListeners {
                     id,
                     events: div.listeners,
-                },
-            ],
+                }])
+                .collect()
+            }
         });
         let children = ids.iter().flat_map(|&parent| {
             let children = match &self.nodes[&parent] {

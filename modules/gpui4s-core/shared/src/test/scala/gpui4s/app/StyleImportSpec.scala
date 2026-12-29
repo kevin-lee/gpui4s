@@ -20,14 +20,14 @@ object StyleImportSpec extends Properties {
   )
 
   def testDiv: Result =
-    div.flex.gap(Pixels(8f))(text("a")).style ==== div.withStyle(Style.empty.flex.gap(Pixels(8f))).style
+    div.flex.gap(Pixels(8f))(text("a")).styles.base ==== div.withStyle(Style.empty.flex.gap(Pixels(8f))).styles.base
 
   def testStyle: Result =
     Style.empty.px(Pixels(8f)) ==== Style.empty.pl(Pixels(8f)).pr(Pixels(8f))
 
   def testPx: Result = {
     import gpui4s.core.px
-    div.px(8.px).style ==== div.px(Pixels(8f)).style
+    div.px(8.px).styles.base ==== div.px(Pixels(8f)).styles.base
   }
 
   def testText: Result =

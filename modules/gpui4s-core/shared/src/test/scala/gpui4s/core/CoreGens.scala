@@ -22,9 +22,11 @@ object CoreGens {
       1 -> Gen.element1(0f, -0f, Float.MaxValue, Float.MinValue, Float.MinPositiveValue),
     )
 
-  def genPixels: Gen[Pixels]        = genFinite.map(Pixels.unsafeFrom)
-  def genFactor: Gen[FlexFactor]    = genFinite.map(value => FlexFactor.unsafeFrom(Math.abs(value)))
-  def genFraction: Gen[Fraction]    = genFinite.map(Fraction.unsafeFrom)
+  def genPixels: Gen[Pixels]     = genFinite.map(Pixels.unsafeFrom)
+  def genFactor: Gen[FlexFactor] = genFinite.map(value => FlexFactor.unsafeFrom(Math.abs(value)))
+  def genOpacity: Gen[Opacity]   = Gen.double(Range.linearFrac(0d, 1d)).map(value => Opacity.unsafeFrom(value.toFloat))
+  def genLines: Gen[Lines]       = genFinite.map(Lines.unsafeFrom)
+  def genFraction: Gen[Fraction] = genFinite.map(Fraction.unsafeFrom)
   def genChannel: Gen[ColorChannel] = Gen.int(Range.linear(0, 255)).map(ColorChannel.unsafeFrom)
 
   /** Text with characters of 1 to 4 bytes in UTF-8. */
@@ -72,11 +74,97 @@ object CoreGens {
   def genClickEvent: Gen[ClickEvent] =
     for {
       source    <- genOf(ClickSource.values)
-      x         <- genPixels
-      y         <- genPixels
-      modifiers <- Gen.list(genOf(ModifierKey.values), Range.linear(0, 5))
-      count     <- Gen.int(Range.linear(0, Int.MaxValue)).map(ClickCount.unsafeFrom)
-    } yield ClickEvent(source, Position(x, y), modifiers.toSet, count)
+      position  <- genPosition
+      modifiers <- genModifiers
+      count     <- genClickCount
+    } yield ClickEvent(source, position, modifiers, count)
+
+  def genPosition: Gen[Position] =
+    for {
+      x <- genPixels
+      y <- genPixels
+    } yield Position(x, y)
+
+  def genModifiers: Gen[Set[ModifierKey]] = Gen.list(genOf(ModifierKey.values), Range.linear(0, 5)).map(_.toSet)
+
+  def genClickCount: Gen[ClickCount] = Gen.int(Range.linear(0, Int.MaxValue)).map(ClickCount.unsafeFrom)
+
+  def genMouseDownEvent: Gen[MouseDownEvent] =
+    for {
+      button    <- genOf(MouseButton.values)
+      position  <- genPosition
+      modifiers <- genModifiers
+      count     <- genClickCount
+    } yield MouseDownEvent(button, position, modifiers, count)
+
+  def genMouseMoveEvent: Gen[MouseMoveEvent] =
+    for {
+      position  <- genPosition
+      pressed   <- genOf(MouseButton.values).option
+      modifiers <- genModifiers
+    } yield MouseMoveEvent(position, pressed, modifiers)
+
+  def genScrollDelta: Gen[ScrollDelta] =
+    Gen.choice1(
+      for {
+        x <- genPixels
+        y <- genPixels
+      } yield ScrollDelta.InPixels(x, y),
+      for {
+        x <- genLines
+        y <- genLines
+      } yield ScrollDelta.InLines(x, y),
+    )
+
+  def genScrollEvent: Gen[ScrollEvent] =
+    for {
+      position  <- genPosition
+      delta     <- genScrollDelta
+      modifiers <- genModifiers
+    } yield ScrollEvent(position, delta, modifiers)
+
+  /** One event of each kind. Functions cannot be compared, so a test compares what handlers give for these events. */
+  final case class NodeEvents(
+    click: ClickEvent,
+    mouseDown: MouseDownEvent,
+    mouseUp: MouseUpEvent,
+    mouseMove: MouseMoveEvent,
+    hover: HoverEvent,
+    scroll: ScrollEvent,
+  ) {
+
+    /** The result of each handler, in the order of the fields. The outer `None` means that there is no handler. */
+    def resultsOf[A](handlers: Handlers[A]): List[Option[Option[A]]] = List(
+      handlers.click.map(_(click)),
+      handlers.mouseDown.map(_(mouseDown)),
+      handlers.mouseUp.map(_(mouseUp)),
+      handlers.mouseMove.map(_(mouseMove)),
+      handlers.hover.map(_(hover)),
+      handlers.scroll.map(_(scroll)),
+    )
+  }
+  object NodeEvents {
+    private val at: Position = Position(Pixels(1f), Pixels(2f))
+
+    val simple: NodeEvents = NodeEvents(
+      ClickEvent(ClickSource.Mouse, at, Set.empty, ClickCount(1)),
+      MouseDownEvent(MouseButton.Left, at, Set.empty, ClickCount(1)),
+      MouseUpEvent(MouseButton.Left, at, Set.empty, ClickCount(1)),
+      MouseMoveEvent(at, none, Set.empty),
+      HoverEvent.Entered,
+      ScrollEvent(at, ScrollDelta.InPixels(Pixels(0f), Pixels(-1f)), Set.empty),
+    )
+  }
+
+  def genNodeEvents: Gen[NodeEvents] =
+    for {
+      click  <- genClickEvent
+      down   <- genMouseDownEvent
+      up     <- genMouseDownEvent
+      move   <- genMouseMoveEvent
+      hover  <- genOf(HoverEvent.values)
+      scroll <- genScrollEvent
+    } yield NodeEvents(click, down, MouseUpEvent(up.button, up.position, up.modifiers, up.count), move, hover, scroll)
 
   /** Sets one property to a random value. There is one generator for each field of [[Style]]. */
   val genSetters: List[Gen[Style => Style]] = List(
@@ -118,6 +206,10 @@ object CoreGens {
     genColor.map(value => style => style.copy(borderColorValue = value.some)),
     genColor.map(value => style => style.copy(textColorValue = value.some)),
     genAbsoluteLength.map(value => style => style.copy(textSizeValue = value.some)),
+    genOpacity.map(value => style => style.copy(opacityValue = value.some)),
+    genOf(CursorStyle.values).map(value => style => style.copy(cursorValue = value.some)),
+    genOf(Overflow.values).map(value => style => style.copy(overflowX = value.some)),
+    genOf(Overflow.values).map(value => style => style.copy(overflowY = value.some)),
   )
 
   /** Different styles often set the same property, because half of the styles use only the first properties. */
@@ -136,16 +228,39 @@ object CoreGens {
       } yield set(style)
     }
 
-  /** Handlers that always give a message, that use the event, or that give no message. */
-  def genHandler: Gen[ClickEvent => Option[Int]] =
+  /** Few elements have a style for a state. */
+  def genStateStyles: Gen[StateStyles] = {
+    val genOther = Gen.frequency1(3 -> Gen.constant(Style.empty), 1 -> genStyle)
+    for {
+      base   <- genStyle
+      hover  <- genOther
+      active <- genOther
+    } yield StateStyles(base, hover, active)
+  }
+
+  /** A handler that always gives a message, that uses the event, or that gives no message for some events. */
+  private def genHandler[E](number: E => Int, isFirst: E => Boolean): Gen[E => Option[Int]] =
     for {
       n       <- Gen.int(Range.linear(0, 100))
-      handler <- Gen.element1[ClickEvent => Option[Int]](
+      handler <- Gen.element1[E => Option[Int]](
                    _ => n.some,
-                   event => (n + event.count.value % 100).some,
-                   event => Option.when(event.source === ClickSource.Mouse)(n),
+                   event => (n + number(event)).some,
+                   event => Option.when(isFirst(event))(n),
                  )
     } yield handler
+
+  def genHandlers: Gen[Handlers[Int]] = {
+    def some[E](number: E => Int, isFirst: E => Boolean): Gen[Option[E => Option[Int]]] =
+      Gen.frequency1(2 -> Gen.constant(none[E => Option[Int]]), 1 -> genHandler(number, isFirst).map(_.some))
+    for {
+      click     <- some[ClickEvent](_.count.value % 100, _.source === ClickSource.Mouse)
+      mouseDown <- some[MouseDownEvent](_.count.value % 100, _.button === MouseButton.Left)
+      mouseUp   <- some[MouseUpEvent](_.count.value % 100, _.button === MouseButton.Left)
+      mouseMove <- some[MouseMoveEvent](_.modifiers.size, _.pressedButton.isEmpty)
+      hover     <- some[HoverEvent](_.ordinal, _ === HoverEvent.Entered)
+      scroll    <- some[ScrollEvent](_.modifiers.size, _.modifiers.isEmpty)
+    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll)
+  }
 
   /** If 2 children of one random parent can have the same key. */
   enum SiblingKeys derives Eq {
@@ -202,8 +317,8 @@ object CoreGens {
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
   private def genDivWith(depth: Int, siblingKeys: SiblingKeys): Gen[Element[Int]] =
     for {
-      style    <- genStyle
-      handler  <- genHandler.option
+      styles   <- genStateStyles
+      handlers <- genHandlers
       elements <- Gen.list(genElementWith(depth - 1, siblingKeys), Range.linear(0, 5))
       keys     <- Gen.list(genKey.option, Range.singleton(elements.length))
     } yield {
@@ -212,7 +327,7 @@ object CoreGens {
           (used + key, element.key(key))
         case (used, (element, _)) => (used, element)
       }
-      Element.Div(style, handler, children)
+      Element.Div(styles, handlers, children)
     }
 
 }

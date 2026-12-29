@@ -66,7 +66,13 @@ object ReferenceError {
 
 /** A node as the backend keeps it. The functions of the app are not here, because they never leave the runtime. */
 enum ReferenceNode {
-  case Div(style: Map[StylePropertyName, StyleProperty], listeners: Set[EventKind], children: Vector[NodeId])
+
+  /** @param styles has a state only when the style of that state has a property */
+  case Div(
+    styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+    listeners: Set[EventKind],
+    children: Vector[NodeId],
+  )
   case Text(content: String)
 }
 
@@ -162,16 +168,21 @@ object ReferenceTree {
           case ReferenceNode.Div(_, _, _) => ReferenceError.WrongKind(id, NodeKind.Text).asLeft
         }
 
-      case Command.SetStyle(id, StyleState.Base, properties) =>
+      case Command.SetStyle(id, state, properties) =>
         tree
           .divNode(id)
-          .map(div => tree.put(id, div.withStyle(div.style ++ properties.map(property => property.name -> property))))
+          .map { div =>
+            tree.put(
+              id,
+              div.withStyle(state, div.style(state) ++ properties.map(property => property.name -> property))
+            )
+          }
 
-      case Command.ClearStyle(id, StyleState.Base, names) =>
-        tree.divNode(id).map(div => tree.put(id, div.withStyle(div.style -- names)))
+      case Command.ClearStyle(id, state, names) =>
+        tree.divNode(id).map(div => tree.put(id, div.withStyle(state, div.style(state) -- names)))
 
       case Command.SetListeners(id, events) =>
-        tree.divNode(id).map(div => tree.put(id, ReferenceNode.Div(div.style, events, div.children)))
+        tree.divNode(id).map(div => tree.put(id, ReferenceNode.Div(div.styles, events, div.children)))
 
       case Command.OpenWindow(id, WindowOptions(title, width, height), root) =>
         for {
@@ -202,12 +213,13 @@ object ReferenceTree {
       val nodes    = tree.nodes.toList.sortBy { case (id, _) => id.value }
       val content  = nodes.flatMap {
         case (id, ReferenceNode.Text(text)) => List(Command.CreateNode(id, NodeKind.Text), Command.SetText(id, text))
-        case (id, ReferenceNode.Div(style, listeners, _)) =>
-          List(
-            Command.CreateNode(id, NodeKind.Div),
-            Command.SetStyle(id, StyleState.Base, style.values.toList.sortBy(_.name.ordinal)),
-            Command.SetListeners(id, listeners),
-          )
+        case (id, div @ ReferenceNode.Div(_, listeners, _)) =>
+          val styles = StyleState
+            .values
+            .toList
+            .filter(state => state === StyleState.Base || div.styles.contains(state))
+            .map(state => Command.SetStyle(id, state, div.style(state).values.toList.sortBy(_.name.ordinal)))
+          Command.CreateNode(id, NodeKind.Div) :: styles ::: List(Command.SetListeners(id, listeners))
       }
       val children = nodes.flatMap {
         case (parent, _) =>
@@ -275,10 +287,15 @@ object ReferenceTree {
 
   extension (div: ReferenceNode.Div) {
     private def withChildren(children: Vector[NodeId]): ReferenceNode =
-      ReferenceNode.Div(div.style, div.listeners, children)
+      ReferenceNode.Div(div.styles, div.listeners, children)
 
-    private def withStyle(style: Map[StylePropertyName, StyleProperty]): ReferenceNode =
-      ReferenceNode.Div(style, div.listeners, div.children)
+    private def style(state: StyleState): Map[StylePropertyName, StyleProperty] =
+      div.styles.getOrElse(state, Map.empty)
+
+    private def withStyle(state: StyleState, style: Map[StylePropertyName, StyleProperty]): ReferenceNode = {
+      val styles = if (style.isEmpty) div.styles - state else div.styles.updated(state, style)
+      ReferenceNode.Div(styles, div.listeners, div.children)
+    }
   }
 
   private def checkIndex(parent: NodeId, index: ChildIndex, size: Int, limit: Int): Applied[Unit] =

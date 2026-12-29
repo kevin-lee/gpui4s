@@ -46,6 +46,10 @@ arbitrary! {
     FlexFactor => any_finite().prop_map(|value| valid(FlexFactor::new(value.abs())));
     ChildIndex => (0..=ChildIndex::MAX).prop_map(|value| valid(ChildIndex::new(value)));
     ClickCount => (0..=ClickCount::MAX).prop_map(|value| valid(ClickCount::new(value)));
+    Opacity => any_finite().prop_map(|value| valid(Opacity::new(value.abs().min(1.0))));
+    Lines => any_finite().prop_map(|value| valid(Lines::new(value)));
+    CursorStyle => one_of(CursorStyle::ALL);
+    Overflow => one_of(Overflow::ALL);
     Display => one_of(Display::ALL);
     FlexDirection => one_of(FlexDirection::ALL);
     FlexWrap => one_of(FlexWrap::ALL);
@@ -65,8 +69,13 @@ arbitrary! {
         4 => any::<DefiniteLength>().prop_map(Length::Definite),
         1 => Just(Length::Auto),
     ];
-    Listeners => one_of(&[true, false])
-        .prop_map(|click| Listeners::new(if click { &[EventKind::Click] } else { &[] }));
+    Listeners => vec(one_of(EventKind::ALL), 0..=EventKind::ALL.len())
+        .prop_map(|events| Listeners::new(&events));
+    Position => any::<(Pixels, Pixels)>().prop_map(|(x, y)| Position { x, y });
+    ScrollDelta => prop_oneof![
+        any::<(Pixels, Pixels)>().prop_map(|(x, y)| ScrollDelta::InPixels { x, y }),
+        any::<(Lines, Lines)>().prop_map(|(x, y)| ScrollDelta::InLines { x, y }),
+    ];
     Modifiers => any::<[bool; 5]>().prop_map(|[control, alt, shift, platform, function]| {
         Modifiers { control, alt, shift, platform, function }
     });
@@ -110,17 +119,47 @@ arbitrary! {
         (
             any::<NodeId>(),
             one_of(ClickSource::ALL),
-            any::<(Pixels, Pixels)>(),
+            any::<Position>(),
             any::<Modifiers>(),
             any::<ClickCount>(),
         )
-            .prop_map(|(node, source, (x, y), modifiers, count)| Event::Click {
+            .prop_map(|(node, source, position, modifiers, count)| Event::Click {
                 node,
                 source,
-                position: Position { x, y },
+                position,
                 modifiers,
                 count,
             }),
+        (
+            any::<NodeId>(),
+            one_of(MouseButton::ALL),
+            any::<Position>(),
+            any::<Modifiers>(),
+            any::<ClickCount>(),
+            any::<bool>(),
+        )
+            .prop_map(|(node, button, position, modifiers, count, down)| if down {
+                Event::MouseDown { node, button, position, modifiers, count }
+            } else {
+                Event::MouseUp { node, button, position, modifiers, count }
+            }),
+        (
+            any::<NodeId>(),
+            any::<Position>(),
+            prop::option::of(one_of(MouseButton::ALL)),
+            any::<Modifiers>(),
+        )
+            .prop_map(|(node, position, pressed, modifiers)| Event::MouseMove {
+                node,
+                position,
+                pressed,
+                modifiers,
+            }),
+        (any::<NodeId>(), one_of(HoverEvent::ALL))
+            .prop_map(|(node, event)| Event::Hover { node, event }),
+        any::<(NodeId, Position, ScrollDelta, Modifiers)>().prop_map(
+            |(node, position, delta, modifiers)| Event::Scroll { node, position, delta, modifiers }
+        ),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
         any::<WindowId>().prop_map(|id| Event::WindowClosed { id }),
         any::<(WindowId, String)>().prop_map(|(id, message)| Event::StartFailed {
@@ -229,7 +268,14 @@ fn the_number_types_accept_only_the_numbers_of_their_range() {
         assert_eq!(Rems::new(value), None);
         assert_eq!(Fraction::new(value), None);
         assert_eq!(FlexFactor::new(value), None);
+        assert_eq!(Opacity::new(value), None);
+        assert_eq!(Lines::new(value), None);
     }
+    assert_eq!(Opacity::new(-0.1), None);
+    assert_eq!(Opacity::new(1.1), None);
+    assert_eq!(Opacity::new(0.0).map(Opacity::value), Some(0.0));
+    assert_eq!(Opacity::new(1.0).map(Opacity::value), Some(1.0));
+    assert_eq!(Lines::new(-3.0).map(Lines::value), Some(-3.0));
     assert_eq!(FlexFactor::new(-1.0), None);
     assert_eq!(FlexFactor::new(1.5).map(FlexFactor::value), Some(1.5));
     assert_eq!(Pixels::new(-1.0).map(Pixels::value), Some(-1.0));
@@ -239,8 +285,14 @@ fn the_number_types_accept_only_the_numbers_of_their_range() {
 
 #[test]
 fn listeners_contain_the_events_that_were_given() {
-    assert!(Listeners::new(&[EventKind::Click]).contains(EventKind::Click));
-    assert!(!Listeners::default().contains(EventKind::Click));
+    for &event in EventKind::ALL {
+        let only = Listeners::new(&[event]);
+        for &other in EventKind::ALL {
+            assert_eq!(only.contains(other), other == event, "{event:?} {other:?}");
+        }
+        assert!(Listeners::new(EventKind::ALL).contains(event));
+        assert!(!Listeners::default().contains(event));
+    }
 }
 
 #[test]

@@ -311,6 +311,129 @@ async function testQuit(chrome, { webTestJS }) {
   await end(app, 1);
 }
 
+const page = [0xf5, 0xf5, 0xf5];
+const pageHover = [0xff, 0xf3, 0xc4];
+const area = [0xe3, 0xf2, 0xfd];
+const greenHover = [0x1b, 0x5e, 0x20];
+/** The color of a button that is pressed: its hover color with an opacity of 0.6 over the page. */
+const greenPressed = greenHover.map((value, i) => Math.round(value * 0.6 + page[i] * 0.4));
+
+const middleOf = ({ left, right, top, bottom }) => ({ x: (left + right) / 2, y: (top + bottom) / 2 });
+const cursorOf = (chrome) => chrome.evaluate(`getComputedStyle(document.querySelector("canvas")).cursor`);
+
+/** The to-do list: the styles of the states, the scroll offset, the cursor and each mouse event. */
+async function testTodo(chrome, { todoJS }) {
+  const app = await openApp(chrome, todoJS);
+  const large = async (color, width, height) =>
+    (await findBoxes(chrome, await chrome.screenshot(), color)).filter(
+      ({ left, right, top, bottom }) => right - left > width && bottom - top > height,
+    );
+  const waitForBox = (what, color, width, height) =>
+    waitFor(what, async () => (await large(color, width, height))[0], async () => JSON.stringify(await app.texts()));
+  await app.waitForTexts("12 of 12 open", "Below the mouse: nothing", "Scroll events: 0");
+
+  // The first row gets its hover style, and `onHover` tells the app about it.
+  const firstRow = await waitForBox("the page shows the rows", white, 300, 20);
+  await chrome.mouse("mouseMoved", { x: firstRow.left + 30, y: middleOf(firstRow).y });
+  await app.waitForTexts("Below the mouse: Task 1");
+  const hovered = await waitForBox("the row gets the hover color", pageHover, 300, 20);
+  assert.equal(hovered.top, firstRow.top);
+
+  // A scroll moves the rows, and `onScroll` gets each event. The next row is below the mouse then.
+  const step = await waitFor("the next row shows", async () => {
+    const next = (await large(white, 300, 20)).find(({ top }) => top > firstRow.top);
+    return next && next.top - firstRow.top;
+  });
+  await chrome.wheel(middleOf(firstRow), step);
+  await app.waitForTexts("Scroll events: 1", "Below the mouse: Task 2");
+  await app.saveScreenshot("todo-scrolled");
+
+  // The offset stays when the list gets a new first row: the row above the mouse is Task 1 then.
+  const add = await waitForBox("the page shows Add", green, 20, 10);
+  const inAdd = { x: add.left + 4, y: middleOf(add).y };
+  await chrome.mouse("mouseMoved", inAdd);
+  await app.waitForTexts("Below the mouse: nothing");
+  await waitForBox("Add gets the hover color", greenHover, 20, 10);
+  assert.equal(await cursorOf(chrome), "pointer");
+  await chrome.mouse("mousePressed", inAdd);
+  await waitForBox("Add gets the color of a press", greenPressed, 20, 10);
+  await chrome.mouse("mouseReleased", inAdd);
+  await app.waitForTexts("13 of 13 open", "Task 13");
+  await waitForBox("Add gets the hover color back", greenHover, 20, 10);
+  await chrome.mouse("mouseMoved", { x: firstRow.left + 30, y: middleOf(firstRow).y });
+  await app.waitForTexts("Below the mouse: Task 1", "Scroll events: 1");
+
+  // The area at the bottom gets the moves.
+  const pointer = await waitForBox("the page shows the area", area, 300, 30);
+  const place = { x: pointer.left + 200, y: pointer.top + 50 };
+  await chrome.mouse("mouseMoved", { x: place.x - 10, y: place.y });
+  await chrome.mouse("mouseMoved", place);
+  await app.waitForTexts(`The mouse is at ${place.x}, ${place.y}`);
+  assert.equal(await cursorOf(chrome), "crosshair");
+  await chrome.mouse("mouseMoved", { x: place.x, y: 5 });
+  await app.waitForTexts("Move the mouse here");
+  assertNoProblem(chrome);
+}
+
+const mouseLog = (chrome) => chrome.evaluate("gpui4sTest.mouse");
+
+/** The page `?mouse` writes each message and counts the calls of `view`. */
+async function testMouse(chrome, { webTestJS }) {
+  const app = await openApp(chrome, `${webTestJS}?mouse`);
+  await app.waitForTexts("Mouse test");
+  const box = await waitFor("the page shows the box", async () =>
+    (await findBoxes(chrome, await chrome.screenshot(), green)).find(({ left, right }) => right - left > 100),
+  );
+  const at = (dx, dy) => ({ x: box.left + dx, y: box.top + dy });
+  const waitForLog = (what, check) =>
+    waitFor(what, async () => check(await mouseLog(chrome)), async () => JSON.stringify(await mouseLog(chrome)));
+
+  await chrome.mouse("mouseMoved", at(10, 10));
+  await waitForLog("the box gets the first events", (log) => log.includes("hover Entered") && log.includes("move 10,10"));
+  await chrome.mouse("mousePressed", at(10, 10));
+  await chrome.mouse("mouseReleased", at(10, 10));
+  await chrome.wheel(at(10, 10), 30);
+  await waitForLog("the box gets the buttons and the scroll", (log) => log.at(-1) === "scroll -30");
+  const log = await mouseLog(chrome);
+  assert.deepEqual(log.filter((line) => /^(down|up|scroll)/.test(line)), ["down Left 1", "up Left 1", "scroll -30"]);
+
+  // The page sends 20 moves in one task, so they are in one frame. `update` gets each one, and `view` runs one time.
+  const before = await chrome.evaluate(`(async () => {
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    gpui4sTest.mouse.length = 0;
+    const views = gpui4sTest.countViews();
+    const canvas = document.querySelector("canvas");
+    for (let i = 1; i <= 20; i++)
+      canvas.dispatchEvent(new PointerEvent("pointermove", {
+        clientX: ${box.left} + i, clientY: ${box.top} + 5, pointerId: 1, pointerType: "mouse", bubbles: true, cancelable: true,
+      }));
+    return views;
+  })()`);
+  await waitForLog("each move arrives", (log) => log.length === 20);
+  assert.deepEqual(await mouseLog(chrome), Array.from({ length: 20 }, (_, i) => `move ${i + 1},5`));
+  assert.equal((await chrome.evaluate("gpui4sTest.countViews()")) - before, 1);
+
+  await chrome.mouse("mouseMoved", { x: box.right + 50, y: box.bottom + 50 });
+  await waitForLog("the mouse leaves", (log) => log.at(-1) === "hover Left");
+
+  // A question of GPUI is over the app, so the box gets nothing.
+  await chrome.evaluate("gpui4sTest.ask()");
+  const { wait } = await findPrompt(chrome);
+  await chrome.evaluate("void (gpui4sTest.mouse.length = 0)");
+  await chrome.mouse("mouseMoved", at(3, 3));
+  await chrome.mouse("mousePressed", at(3, 3));
+  await chrome.mouse("mouseReleased", at(3, 3));
+  await chrome.wheel(at(3, 3), 30);
+  await chrome.nextFrames();
+  assert.deepEqual(await mouseLog(chrome), []);
+  await chrome.click(wait);
+  await waitFor("the question goes away", async () => !(await isPromptOpen(chrome)));
+  await chrome.mouse("mouseMoved", at(4, 4));
+  await waitForLog("the box gets the mouse again", (log) => log.includes("move 4,4"));
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
 async function testErrors(chrome, { webTestJS }) {
   await openApp(chrome, `${webTestJS}?checks`);
   const log = await waitFor("the page has the results", async () => {
@@ -365,6 +488,8 @@ const tests = [
   ["IO: each result of many effects changes the window, and Korean text shows", testResults],
   ["the browser asks before the tab closes only while marked work runs, and the app continues", testBeforeUnload],
   ["Cmd.quit, its question and Cmd.quitNow end the app", testQuit],
+  ["to-do list: hover, active, cursor, scroll and the mouse events change the window", testTodo],
+  ["each mouse event arrives, all moves of a frame give one view, and a question stops them", testMouse],
   ["each wrong call and a Rust panic give a typed error", testErrors],
   ["a browser without graphics and a broken font give StartFailed one time", testStartFailed],
 ];

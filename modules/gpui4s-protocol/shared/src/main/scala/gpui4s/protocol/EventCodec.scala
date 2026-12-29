@@ -1,7 +1,7 @@
 package gpui4s.protocol
 
 import cats.syntax.all.*
-import gpui4s.core.{ClickCount, ModifierKey, Position}
+import gpui4s.core.*
 
 /** The codec of a batch of events. In an app, the Rust shim encodes and Scala decodes.
   * Both functions are pure, and `decode` does not throw.
@@ -40,15 +40,77 @@ object EventCodec {
     val FontNotLoaded: Int   = 1
   }
 
+  /** The first byte of a [[gpui4s.core.ScrollDelta]]. */
+  private object ScrollUnit {
+    val Pixels: Int = 0
+    val Lines: Int  = 1
+  }
+
+  private def writePosition(writer: ByteWriter, position: Position): Unit = {
+    writer.f32(position.x.value)
+    writer.f32(position.y.value)
+  }
+
+  private def writeModifiers(writer: ByteWriter, modifiers: Set[ModifierKey]): Unit =
+    writer.u8(modifiers.toList.map(bit).sum)
+
+  private def writeButton(
+    writer: ByteWriter,
+    node: NodeId,
+    button: MouseButton,
+    position: Position,
+    modifiers: Set[ModifierKey],
+    count: ClickCount,
+  ): Unit = {
+    writer.u64(node.value)
+    CodeTable.mouseButton.write(writer, button)
+    writePosition(writer, position)
+    writeModifiers(writer, modifiers)
+    writer.u32(count.value)
+  }
+
+  private def writeDelta(writer: ByteWriter, delta: ScrollDelta): Unit = delta match {
+    case ScrollDelta.InPixels(x, y) =>
+      writer.u8(ScrollUnit.Pixels)
+      writer.f32(x.value)
+      writer.f32(y.value)
+    case ScrollDelta.InLines(x, y) =>
+      writer.u8(ScrollUnit.Lines)
+      writer.f32(x.value)
+      writer.f32(y.value)
+  }
+
   private def write(writer: ByteWriter, event: Event): Unit = event match {
     case Event.Click(node, source, position, modifiers, count) =>
       writer.message(EventCode.Click.code) { payload =>
         payload.u64(node.value)
         CodeTable.clickSource.write(payload, source)
-        payload.f32(position.x.value)
-        payload.f32(position.y.value)
-        payload.u8(modifiers.toList.map(bit).sum)
+        writePosition(payload, position)
+        writeModifiers(payload, modifiers)
         payload.u32(count.value)
+      }
+    case Event.MouseDown(node, button, position, modifiers, count) =>
+      writer.message(EventCode.MouseDown.code)(writeButton(_, node, button, position, modifiers, count))
+    case Event.MouseUp(node, button, position, modifiers, count) =>
+      writer.message(EventCode.MouseUp.code)(writeButton(_, node, button, position, modifiers, count))
+    case Event.MouseMove(node, position, pressed, modifiers) =>
+      writer.message(EventCode.MouseMove.code) { payload =>
+        payload.u64(node.value)
+        writePosition(payload, position)
+        CodeTable.pressedButton.write(payload, pressed)
+        writeModifiers(payload, modifiers)
+      }
+    case Event.Hover(node, event) =>
+      writer.message(EventCode.Hover.code) { payload =>
+        payload.u64(node.value)
+        CodeTable.hoverEvent.write(payload, event)
+      }
+    case Event.Scroll(node, position, delta, modifiers) =>
+      writer.message(EventCode.Scroll.code) { payload =>
+        payload.u64(node.value)
+        writePosition(payload, position)
+        writeDelta(payload, delta)
+        writeModifiers(payload, modifiers)
       }
     case Event.WindowOpened(id) =>
       writer.message(EventCode.WindowOpened.code)(_.u64(id.value))
@@ -71,6 +133,48 @@ object EventCodec {
 
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
 
+  private val nodeId: Decoder[NodeId] = Decoder.u64.map(NodeId(_))
+
+  private val position: Decoder[Position] =
+    for {
+      x <- StyleCodec.pixels
+      y <- StyleCodec.pixels
+    } yield Position(x, y)
+
+  private val clickCount: Decoder[ClickCount] = Decoder.nonNegativeInt(NumberKind.ClickCount)(ClickCount.from)
+
+  private val lines: Decoder[Lines] = Decoder.number(NumberKind.Lines, Decoder.f32)(Lines.from)
+
+  private val scrollDelta: Decoder[ScrollDelta] =
+    for {
+      at    <- Decoder.position
+      unit  <- Decoder.u8
+      delta <- unit match {
+                 case ScrollUnit.Pixels =>
+                   for {
+                     x <- StyleCodec.pixels
+                     y <- StyleCodec.pixels
+                   } yield ScrollDelta.InPixels(x, y)
+                 case ScrollUnit.Lines =>
+                   for {
+                     x <- lines
+                     y <- lines
+                   } yield ScrollDelta.InLines(x, y)
+                 case unknown => Decoder.fail(ProtocolError.UnknownCode(CodeKind.ScrollUnit, unknown.toLong, at))
+               }
+    } yield delta
+
+  private def buttonEvent(
+    toEvent: (NodeId, MouseButton, Position, Set[ModifierKey], ClickCount) => Event
+  ): Decoder[Event] =
+    for {
+      node      <- nodeId
+      button    <- CodeTable.mouseButton.decoder
+      position  <- position
+      modifiers <- modifiers
+      count     <- clickCount
+    } yield toEvent(node, button, position, modifiers, count)
+
   private val startFailure: Decoder[StartFailure] =
     for {
       at      <- Decoder.position
@@ -91,13 +195,33 @@ object EventCodec {
   private def payload(code: EventCode): Decoder[Event] = code match {
     case EventCode.Click =>
       for {
-        node      <- Decoder.u64
+        node      <- nodeId
         source    <- CodeTable.clickSource.decoder
-        x         <- StyleCodec.pixels
-        y         <- StyleCodec.pixels
+        position  <- position
         modifiers <- modifiers
-        count     <- Decoder.nonNegativeInt(NumberKind.ClickCount)(ClickCount.from)
-      } yield Event.Click(NodeId(node), source, Position(x, y), modifiers, count)
+        count     <- clickCount
+      } yield Event.Click(node, source, position, modifiers, count)
+    case EventCode.MouseDown => buttonEvent(Event.MouseDown(_, _, _, _, _))
+    case EventCode.MouseUp => buttonEvent(Event.MouseUp(_, _, _, _, _))
+    case EventCode.MouseMove =>
+      for {
+        node      <- nodeId
+        position  <- position
+        pressed   <- CodeTable.pressedButton.decoder
+        modifiers <- modifiers
+      } yield Event.MouseMove(node, position, pressed, modifiers)
+    case EventCode.Hover =>
+      for {
+        node  <- nodeId
+        event <- CodeTable.hoverEvent.decoder
+      } yield Event.Hover(node, event)
+    case EventCode.Scroll =>
+      for {
+        node      <- nodeId
+        position  <- position
+        delta     <- scrollDelta
+        modifiers <- modifiers
+      } yield Event.Scroll(node, position, delta, modifiers)
     case EventCode.WindowOpened => windowId.map(Event.WindowOpened(_))
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))

@@ -20,6 +20,8 @@ object StyleSpec extends Properties {
     example("the methods for sides and corners set the correct properties", testSides),
     example("the methods for flexbox set the values that GPUI sets", testFlexbox),
     example("the methods for colors set the correct properties", testColors),
+    example("the methods for opacity, overflow and the cursor set the values that GPUI sets", testEffects),
+    property("hover and active merge a style, and change nothing else", testStates),
     example("a style and a div have the same methods", testStyleAndDiv),
     example("a length of the wrong type does not compile", testWrongTypes),
   )
@@ -226,12 +228,77 @@ object StyleSpec extends Properties {
     )
   }
 
+  def testEffects: Result = {
+    val e      = Style.empty
+    val hidden = Overflow.Hidden.some
+    val scroll = Overflow.Scroll.some
+    Result.all(
+      List(
+        e.opacity(Opacity(0.5f)) ==== e.copy(opacityValue = Opacity(0.5f).some),
+        e.overflowHidden ==== e.copy(overflowX = hidden, overflowY = hidden),
+        e.overflowXHidden ==== e.copy(overflowX = hidden),
+        e.overflowYHidden ==== e.copy(overflowY = hidden),
+        e.overflowScroll ==== e.copy(overflowX = scroll, overflowY = scroll),
+        e.overflowXScroll ==== e.copy(overflowX = scroll),
+        e.overflowYScroll ==== e.copy(overflowY = scroll),
+        e.cursor(CursorStyle.DragLink) ==== e.copy(cursorValue = CursorStyle.DragLink.some),
+      ) :::
+        // The expected values are the ones of gpui-macros 0.3.0, `src/styles.rs`.
+        List(
+          e.cursorDefault      -> CursorStyle.Arrow,
+          e.cursorPointer      -> CursorStyle.PointingHand,
+          e.cursorText         -> CursorStyle.IBeam,
+          e.cursorMove         -> CursorStyle.ClosedHand,
+          e.cursorNotAllowed   -> CursorStyle.OperationNotAllowed,
+          e.cursorContextMenu  -> CursorStyle.ContextualMenu,
+          e.cursorCrosshair    -> CursorStyle.Crosshair,
+          e.cursorVerticalText -> CursorStyle.IBeamCursorForVerticalLayout,
+          e.cursorAlias        -> CursorStyle.DragLink,
+          e.cursorCopy         -> CursorStyle.DragCopy,
+          e.cursorNoDrop       -> CursorStyle.OperationNotAllowed,
+          e.cursorGrab         -> CursorStyle.OpenHand,
+          e.cursorGrabbing     -> CursorStyle.ClosedHand,
+          e.cursorEwResize     -> CursorStyle.ResizeLeftRight,
+          e.cursorNsResize     -> CursorStyle.ResizeUpDown,
+          e.cursorNeswResize   -> CursorStyle.ResizeUpRightDownLeft,
+          e.cursorNwseResize   -> CursorStyle.ResizeUpLeftDownRight,
+          e.cursorColResize    -> CursorStyle.ResizeColumn,
+          e.cursorRowResize    -> CursorStyle.ResizeRow,
+          e.cursorNResize      -> CursorStyle.ResizeUp,
+          e.cursorEResize      -> CursorStyle.ResizeRight,
+          e.cursorSResize      -> CursorStyle.ResizeDown,
+          e.cursorWResize      -> CursorStyle.ResizeLeft,
+        ).map { case (style, expected) => style ==== e.copy(cursorValue = expected.some) }
+    )
+  }
+
+  def testStates: Property =
+    for {
+      base   <- CoreGens.genStyle.log("base")
+      first  <- CoreGens.genStyle.log("first")
+      second <- CoreGens.genStyle.log("second")
+    } yield {
+      val element = div.withStyle(base)(text("a"))
+      val hovered = element.hover(first).hover(second)
+      val pressed = element.active(first).active(second)
+      Result.all(
+        List(
+          hovered.styles ==== StateStyles(base, first |+| second, Style.empty),
+          pressed.styles ==== StateStyles(base, Style.empty, first |+| second),
+          hovered.active(first).styles ==== StateStyles(base, first |+| second, first),
+          hovered.children ==== element.children,
+          // A style method after `hover` changes the base style.
+          hovered.flex.styles ==== StateStyles(base.flex, first |+| second, Style.empty),
+        )
+      )
+    }
+
   def testStyleAndDiv: Result = {
     val style = Style.empty.flex.gap(8.px)
     Result.all(
       List(
-        div.flex.gap(8.px).style ==== style,
-        div.px(1.px).withStyle(style.px(2.px)).style ==== style.px(2.px),
+        div.flex.gap(8.px).styles ==== StateStyles.empty.copy(base = style),
+        div.px(1.px).withStyle(style.px(2.px)).styles ==== StateStyles.empty.copy(base = style.px(2.px)),
       )
     )
   }

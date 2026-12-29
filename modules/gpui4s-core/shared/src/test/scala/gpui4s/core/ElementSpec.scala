@@ -15,7 +15,7 @@ object ElementSpec extends Properties {
     property("Functor[Element]: 2 maps are equal to 1 map of the composed function", testComposition),
     property("the extension method map is equal to the one of Functor", testMapMethod),
     example("onClick replaces the handler, and children are added at the end", testBuilder),
-    property("onClickWith gives the event to the handler", testOnClickWith),
+    property("each handler method sets its own handler and gives it the event", testHandlers),
     example("button is a div with a text and no style", testButton),
     example("key puts a number or a text around the element", testKey),
     example("memo keeps the dependency and does not call render", testMemo),
@@ -25,15 +25,17 @@ object ElementSpec extends Properties {
 
   /** What the runtime can see of an element. Functions cannot be compared, so this has their results for some events. */
   enum Observed {
-    case Div(style: Style, clicks: Option[List[Option[Int]]], children: List[Observed])
+
+    /** @param results what each handler gives, for each of the events */
+    case Div(styles: StateStyles, results: List[List[Option[Option[Int]]]], children: List[Observed])
     case Text(content: String)
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
-  private def observe(element: Element[Int], events: List[ClickEvent]): Observed = {
+  private def observe(element: Element[Int], events: List[CoreGens.NodeEvents]): Observed = {
     def go[A](element: Element[A], toMsg: A => Int): Observed = element match {
-      case Element.Div(style, handler, children) =>
-        Observed.Div(style, handler.map(f => events.map(f(_).map(toMsg))), children.map(go(_, toMsg)))
+      case Element.Div(styles, handlers, children) =>
+        Observed.Div(styles, events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg)))), children.map(go(_, toMsg)))
       case Element.Text(content) => Observed.Text(content)
       case Element.Mapped(inner, f) => go(inner, f.andThen(toMsg))
       case Element.Keyed(_, inner) => go(inner, toMsg)
@@ -42,7 +44,9 @@ object ElementSpec extends Properties {
     go(element, identity)
   }
 
-  private def genEvents: Gen[List[ClickEvent]] = Gen.list(CoreGens.genClickEvent, Range.linear(1, 5))
+  private def genEvents: Gen[List[CoreGens.NodeEvents]] = Gen.list(CoreGens.genNodeEvents, Range.linear(1, 5))
+
+  private val noHandlers: List[Option[Option[Int]]] = List.fill(6)(None)
 
   def testIdentity: Property =
     for {
@@ -75,30 +79,58 @@ object ElementSpec extends Properties {
     )
 
   def testBuilder: Result = {
-    val event   = ClickEvent(ClickSource.Mouse, Position(1.px, 2.px), Set.empty, ClickCount(1))
     val element = div.onClick(1)(text("a")).flex(text("b"), div).onClick(2)
-    observe(element, List(event)) ====
+    observe(element, List(CoreGens.NodeEvents.simple)) ====
       Observed.Div(
-        Style.empty.flex,
-        Some(List(Some(2))),
-        List(Observed.Text("a"), Observed.Text("b"), Observed.Div(Style.empty, None, List.empty)),
+        StateStyles.empty.copy(base = Style.empty.flex),
+        List(noHandlers.patch(0, List(Some(Some(2))), 1)),
+        List(Observed.Text("a"), Observed.Text("b"), Observed.Div(StateStyles.empty, List(noHandlers), List.empty)),
       )
   }
 
-  def testOnClickWith: Property =
+  /** Each method sets its own handler, gives it the event, and keeps the other handlers. */
+  def testHandlers: Property =
     for {
-      event <- CoreGens.genClickEvent.log("event")
-    } yield observe(
-      div.onClickWith(click => Option.when(click.source === ClickSource.Mouse)(click.count.value)),
-      List(event),
-    ) ==== Observed.Div(
-      Style.empty,
-      Some(List(Option.when(event.source === ClickSource.Mouse)(event.count.value))),
-      List.empty,
-    )
+      events  <- CoreGens.genNodeEvents.log("events")
+      element <- CoreGens.genDiv(1).log("element")
+    } yield {
+      def changed(place: Int, change: Element.Div[Int] => Element.Div[Int], expected: Option[Int]): Result =
+        element match {
+          case before @ Element.Div(styles, handlers, children) =>
+            val after = change(before)
+            Result.all(
+              List(
+                events.resultsOf(after.handlers) ==== events.resultsOf(handlers).patch(place, List(Some(expected)), 1),
+                after.styles ==== styles,
+                after.children.length ==== children.length,
+              )
+            )
+          case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => Result.failure
+        }
+      val isLeftDown = events.mouseDown.button === MouseButton.Left
+      val isLeftUp = events.mouseUp.button === MouseButton.Left
+      Result.all(
+        List(
+          changed(0, _.onClick(7), Some(7)),
+          changed(0, _.onClickWith(event => Option.when(event === events.click)(7)), Some(7)),
+          changed(0, _.onClickWith(_ => None), None),
+          changed(1, _.onMouseDown(MouseButton.Left, 7), Option.when(isLeftDown)(7)),
+          changed(1, _.onMouseDownWith(event => Option.when(event === events.mouseDown)(7)), Some(7)),
+          changed(2, _.onMouseUp(MouseButton.Left, 7), Option.when(isLeftUp)(7)),
+          changed(2, _.onMouseUpWith(event => Option.when(event === events.mouseUp)(7)), Some(7)),
+          changed(3, _.onMouseMove(event => if (event === events.mouseMove) 7 else 8), Some(7)),
+          changed(3, _.onMouseMoveWith(_ => None), None),
+          changed(4, _.onHover(event => if (event === events.hover) 7 else 8), Some(7)),
+          changed(4, _.onHoverWith(_ => None), None),
+          changed(5, _.onScroll(event => if (event === events.scroll) 7 else 8), Some(7)),
+          changed(5, _.onScrollWith(_ => None), None),
+        )
+      )
+    }
 
   def testButton: Result =
-    observe(button("+"), List.empty) ==== Observed.Div(Style.empty, None, List(Observed.Text("+")))
+    observe(button("+"), List.empty) ====
+      Observed.Div(StateStyles.empty, List.empty, List(Observed.Text("+")))
 
   private def keyOf(element: Element[Int]): Option[Key] = element match {
     case Element.Keyed(key, _) => key.some

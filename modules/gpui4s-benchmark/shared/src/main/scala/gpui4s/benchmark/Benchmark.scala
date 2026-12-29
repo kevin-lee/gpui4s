@@ -70,7 +70,7 @@ object Benchmark {
   /** The search for the handler of a click. An unknown node is the worst case, because it visits each node. */
   private def search(): Unit = Sizes.foreach { nodes =>
     val tree = RenderedTree.create(Rows.view(Rows.ofNodes(nodes), RowMemo.With)).tree
-    show(nodes, (RowMemo.With: RowMemo).show, "click")("search", Measure.run(() => tree.click(NodeId(-1L))))
+    show(nodes, (RowMemo.With: RowMemo).show, "click")("search", Measure.run(() => tree.handlers(NodeId(-1L))))
   }
 
   private def show(nodes: Int, rowMemo: String, name: String)(part: String, timing: Timing): Unit = {

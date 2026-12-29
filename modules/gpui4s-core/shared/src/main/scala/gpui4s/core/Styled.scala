@@ -20,7 +20,7 @@ object Styled {
 
   given styledDiv[Msg]: Styled[Element.Div[Msg]] with {
     override def modifyStyle(a: Element.Div[Msg])(f: Style => Style): Element.Div[Msg] =
-      new Element.Div(f(a.style), a.clickHandler, a.children)
+      new Element.Div(a.styles.copy(base = f(a.styles.base)), a.handlers, a.children)
   }
 
 }
@@ -299,6 +299,76 @@ object HasStyle {
 
     def textSize[L](length: L)(using ToAbsoluteLength[L]): A =
       styled.modifyStyle(a)(_.copy(textSizeValue = length.toAbsoluteLength.some))
+
+    /** 0 makes the element and its children invisible, and they keep their space. */
+    def opacity(opacity: Opacity): A = styled.modifyStyle(a)(_.copy(opacityValue = opacity.some))
+
+    /** Hides the content that is outside this element. */
+    def overflowHidden: A =
+      styled.modifyStyle(a)(_.copy(overflowX = Overflow.Hidden.some, overflowY = Overflow.Hidden.some))
+
+    def overflowXHidden: A = styled.modifyStyle(a)(_.copy(overflowX = Overflow.Hidden.some))
+
+    def overflowYHidden: A = styled.modifyStyle(a)(_.copy(overflowY = Overflow.Hidden.some))
+
+    /** A person can scroll the content that is outside this element. The element needs a limit for its size, for example
+      * `h` or `maxH`. It has no effect in the style of a state.
+      */
+    def overflowScroll: A =
+      styled.modifyStyle(a)(_.copy(overflowX = Overflow.Scroll.some, overflowY = Overflow.Scroll.some))
+
+    def overflowXScroll: A = styled.modifyStyle(a)(_.copy(overflowX = Overflow.Scroll.some))
+
+    def overflowYScroll: A = styled.modifyStyle(a)(_.copy(overflowY = Overflow.Scroll.some))
+
+    /** How the mouse pointer looks over this element. */
+    def cursor(cursor: CursorStyle): A = styled.modifyStyle(a)(_.copy(cursorValue = cursor.some))
+
+    def cursorDefault: A = a.cursor(CursorStyle.Arrow)
+
+    def cursorPointer: A = a.cursor(CursorStyle.PointingHand)
+
+    def cursorText: A = a.cursor(CursorStyle.IBeam)
+
+    def cursorMove: A = a.cursor(CursorStyle.ClosedHand)
+
+    def cursorNotAllowed: A = a.cursor(CursorStyle.OperationNotAllowed)
+
+    def cursorContextMenu: A = a.cursor(CursorStyle.ContextualMenu)
+
+    def cursorCrosshair: A = a.cursor(CursorStyle.Crosshair)
+
+    def cursorVerticalText: A = a.cursor(CursorStyle.IBeamCursorForVerticalLayout)
+
+    def cursorAlias: A = a.cursor(CursorStyle.DragLink)
+
+    def cursorCopy: A = a.cursor(CursorStyle.DragCopy)
+
+    def cursorNoDrop: A = a.cursor(CursorStyle.OperationNotAllowed)
+
+    def cursorGrab: A = a.cursor(CursorStyle.OpenHand)
+
+    def cursorGrabbing: A = a.cursor(CursorStyle.ClosedHand)
+
+    def cursorEwResize: A = a.cursor(CursorStyle.ResizeLeftRight)
+
+    def cursorNsResize: A = a.cursor(CursorStyle.ResizeUpDown)
+
+    def cursorNeswResize: A = a.cursor(CursorStyle.ResizeUpRightDownLeft)
+
+    def cursorNwseResize: A = a.cursor(CursorStyle.ResizeUpLeftDownRight)
+
+    def cursorColResize: A = a.cursor(CursorStyle.ResizeColumn)
+
+    def cursorRowResize: A = a.cursor(CursorStyle.ResizeRow)
+
+    def cursorNResize: A = a.cursor(CursorStyle.ResizeUp)
+
+    def cursorEResize: A = a.cursor(CursorStyle.ResizeRight)
+
+    def cursorSResize: A = a.cursor(CursorStyle.ResizeDown)
+
+    def cursorWResize: A = a.cursor(CursorStyle.ResizeLeft)
 
     /** Merges `style` into the style of this value. For each property, `style` wins. */
     def withStyle(style: Style): A = styled.modifyStyle(a)(_ |+| style)

@@ -15,8 +15,13 @@ enum CodeKind derives Eq, Show {
   case AlignItems
   case AlignContent
   case LengthUnit
+  case CursorStyle
+  case Overflow
   case Listeners
   case ClickSource
+  case MouseButton
+  case HoverEvent
+  case ScrollUnit
   case Modifiers
   case StartFailure
 }
@@ -27,6 +32,8 @@ enum NumberKind derives Eq, Show {
   case Rems
   case Fraction
   case FlexFactor
+  case Opacity
+  case Lines
   case ChildIndex
   case ClickCount
 }

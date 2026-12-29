@@ -15,8 +15,8 @@ import cats.syntax.all.*
   */
 enum Element[+Msg] {
 
-  /** A container. `clickHandler` is `None` when the element does not listen to clicks. */
-  case Div[+Msg](style: Style, clickHandler: Option[ClickEvent => Option[Msg]], children: List[Element[Msg]])
+  /** A container. */
+  case Div[+Msg](styles: StateStyles, handlers: Handlers[Msg], children: List[Element[Msg]])
       extends Element[Msg],
       HasStyle
 
@@ -61,21 +61,75 @@ object Element {
 
     /** Adds children after the children that the element has. */
     def apply[B >: Msg](children: Element[B]*): Element.Div[B] =
-      new Element.Div(div.style, div.clickHandler, div.children ++ children.toList)
+      new Element.Div(div.styles, div.handlers, div.children ++ children.toList)
 
     /** Sends `msg` for each click. It replaces the handler that the element has. */
     def onClick[B >: Msg](msg: B): Element.Div[B] =
-      new Element.Div(div.style, ((_: ClickEvent) => msg.some).some, div.children)
+      div.onClickWith(_ => msg.some)
 
     /** Calls `handler` for each click. `None` sends no message. It replaces the handler that the element has. */
     def onClickWith[B >: Msg](handler: ClickEvent => Option[B]): Element.Div[B] =
-      new Element.Div(div.style, handler.some, div.children)
+      div.withHandlers(_.copy(click = handler.some))
+
+    /** Sends `msg` when this mouse button goes down over the element. It replaces the handler for all buttons. */
+    def onMouseDown[B >: Msg](button: MouseButton, msg: B): Element.Div[B] =
+      div.onMouseDownWith(event => Option.when(event.button === button)(msg))
+
+    /** Calls `handler` when a mouse button goes down over the element. */
+    def onMouseDownWith[B >: Msg](handler: MouseDownEvent => Option[B]): Element.Div[B] =
+      div.withHandlers(_.copy(mouseDown = handler.some))
+
+    /** Sends `msg` when this mouse button goes up over the element. It replaces the handler for all buttons. */
+    def onMouseUp[B >: Msg](button: MouseButton, msg: B): Element.Div[B] =
+      div.onMouseUpWith(event => Option.when(event.button === button)(msg))
+
+    /** Calls `handler` when a mouse button goes up over the element. The press can have started somewhere else. */
+    def onMouseUpWith[B >: Msg](handler: MouseUpEvent => Option[B]): Element.Div[B] =
+      div.withHandlers(_.copy(mouseUp = handler.some))
+
+    /** Sends a message for each move of the mouse over the element. `update` gets each one, and `view` runs one time for
+      * all moves of a frame.
+      */
+    def onMouseMove[B >: Msg](toMsg: MouseMoveEvent => B): Element.Div[B] =
+      div.onMouseMoveWith(event => toMsg(event).some)
+
+    def onMouseMoveWith[B >: Msg](handler: MouseMoveEvent => Option[B]): Element.Div[B] =
+      div.withHandlers(_.copy(mouseMove = handler.some))
+
+    /** Sends a message when the mouse enters the element and when it leaves it. While a mouse button is down that went
+      * down over the element, a move of the mouse counts as leaving it. For a different look, use [[hover]].
+      */
+    def onHover[B >: Msg](toMsg: HoverEvent => B): Element.Div[B] =
+      div.onHoverWith(event => toMsg(event).some)
+
+    def onHoverWith[B >: Msg](handler: HoverEvent => Option[B]): Element.Div[B] =
+      div.withHandlers(_.copy(hover = handler.some))
+
+    /** Sends a message for each scroll event over the element. An element scrolls its content without it, with
+      * `overflowScroll`. `update` gets each event, and `view` runs one time for all events of a frame.
+      */
+    def onScroll[B >: Msg](toMsg: ScrollEvent => B): Element.Div[B] =
+      div.onScrollWith(event => toMsg(event).some)
+
+    def onScrollWith[B >: Msg](handler: ScrollEvent => Option[B]): Element.Div[B] =
+      div.withHandlers(_.copy(scroll = handler.some))
+
+    /** Merges `style` into the style that the element has while the mouse is over it. */
+    def hover(style: Style): Element.Div[Msg] =
+      new Element.Div(div.styles.copy(hover = div.styles.hover |+| style), div.handlers, div.children)
+
+    /** Merges `style` into the style that the element has from a press of a mouse button over it until the release. */
+    def active(style: Style): Element.Div[Msg] =
+      new Element.Div(div.styles.copy(active = div.styles.active |+| style), div.handlers, div.children)
+
+    private def withHandlers[B >: Msg](change: Handlers[B] => Handlers[B]): Element.Div[B] =
+      new Element.Div(div.styles, change(div.handlers), div.children)
   }
 
 }
 
 /** A container with no style, no handler and no children. */
-val div: Element.Div[Nothing] = new Element.Div(Style.empty, none, List.empty)
+val div: Element.Div[Nothing] = new Element.Div(StateStyles.empty, Handlers.none, List.empty)
 
 def text(content: String): Element[Nothing] = Element.Text(content)
 

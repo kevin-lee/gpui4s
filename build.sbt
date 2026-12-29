@@ -39,6 +39,7 @@ addCommandAlias(
     "benchmarkJS/test",
     "counterJS/test",
     "effectsJS/test",
+    "todoJS/test",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
 )
@@ -80,6 +81,8 @@ lazy val root = (project in file("."))
     counterNative,
     effectsJs,
     effectsNative,
+    todoJs,
+    todoNative,
     webTestJs,
   )
 
@@ -187,6 +190,24 @@ lazy val effectsNative = effects
   .settings(ShimBuild.settings)
   .dependsOn(testRuntimeNative % "test->test")
 
+/* An example with a list that scrolls, styles for the mouse and mouse events.
+ * `sbt todoNative/run` and `sbt todoJS/webPage` work as for the counter.
+ */
+lazy val todo = exampleModule("todo", crossProject(JSPlatform, NativePlatform))
+  .settings(noPublish)
+  .dependsOn(runtime)
+
+lazy val todoJs = todo
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.pageSettings)
+
+lazy val todoNative = todo
+  .native
+  .settings(nativeSettings)
+  .settings(ShimBuild.settings)
+  .dependsOn(testRuntimeNative % "test->test")
+
 /* The browser test of the `js/` backend and of the examples, with an app that only the test uses. It is not published.
  * `sbt testBrowser` runs it for both outputs of Scala.js.
  */
@@ -198,7 +219,7 @@ lazy val webTestJs = webTest
   .js
   .settings(jsSettings)
   .settings(ShimWebBuild.pageSettings)
-  .settings(ShimWebBuild.browserTestSettings(List("counterJS", "effectsJS", "webTestJS")))
+  .settings(ShimWebBuild.browserTestSettings(List("counterJS", "effectsJS", "todoJS", "webTestJS")))
   .settings(Compile / mainClass := "gpui4s.web.test.WebTestMain".some)
 
 /* Measures `view`, the diff and the encoder. It is not published, and it needs no Cargo.

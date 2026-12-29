@@ -72,6 +72,22 @@ fn style(id: u64, properties: Vec<StyleProperty>) -> Command {
     }
 }
 
+fn style_in(id: u64, state: StyleState, properties: Vec<StyleProperty>) -> Command {
+    Command::SetStyle {
+        id: node(id),
+        state,
+        properties,
+    }
+}
+
+fn clear_in(id: u64, state: StyleState, properties: Vec<StylePropertyName>) -> Command {
+    Command::ClearStyle {
+        id: node(id),
+        state,
+        properties,
+    }
+}
+
 fn clear(id: u64, properties: Vec<StylePropertyName>) -> Command {
     Command::ClearStyle {
         id: node(id),
@@ -324,6 +340,16 @@ fn a_node_tracks_clicks_from_its_first_click_listener_on() {
 }
 
 #[test]
+fn a_node_listens_only_to_its_events() {
+    let tree = tree_after(vec![listen(2, &[EventKind::MouseMove])]);
+    assert!(tree.listens(node(2), EventKind::MouseMove));
+    assert!(!tree.listens(node(2), EventKind::Click));
+    assert!(!tree.listens(node(1), EventKind::MouseMove));
+    assert!(!tree.listens(node(3), EventKind::MouseMove), "a text");
+    assert!(!tree.listens(node(99), EventKind::MouseMove), "no node");
+}
+
+#[test]
 fn a_batch_that_does_not_decode_or_has_an_unknown_message_changes_nothing() {
     let before = tree_after(vec![]);
     let mut tree = before.clone();
@@ -446,6 +472,14 @@ fn many_children_in_one_batch_copy_no_node_again_and_again() {
     assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }
 
+fn any_state() -> impl Strategy<Value = StyleState> {
+    prop::sample::select(StyleState::ALL)
+}
+
+fn any_name() -> impl Strategy<Value = StylePropertyName> {
+    prop::sample::select(StylePropertyName::ALL)
+}
+
 /// The IDs are from a small range, so that many commands are valid.
 fn any_tree_command() -> impl Strategy<Value = Command> {
     let id = || 1_u64..7;
@@ -463,7 +497,14 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
         (id(), at(), id()).prop_map(|(parent, at, child)| insert(parent, at, child)),
         (id(), at(), at()).prop_map(|(parent, from, to)| move_child(parent, from, to)),
         (id(), id()).prop_map(|(parent, child)| remove_child(parent, child)),
-        (id(), vec(any_style_property(), 0..4)).prop_map(|(id, all)| style(id, all)),
+        (id(), any_state(), vec(any_style_property(), 0..4))
+            .prop_map(|(id, state, all)| style_in(id, state, all)),
+        (id(), any_state(), vec(any_name(), 0..10))
+            .prop_map(|(id, state, names)| clear_in(id, state, names)),
+        (id(), any::<Listeners>()).prop_map(|(id, events)| Command::SetListeners {
+            id: node(id),
+            events
+        }),
         (1_u64..3, id()).prop_map(|(window, root)| open(window, root)),
         (1_u64..3).prop_map(close),
         Just(ask("random")),
@@ -499,7 +540,8 @@ proptest! {
 
         let mut copy = RetainedTree::default();
         copy.apply_all(tree.to_commands()).expect("the commands of a tree are valid");
-        prop_assert_eq!(copy, tree);
+        // The copy does not know which nodes had state in GPUI before.
+        prop_assert_eq!(copy.to_commands(), tree.to_commands());
     }
 
     #[test]
@@ -579,6 +621,40 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                     text(3, ""),
                     listen(1, &[]),
                 ],
+            ]),
+        ),
+        (
+            "states",
+            encoded(vec![
+                vec![
+                    style_in(
+                        1,
+                        StyleState::Active,
+                        vec![StyleProperty::Background(color(1))],
+                    ),
+                    style_in(
+                        1,
+                        StyleState::Hover,
+                        vec![
+                            StyleProperty::Background(color(2)),
+                            StyleProperty::Display(Display::Flex),
+                        ],
+                    ),
+                    style(2, vec![StyleProperty::OverflowY(Overflow::Scroll)]),
+                    listen(1, EventKind::ALL),
+                ],
+                // The other states keep their properties.
+                vec![
+                    clear_in(1, StyleState::Hover, vec![StylePropertyName::Background]),
+                    style(1, vec![StyleProperty::Background(color(3))]),
+                    listen(1, &[EventKind::Hover, EventKind::Scroll]),
+                ],
+                vec![
+                    clear_in(1, StyleState::Hover, vec![StylePropertyName::Display]),
+                    clear_in(1, StyleState::Active, StylePropertyName::ALL.to_vec()),
+                ],
+                vec![style_in(3, StyleState::Hover, vec![])],
+                vec![clear_in(99, StyleState::Active, vec![])],
             ]),
         ),
         (

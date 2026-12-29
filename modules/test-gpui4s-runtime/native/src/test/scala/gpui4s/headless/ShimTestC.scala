@@ -32,6 +32,38 @@ object ShimTestC {
   @blocking
   def click(node: CLongLong): CInt = extern
 
+  /** Moves the mouse to the center of the node. */
+  @name("g4s_test_move_over")
+  @blocking
+  def moveOver(node: CLongLong): CInt = extern
+
+  @name("g4s_test_move_to")
+  @blocking
+  def moveTo(x: CFloat, y: CFloat): CInt = extern
+
+  /** Presses the left mouse button over the node, and does not release it. */
+  @name("g4s_test_press")
+  @blocking
+  def press(node: CLongLong): CInt = extern
+
+  @name("g4s_test_release")
+  @blocking
+  def release(node: CLongLong): CInt = extern
+
+  /** Scrolls with the mouse over the node. A negative `y` shows what is below. */
+  @name("g4s_test_scroll")
+  @blocking
+  def scroll(node: CLongLong, y: CFloat): CInt = extern
+
+  /** The waiting mouse moves and scroll events go to Scala, as before each frame of a real window. */
+  @name("g4s_test_next_frame")
+  @blocking
+  def nextFrame(): CInt = extern
+
+  /** Writes x, y, width and height. */
+  @name("g4s_test_bounds")
+  def bounds(node: CLongLong, out: Ptr[CFloat]): CInt = extern
+
   /** Clicks the close button. It gives an error when the window stays open. */
   @name("g4s_test_close_window")
   @blocking

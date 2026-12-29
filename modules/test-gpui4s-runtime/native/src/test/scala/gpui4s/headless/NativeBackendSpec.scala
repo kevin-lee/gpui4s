@@ -256,7 +256,10 @@ object NativeBackendSpec extends Properties {
           val count = calls.updateAndGet(_ + 1)
           // An `Error` too, because each exception that goes into the shim ends the process.
           if (count === 1) sys.error("the callback fails") else throw new StackOverflowError("test") // scalafix:ok
-        case Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) | Event.CloseDelayed => ()
+        case Event.MouseDown(_, _, _, _, _) | Event.MouseUp(_, _, _, _, _) | Event.MouseMove(_, _, _, _) |
+             Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.WindowOpened(_) | Event.WindowClosed(_) |
+             Event.StartFailed(_) | Event.CloseDelayed =>
+          ()
       },
     ) { (_, _) =>
       val clicks = List.fill(2)(clickRoot())

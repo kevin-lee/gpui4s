@@ -30,6 +30,28 @@ object UiImportSpec extends Properties {
         subscriptions = _ => Sub.none,
       )
 
+    private def mouse(model: Int): Element[Int] =
+      div
+        .overflowScroll
+        .cursor(CursorStyle.PointingHand)
+        .opacity(Opacity(0.5f))
+        .hover(Style.empty.cursorPointer)
+        .active(Style.empty.opacity(Opacity(1f)))
+        .onMouseDown(MouseButton.Left, model)
+        .onMouseDownWith((down: MouseDownEvent) => Some(down.count.value))
+        .onMouseUpWith((up: MouseUpEvent) => Some(up.count.value))
+        .onMouseMove((move: MouseMoveEvent) => move.modifiers.size)
+        .onHover {
+          case HoverEvent.Entered => 1
+          case HoverEvent.Left => 0
+        }
+        .onScroll { (scroll: ScrollEvent) =>
+          scroll.delta match {
+            case ScrollDelta.InPixels(_, _) => 1
+            case ScrollDelta.InLines(_, _) => 2
+          }
+        }
+
     private def view(model: Int): Element[Int] = {
       val style: Style   = Style.empty.bg(Color.rgb(0x2e7d32)).p(1.rems)
       val width: Pixels  = 100.px
@@ -45,6 +67,7 @@ object UiImportSpec extends Properties {
           text(model.toString),
           button("+").onClickWith((_: ClickEvent) => Some(1)),
           memo(model)(count => text(count.toString)).key(Key("count")),
+          mouse(model),
         )
     }
   }
@@ -52,7 +75,7 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, children) => children.length ==== 3
+      case Element.Div(_, _, children) => children.length ==== 4
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => Result.failure
     }
   }

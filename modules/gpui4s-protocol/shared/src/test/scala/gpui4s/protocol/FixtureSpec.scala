@@ -175,6 +175,18 @@ object FixtureSpec extends Properties {
       StyleProperty.TextColor(color(255, 254, 253, 0)),
       StyleProperty.TextSize(rem(1.5f)),
     ),
+    "set-style-effects"         -> setStyle(
+      List(0f, 0.5f, 1f).map(value => StyleProperty.Opacity(Opacity.unsafeFrom(value))) :::
+        CursorStyle.values.toList.map(StyleProperty.Cursor(_)) :::
+        Overflow.values.toList.map(StyleProperty.OverflowX(_)) :::
+        List(StyleProperty.OverflowY(Overflow.Scroll))*
+    ),
+    "set-style-states"          -> List(StyleState.Hover, StyleState.Active).flatMap { state =>
+      List(
+        Command.SetStyle(node(1), state, List(StyleProperty.Background(color(1, 2, 3, 4)))),
+        Command.ClearStyle(node(1), state, List(StylePropertyName.Background)),
+      )
+    },
     "set-style-number-limits"   -> setStyle(
       StyleProperty.Width(length(defPx(-0f))),
       StyleProperty.Width(length(defPx(0.1f))),
@@ -187,10 +199,9 @@ object FixtureSpec extends Properties {
     "clear-style"               -> List(
       Command.ClearStyle(node(1), StyleState.Base, StylePropertyName.values.toList)
     ),
-    "set-listeners"             -> List(
-      Command.SetListeners(node(1), Set(EventKind.Click)),
-      Command.SetListeners(node(1), Set.empty),
-    ),
+    "set-listeners"             ->
+      (EventKind.values.toList.map(Set(_)) ::: List(EventKind.values.toSet, Set.empty[EventKind]))
+        .map(Command.SetListeners(node(1), _)),
     "open-window"               -> List(
       Command.OpenWindow(window(1), WindowOptions("Counter 카운터", Pixels(480f), Pixels(320f)), node(7))
     ),
@@ -230,6 +241,8 @@ object FixtureSpec extends Properties {
       ClickCount.unsafeFrom(count),
     )
 
+  private def position(x: Float, y: Float): Position = Position(Pixels.unsafeFrom(x), Pixels.unsafeFrom(y))
+
   private lazy val eventCases: List[(String, List[Event])] = List(
     "empty-batch"      -> List.empty,
     "click-sources"    -> List(
@@ -244,6 +257,26 @@ object FixtureSpec extends Properties {
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Platform),
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Function),
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.values.toList*),
+    ),
+    "mouse-down"       -> MouseButton
+      .values
+      .toList
+      .map(Event.MouseDown(node(1), _, position(1.5f, -2f), Set(ModifierKey.Shift), ClickCount(2))),
+    "mouse-up"         -> MouseButton
+      .values
+      .toList
+      .map(Event.MouseUp(node(2), _, position(3f, 4f), Set.empty, ClickCount(1))),
+    "mouse-move"       -> (None :: MouseButton.values.toList.map(Some(_)))
+      .map(Event.MouseMove(node(1), position(5f, 6f), _, Set(ModifierKey.Shift))),
+    "hover"            -> List(Event.Hover(node(1), HoverEvent.Entered), Event.Hover(node(1), HoverEvent.Left)),
+    "scroll"           -> List(
+      Event.Scroll(
+        node(1),
+        position(7f, 8f),
+        ScrollDelta.InPixels(Pixels(0.5f), Pixels(-20f)),
+        Set(ModifierKey.Shift),
+      ),
+      Event.Scroll(node(1), position(7f, 8f), ScrollDelta.InLines(Lines(0f), Lines(-3f)), Set.empty),
     ),
     "window-opened"    -> List(Event.WindowOpened(window(1))),
     "window-closed"    -> List(Event.WindowClosed(window(-1L))),
@@ -276,15 +309,18 @@ object FixtureSpec extends Properties {
     "invalid-utf8"                -> ProtocolError.InvalidUtf8(30),
     "cut-off-utf8"                -> ProtocolError.InvalidUtf8(30),
     "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 2L, 26),
-    "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 1L, 26),
+    "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 3L, 26),
     "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
-    "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 39L, 31),
+    "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 43L, 31),
     "unknown-style-property-name" -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 0L, 32),
     "unknown-display"             -> ProtocolError.UnknownCode(CodeKind.Display, 3L, 32),
     "unknown-flex-direction"      -> ProtocolError.UnknownCode(CodeKind.FlexDirection, 4L, 32),
     "unknown-flex-wrap"           -> ProtocolError.UnknownCode(CodeKind.FlexWrap, 3L, 32),
     "unknown-align-items"         -> ProtocolError.UnknownCode(CodeKind.AlignItems, 7L, 32),
     "unknown-align-content"       -> ProtocolError.UnknownCode(CodeKind.AlignContent, 255L, 32),
+    "unknown-cursor-style"        -> ProtocolError.UnknownCode(CodeKind.CursorStyle, 21L, 32),
+    "unknown-overflow"            -> ProtocolError.UnknownCode(CodeKind.Overflow, 4L, 32),
+    "opacity-too-large"           -> ProtocolError.NumberOutOfRange(NumberKind.Opacity, 32),
     "unknown-length-unit"         -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 4L, 32),
     "auto-as-padding"             -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 3L, 32),
     "fraction-as-border-width"    -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 2L, 32),
@@ -297,15 +333,20 @@ object FixtureSpec extends Properties {
   )
 
   private lazy val brokenEventCases: List[(String, ProtocolError)] = List(
-    "magic-of-commands"     -> ProtocolError.WrongMagic(0x43533447L),
-    "wrong-version"         -> ProtocolError.WrongVersion(MaxU32),
-    "unknown-click-source"  -> ProtocolError.UnknownCode(CodeKind.ClickSource, 3L, 26),
-    "position-nan"          -> ProtocolError.NumberOutOfRange(NumberKind.Pixels, 31),
-    "unknown-modifier"      -> ProtocolError.UnknownCode(CodeKind.Modifiers, 0xa0L, 35),
-    "click-count-too-large" -> ProtocolError.NumberOutOfRange(NumberKind.ClickCount, 36),
-    "unknown-start-failure" -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
-    "invalid-utf8"          -> ProtocolError.InvalidUtf8(23),
-    "payload-too-long"      -> ProtocolError.TrailingBytes(1, 26),
+    "magic-of-commands"      -> ProtocolError.WrongMagic(0x43533447L),
+    "wrong-version"          -> ProtocolError.WrongVersion(MaxU32),
+    "unknown-click-source"   -> ProtocolError.UnknownCode(CodeKind.ClickSource, 3L, 26),
+    "position-nan"           -> ProtocolError.NumberOutOfRange(NumberKind.Pixels, 31),
+    "unknown-modifier"       -> ProtocolError.UnknownCode(CodeKind.Modifiers, 0xa0L, 35),
+    "click-count-too-large"  -> ProtocolError.NumberOutOfRange(NumberKind.ClickCount, 36),
+    "unknown-mouse-button"   -> ProtocolError.UnknownCode(CodeKind.MouseButton, 5L, 26),
+    "unknown-pressed-button" -> ProtocolError.UnknownCode(CodeKind.MouseButton, 5L, 34),
+    "unknown-hover-event"    -> ProtocolError.UnknownCode(CodeKind.HoverEvent, 2L, 26),
+    "unknown-scroll-unit"    -> ProtocolError.UnknownCode(CodeKind.ScrollUnit, 2L, 34),
+    "scroll-lines-nan"       -> ProtocolError.NumberOutOfRange(NumberKind.Lines, 39),
+    "unknown-start-failure"  -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
+    "invalid-utf8"           -> ProtocolError.InvalidUtf8(23),
+    "payload-too-long"       -> ProtocolError.TrailingBytes(1, 26),
   )
 
   private val skipped: List[Int] = List(0x7fff, 0xffff)

@@ -168,6 +168,18 @@ private[protocol] object StyleCodec {
       case StyleProperty.TextSize(value) =>
         name(StylePropertyName.TextSize)
         writeAbsoluteLength(writer, value)
+      case StyleProperty.Opacity(value) =>
+        name(StylePropertyName.Opacity)
+        writer.f32(value.value)
+      case StyleProperty.Cursor(value) =>
+        name(StylePropertyName.Cursor)
+        CodeTable.cursorStyle.write(writer, value)
+      case StyleProperty.OverflowX(value) =>
+        name(StylePropertyName.OverflowX)
+        CodeTable.overflow.write(writer, value)
+      case StyleProperty.OverflowY(value) =>
+        name(StylePropertyName.OverflowY)
+        CodeTable.overflow.write(writer, value)
     }
   }
 
@@ -175,6 +187,8 @@ private[protocol] object StyleCodec {
   private val rems: Decoder[Rems]         = Decoder.number(NumberKind.Rems, Decoder.f32)(Rems.from)
   private val fraction: Decoder[Fraction] = Decoder.number(NumberKind.Fraction, Decoder.f32)(Fraction.from)
   private val factor: Decoder[FlexFactor] = Decoder.number(NumberKind.FlexFactor, Decoder.f32)(FlexFactor.from)
+
+  private val opacity: Decoder[Opacity] = Decoder.number(NumberKind.Opacity, Decoder.f32)(Opacity.from)
 
   /* Each type accepts its own units and gives the other units to the type inside it.
    * So the unit is already read, and `at` is the position of the unit.
@@ -258,6 +272,10 @@ private[protocol] object StyleCodec {
       case StylePropertyName.BorderColor => color.map(StyleProperty.BorderColor(_))
       case StylePropertyName.TextColor => color.map(StyleProperty.TextColor(_))
       case StylePropertyName.TextSize => absoluteLength.map(StyleProperty.TextSize(_))
+      case StylePropertyName.Opacity => opacity.map(StyleProperty.Opacity(_))
+      case StylePropertyName.Cursor => CodeTable.cursorStyle.decoder.map(StyleProperty.Cursor(_))
+      case StylePropertyName.OverflowX => CodeTable.overflow.decoder.map(StyleProperty.OverflowX(_))
+      case StylePropertyName.OverflowY => CodeTable.overflow.decoder.map(StyleProperty.OverflowY(_))
     }
 
 }
