@@ -298,6 +298,32 @@ fn each_command_that_is_not_valid_gives_its_error_and_the_batch_changes_nothing(
 }
 
 #[test]
+fn a_node_tracks_clicks_from_its_first_click_listener_on() {
+    let tracks = |tree: &RetainedTree| match tree.node(node(1)) {
+        Some(Node::Div(div)) => div.tracks_clicks,
+        other => panic!("not a div: {other:?}"),
+    };
+    let mut tree = RetainedTree::default();
+    tree.apply_all(vec![create(1, NodeKind::Div)])
+        .expect("valid");
+    assert!(!tracks(&tree));
+
+    tree.apply_all(vec![listen(1, &[])]).expect("valid");
+    assert!(!tracks(&tree));
+
+    tree.apply_all(vec![listen(1, &[EventKind::Click]), remove(9)])
+        .expect_err("the node 9 does not exist");
+    assert!(!tracks(&tree), "the batch changes nothing");
+
+    tree.apply_all(vec![listen(1, &[EventKind::Click])])
+        .expect("valid");
+    assert!(tracks(&tree));
+
+    tree.apply_all(vec![listen(1, &[])]).expect("valid");
+    assert!(tracks(&tree));
+}
+
+#[test]
 fn a_batch_that_does_not_decode_or_has_an_unknown_message_changes_nothing() {
     let before = tree_after(vec![]);
     let mut tree = before.clone();

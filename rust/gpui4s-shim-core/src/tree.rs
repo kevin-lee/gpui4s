@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::protocol::{
-    ChildIndex, CloseQuestion, Command, Listeners, NodeId, NodeKind, ProtocolError, StyleProperty,
-    StyleState, WindowId, WindowOptions, decode_commands,
+    ChildIndex, CloseQuestion, Command, EventKind, Listeners, NodeId, NodeKind, ProtocolError,
+    StyleProperty, StyleState, WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -151,6 +151,9 @@ type Result<A> = std::result::Result<A, TreeError>;
 pub struct DivNode {
     pub style: BTreeMap<u8, StyleProperty>,
     pub listeners: Listeners,
+    /// The node has a click listener, or had one before. It stays `true`, because GPUI ends a press
+    /// only on an element that tracks clicks.
+    pub tracks_clicks: bool,
     pub children: Vec<NodeId>,
 }
 
@@ -369,7 +372,9 @@ impl RetainedTree {
                 changes.redraw = true;
             }
             Command::SetListeners { id, events } => {
-                self.div_mut(id, saved)?.listeners = events;
+                let div = self.div_mut(id, saved)?;
+                div.listeners = events;
+                div.tracks_clicks |= events.contains(EventKind::Click);
                 changes.redraw = true;
             }
             Command::OpenWindow {
@@ -494,7 +499,9 @@ impl RetainedTree {
     }
 
     /// The commands that make this tree from an empty one, in one fixed order. Two trees are equal
-    /// when their commands are equal. `ReferenceTree` has the same function.
+    /// for Scala when their commands are equal. `ReferenceTree` has the same function.
+    ///
+    /// They do not show [`DivNode::tracks_clicks`] of a node that lost its listener.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();

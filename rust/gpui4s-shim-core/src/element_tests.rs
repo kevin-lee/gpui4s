@@ -201,3 +201,62 @@ fn a_click_keeps_its_source_its_modifiers_and_its_count() {
 fn the_id_of_an_element_is_the_id_of_its_node() {
     assert_eq!(element_id(NodeId(u64::MAX)), ElementId::Integer(u64::MAX));
 }
+
+struct NoHandlers;
+
+impl ClickHandlers for NoHandlers {
+    fn handler(&self, _id: NodeId) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+        |_, _, _| {}
+    }
+}
+
+/// An ID costs time in each frame, so an element gets one only for a state in it.
+#[test]
+fn an_element_has_an_id_when_it_or_an_element_below_it_tracks_clicks() {
+    use crate::protocol::{ChildIndex, Command, Listeners, NodeKind};
+
+    let create = |id| Command::CreateNode {
+        id: NodeId(id),
+        kind: NodeKind::Div,
+    };
+    let insert = |parent, child| Command::InsertChild {
+        parent: NodeId(parent),
+        index: ChildIndex::new(0).expect("a valid index"),
+        child: NodeId(child),
+    };
+    let listen = |id, events: &[EventKind]| Command::SetListeners {
+        id: NodeId(id),
+        events: Listeners::new(events),
+    };
+    // 1 has the children 2 and 4, and 2 has the child 3.
+    let mut tree = RetainedTree::default();
+    let commands = vec![
+        create(1),
+        create(2),
+        create(3),
+        create(4),
+        insert(2, 3),
+        insert(1, 4),
+        insert(1, 2),
+    ];
+    tree.apply_all(commands).expect("the commands are valid");
+    let with_id = |tree: &RetainedTree| -> Vec<u64> {
+        (1..=4)
+            .filter(|&id| {
+                let mut element =
+                    build_root(tree, NodeId(id), None, &NoHandlers, &mut Drawn::default())
+                        .expect("the node exists");
+                let has_id = element.downcast_mut::<gpui::Stateful<Div>>().is_some();
+                assert_ne!(has_id, element.downcast_mut::<Div>().is_some());
+                has_id
+            })
+            .collect()
+    };
+
+    assert_eq!(with_id(&tree), [] as [u64; 0]);
+    for events in [&[EventKind::Click] as &[EventKind], &[]] {
+        tree.apply_all(vec![listen(3, events)])
+            .expect("the command is valid");
+        assert_eq!(with_id(&tree), [1, 2, 3], "{events:?}");
+    }
+}
