@@ -45,6 +45,9 @@ private[protocol] object CodeTable {
       case StyleState.Base => 0
       case StyleState.Hover => 1
       case StyleState.Active => 2
+      case StyleState.InFocus => 3
+      case StyleState.Focus => 4
+      case StyleState.FocusVisible => 5
     },
   )
 
@@ -86,6 +89,15 @@ private[protocol] object CodeTable {
     {
       case HoverEvent.Entered => 0
       case HoverEvent.Left => 1
+    },
+  )
+
+  val keyPress: CodeTable[KeyPress] = CodeTable(
+    CodeKind.KeyPress,
+    KeyPress.values.toList,
+    {
+      case KeyPress.New => 0
+      case KeyPress.Held => 1
     },
   )
 

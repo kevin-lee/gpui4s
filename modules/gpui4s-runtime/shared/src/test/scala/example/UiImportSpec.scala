@@ -52,6 +52,28 @@ object UiImportSpec extends Properties {
           }
         }
 
+    private val field: FocusHandle = FocusHandle(Key("field"))
+
+    def focusField: Cmd[Id, Int] = Cmd.focus(field)
+
+    private def keyboard(model: Int): Element[Int] =
+      div
+        .trackFocus(field)
+        .tabIndex(0)
+        .focus(Style.empty.opacity(Opacity(1f)))
+        .focusVisible(Style.empty.opacity(Opacity(0.9f)))
+        .inFocus(Style.empty.opacity(Opacity(0.8f)))
+        .onFocus(1)
+        .onBlur(0)
+        .onKeyDownWith { (down: KeyDownEvent) =>
+          (down.keystroke, down.press) match {
+            case (Keystroke(KeyName.Up, _, modifiers), KeyPress.New) if modifiers.contains(ModifierKey.Alt) => Some(1)
+            case (_, KeyPress.New | KeyPress.Held) => None
+          }
+        }
+        .onKeyUpWith((up: KeyUpEvent) => up.keystroke.char.map(_.length))
+        .onKeyUp(KeyName.Enter, model)
+
     private def view(model: Int): Element[Int] = {
       val style: Style   = Style.empty.bg(Color.rgb(0x2e7d32)).p(1.rems)
       val width: Pixels  = 100.px
@@ -68,6 +90,7 @@ object UiImportSpec extends Properties {
           button("+").onClickWith((_: ClickEvent) => Some(1)),
           memo(model)(count => text(count.toString)).key(Key("count")),
           mouse(model),
+          keyboard(model),
         )
     }
   }
@@ -75,7 +98,7 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, children) => children.length ==== 4
+      case Element.Div(_, _, _, children) => children.length ==== 5
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => Result.failure
     }
   }
@@ -88,6 +111,7 @@ object UiImportSpec extends Properties {
       List(
         save.actions.length ==== 1L,
         Cmd.quitNow[Id, Int].actions.length ==== 1L,
+        App.focusField.actions.length ==== 1L,
         App.closeQuestion.message ==== "Saving",
         App.closeQuestion.waitLabel ==== CloseQuestion.default.waitLabel,
       )

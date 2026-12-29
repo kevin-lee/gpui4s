@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    TestDispatcher, VisualTestContext, point, px,
+    App, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels,
+    Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, point, px,
 };
 
 use crate::app::Shim;
@@ -35,11 +35,22 @@ impl TestApp {
         // also run the deferred functions after it, and the real platform does not.
         shim.launch(&mut cx.app.borrow_mut());
         cx.run_until_parked();
-        Self {
+        let app = Self {
             cx,
             dispatcher,
             wake_signal: shim.wake_signal().clone(),
+        };
+        app.activate();
+        app
+    }
+
+    /// Makes the first window active, as macOS does for a new app. The test platform does not do it.
+    /// GPUI tells nobody about the focus in a window that is not active.
+    pub fn activate(&self) {
+        if let Some(mut window) = self.window() {
+            window.update(|window, _cx| window.activate_window());
         }
+        self.cx.run_until_parked();
     }
 
     /// Runs the app until `done` gives `true`, and waits for wakes of other threads in that time.
@@ -129,6 +140,33 @@ impl TestApp {
                 ..Default::default()
             });
         })
+    }
+
+    /// Presses and releases a key, for example `a`, `shift-tab` or `enter`.
+    pub fn key(&self, stroke: &str) {
+        self.key_down(stroke, false);
+        self.key_up(stroke);
+    }
+
+    /// Presses a key. `is_held` means that the keyboard repeats it.
+    pub fn key_down(&self, stroke: &str, is_held: bool) {
+        let keystroke = parsed(stroke);
+        if let Some(mut window) = self.window() {
+            window.simulate_event(KeyDownEvent {
+                keystroke,
+                is_held,
+                prefer_character_input: false,
+            });
+        }
+        self.cx.run_until_parked();
+    }
+
+    pub fn key_up(&self, stroke: &str) {
+        let keystroke = parsed(stroke);
+        if let Some(mut window) = self.window() {
+            window.simulate_event(KeyUpEvent { keystroke });
+        }
+        self.cx.run_until_parked();
     }
 
     /// Does what GPUI does directly before it draws a frame. The test platform has no frames.
@@ -274,6 +312,11 @@ impl TestApp {
         let window = *self.cx.windows().first()?;
         Some(VisualTestContext::from_window(window, &self.cx))
     }
+}
+
+fn parsed(stroke: &str) -> Keystroke {
+    Keystroke::parse_with_os(stroke, OperatingSystem::Mac)
+        .unwrap_or_else(|error| panic!("the name of a key must be valid: {error}"))
 }
 
 /// GPUI wants a text that lives as long as the process. A test uses few nodes, so the memory that

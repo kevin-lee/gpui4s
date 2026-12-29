@@ -167,6 +167,7 @@ object Runtime {
         }
       case Cmd.Action.Attempt(effect, toMsg, _) =>
         start(effect, work)(result => Inbound.EffectDone(() => toMsg(result)))
+      case Cmd.Action.Focus(handle) => focus(handle)
       case Cmd.Action.Quit() =>
         // `settle` asks the person, or quits when the work is done at once.
         if (state.get.work.isRunning) {
@@ -192,6 +193,16 @@ object Runtime {
         case Right(()) => ()
         case Left(cause) => onDone(cause.asLeft)
       }
+    }
+
+    /** The backend has the commands of the pass already, so it knows the node. */
+    private def focus(handle: FocusHandle): Unit = phase match {
+      case Phase.Starting | Phase.Running =>
+        state.get.tree.focusTarget(handle) match {
+          case Some(node) => send(List(Command.FocusNode(node)))
+          case None => reportOne(RuntimeError.FocusTargetNotFound(handle))
+        }
+      case Phase.Ended(_) => ()
     }
 
     private def quitNow(): Unit = phase match {

@@ -16,6 +16,7 @@ object ElementSpec extends Properties {
     property("the extension method map is equal to the one of Functor", testMapMethod),
     example("onClick replaces the handler, and children are added at the end", testBuilder),
     property("each handler method sets its own handler and gives it the event", testHandlers),
+    property("focusable, tabIndex and trackFocus change only the focus of the element", testFocus),
     example("button is a div with a text and no style", testButton),
     example("key puts a number or a text around the element", testKey),
     example("memo keeps the dependency and does not call render", testMemo),
@@ -27,15 +28,21 @@ object ElementSpec extends Properties {
   enum Observed {
 
     /** @param results what each handler gives, for each of the events */
-    case Div(styles: StateStyles, results: List[List[Option[Option[Int]]]], children: List[Observed])
+    case Div(
+      styles: StateStyles,
+      results: List[List[Option[Option[Int]]]],
+      focus: FocusOptions,
+      children: List[Observed],
+    )
     case Text(content: String)
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
   private def observe(element: Element[Int], events: List[CoreGens.NodeEvents]): Observed = {
     def go[A](element: Element[A], toMsg: A => Int): Observed = element match {
-      case Element.Div(styles, handlers, children) =>
-        Observed.Div(styles, events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg)))), children.map(go(_, toMsg)))
+      case Element.Div(styles, handlers, focus, children) =>
+        val results = events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg))))
+        Observed.Div(styles, results, focus, children.map(go(_, toMsg)))
       case Element.Text(content) => Observed.Text(content)
       case Element.Mapped(inner, f) => go(inner, f.andThen(toMsg))
       case Element.Keyed(_, inner) => go(inner, toMsg)
@@ -46,7 +53,7 @@ object ElementSpec extends Properties {
 
   private def genEvents: Gen[List[CoreGens.NodeEvents]] = Gen.list(CoreGens.genNodeEvents, Range.linear(1, 5))
 
-  private val noHandlers: List[Option[Option[Int]]] = List.fill(6)(None)
+  private val noHandlers: List[Option[Option[Int]]] = List.fill(10)(None)
 
   def testIdentity: Property =
     for {
@@ -84,7 +91,12 @@ object ElementSpec extends Properties {
       Observed.Div(
         StateStyles.empty.copy(base = Style.empty.flex),
         List(noHandlers.patch(0, List(Some(Some(2))), 1)),
-        List(Observed.Text("a"), Observed.Text("b"), Observed.Div(StateStyles.empty, List(noHandlers), List.empty)),
+        FocusOptions.none,
+        List(
+          Observed.Text("a"),
+          Observed.Text("b"),
+          Observed.Div(StateStyles.empty, List(noHandlers), FocusOptions.none, List.empty),
+        ),
       )
   }
 
@@ -96,18 +108,21 @@ object ElementSpec extends Properties {
     } yield {
       def changed(place: Int, change: Element.Div[Int] => Element.Div[Int], expected: Option[Int]): Result =
         element match {
-          case before @ Element.Div(styles, handlers, children) =>
+          case before @ Element.Div(styles, handlers, focus, children) =>
             val after = change(before)
             Result.all(
               List(
                 events.resultsOf(after.handlers) ==== events.resultsOf(handlers).patch(place, List(Some(expected)), 1),
                 after.styles ==== styles,
+                after.focusOptions ==== focus,
                 after.children.length ==== children.length,
               )
             )
           case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => Result.failure
         }
       val isLeftDown = events.mouseDown.button === MouseButton.Left
+      def isEnter(keystroke: Keystroke): Boolean                                                           =
+        keystroke.key.value === "enter" && keystroke.modifiers.isEmpty
       val isLeftUp = events.mouseUp.button === MouseButton.Left
       Result.all(
         List(
@@ -124,17 +139,52 @@ object ElementSpec extends Properties {
           changed(4, _.onHoverWith(_ => None), None),
           changed(5, _.onScroll(event => if (event === events.scroll) 7 else 8), Some(7)),
           changed(5, _.onScrollWith(_ => None), None),
+          changed(6, _.onKeyDown(KeyName.Enter, 7), Option.when(isEnter(events.keyDown.keystroke))(7)),
+          changed(6, _.onKeyDownWith(event => Option.when(event === events.keyDown)(7)), Some(7)),
+          changed(7, _.onKeyUp(KeyName.Enter, 7), Option.when(isEnter(events.keyUp.keystroke))(7)),
+          changed(7, _.onKeyUpWith(event => Option.when(event === events.keyUp)(7)), Some(7)),
+          changed(8, _.onFocus(7), Some(7)),
+          changed(9, _.onBlur(7), Some(7)),
         )
       )
     }
 
   def testButton: Result =
     observe(button("+"), List.empty) ====
-      Observed.Div(StateStyles.empty, List.empty, List(Observed.Text("+")))
+      Observed.Div(StateStyles.empty, List.empty, FocusOptions.none, List(Observed.Text("+")))
+
+  def testFocus: Property =
+    for {
+      element <- CoreGens.genDiv(1).log("element")
+      index   <- Gen.int(Range.linearFrom(0, -10, 10)).log("index")
+    } yield {
+      val handle                                                                      = FocusHandle(Key("a"))
+      def changed(change: Element.Div[Int] => Element.Div[Int]): Option[FocusOptions] = element match {
+        case before @ Element.Div(_, _, _, _) => change(before).focusOptions.some
+        case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => none
+      }
+      val before                                                                      = changed(identity)
+      val focusable = before.map(_.focusability match {
+        case Focusability.NotFocusable => Focusability.Focusable
+        case other @ (Focusability.Focusable | Focusability.TabStop(_)) => other
+      })
+      Result.all(
+        List(
+          changed(_.focusable) ==== before.zip(focusable).map {
+            case (options, focusability) => options.copy(focusability = focusability)
+          },
+          changed(_.tabIndex(index)) ==== before.map(_.copy(focusability = Focusability.TabStop(index))),
+          changed(_.trackFocus(handle)) ==== focusable.map(FocusOptions(_, Some(handle))),
+          // The place in the tab order does not depend on the order of the methods.
+          changed(_.trackFocus(handle).tabIndex(index)) ==== changed(_.tabIndex(index).trackFocus(handle)),
+          FocusHandle.of(3) ==== FocusHandle(Key.Number(3L)),
+        )
+      )
+    }
 
   private def keyOf(element: Element[Int]): Option[Key] = element match {
     case Element.Keyed(key, _) => key.some
-    case Element.Div(_, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) => none
+    case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) => none
   }
 
   final case class RowId(value: Long)
@@ -155,7 +205,7 @@ object ElementSpec extends Properties {
 
   private def siteOf(element: Element[Int]): Option[MemoSite[?]] = element match {
     case Element.Memo(site, _, _, _) => site.some
-    case Element.Div(_, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) => none
+    case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) => none
   }
 
   def testMemo: Result = {

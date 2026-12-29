@@ -22,7 +22,7 @@ final class EffectApp[F[*]] private (
 
   def click(): Unit = {
     val buttons = backend.tree.nodes.toList.collect {
-      case (id, ReferenceNode.Div(_, listeners, _)) if listeners.contains(EventKind.Click) => id
+      case (id, ReferenceNode.Div(_, listeners, _, _)) if listeners.contains(EventKind.Click) => id
     }
     backend.send(buttons.map(Event.Click(_, ClickSource.Mouse, Position(1.px, 1.px), Set.empty, ClickCount(1))))
   }

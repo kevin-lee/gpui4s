@@ -29,6 +29,7 @@ object CmdSpec extends Properties {
         Gen.choice1(
           Gen.int(Range.linear(0, 100)).map(n => Cmd.effect[Id, Int](n)),
           Gen.int(Range.linear(0, 100)).map(n => Cmd.attempt[Id, Int, Int](n)(_.getOrElse(0))),
+          Gen.constant(Cmd.focus[Id, Int](FocusHandle(Key("a")))),
           Gen.constant(Cmd.quit[Id, Int]),
           Gen.constant(Cmd.quitNow[Id, Int]),
         ),
@@ -58,6 +59,7 @@ object CmdSpec extends Properties {
   private def kinds(cmd: Cmd[Id, Int]): List[(String, Option[Cmd.OnClose])] = cmd.actions.toList.map {
     case Cmd.Action.Effect(_, onClose) => ("effect", onClose.some)
     case Cmd.Action.Attempt(_, _, onClose) => ("attempt", onClose.some)
+    case Cmd.Action.Focus(handle) => (s"focus ${handle.key.show}", none)
     case Cmd.Action.Quit() => ("quit", none)
     case Cmd.Action.QuitNow() => ("quitNow", none)
   }
@@ -84,7 +86,7 @@ object CmdSpec extends Properties {
     val results: Chain[Option[Int]] = (cmd |+| attempted).actions.map {
       case Cmd.Action.Effect(run, _) => run().toOption
       case Cmd.Action.Attempt(run, toMsg, _) => toMsg(run().toEither).some
-      case Cmd.Action.Quit() | Cmd.Action.QuitNow() => none
+      case Cmd.Action.Focus(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() => none
     }
     Result.all(List(before ==== 0, results.toList ==== List(Some(1), Some(2))))
   }

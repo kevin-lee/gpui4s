@@ -101,8 +101,13 @@ object ProtocolGens {
       } yield Command.ClearStyle(id, state, properties),
       for {
         id     <- genNodeId
-        events <- Gen.list(genOf(EventKind.values), Range.linear(0, 6))
+        events <- Gen.list(genOf(EventKind.values), Range.linear(0, 10))
       } yield Command.SetListeners(id, events.toSet),
+      for {
+        id           <- genNodeId
+        focusability <- genFocusability
+      } yield Command.SetFocusability(id, focusability),
+      genNodeId.map(Command.FocusNode(_)),
       for {
         id     <- genWindowId
         title  <- genText
@@ -154,6 +159,16 @@ object ProtocolGens {
         node   <- genNodeId
         scroll <- genScrollEvent
       } yield Event.Scroll(node, scroll.position, scroll.delta, scroll.modifiers),
+      for {
+        node <- genNodeId
+        down <- genKeyDownEvent
+      } yield Event.KeyDown(node, down.keystroke, down.press),
+      for {
+        node      <- genNodeId
+        keystroke <- genKeystroke
+      } yield Event.KeyUp(node, keystroke),
+      genNodeId.map(Event.Focus(_)),
+      genNodeId.map(Event.Blur(_)),
       genWindowId.map(Event.WindowOpened(_)),
       genWindowId.map(Event.WindowClosed(_)),
       Gen.constant(Event.CloseDelayed),

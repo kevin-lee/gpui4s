@@ -103,6 +103,17 @@ fn listen(id: u64, events: &[EventKind]) -> Command {
     }
 }
 
+fn focusability(id: u64, focusability: Focusability) -> Command {
+    Command::SetFocusability {
+        id: node(id),
+        focusability,
+    }
+}
+
+fn focus(id: u64) -> Command {
+    Command::FocusNode { id: node(id) }
+}
+
 fn open(window: u64, root: u64) -> Command {
     Command::OpenWindow {
         id: WindowId(window),
@@ -218,6 +229,11 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         (clear(99, vec![]), unknown_node),
         (listen(3, &[]), not_a_div),
         (listen(99, &[]), unknown_node),
+        (focusability(3, Focusability::Focusable), not_a_div),
+        (focusability(99, Focusability::Focusable), unknown_node),
+        (focus(3), not_a_div),
+        (focus(99), unknown_node),
+        (focus(1), TreeError::NotFocusable { id: node(1) }),
         (open(1, 5), TreeError::DuplicateWindow { id: WindowId(1) }),
         (open(2, 4), in_use(4)),
         (open(2, 1), in_use(1)),
@@ -241,6 +257,8 @@ fn commands_to_undo() -> Vec<Command> {
         text(3, "changed"),
         style(1, vec![StyleProperty::Display(Display::Flex)]),
         listen(2, &[EventKind::Click]),
+        focusability(1, Focusability::TabStop { index: 1 }),
+        focus(1),
         move_child(1, 0, 2),
         remove_child(1, 2),
         remove(2),
@@ -340,6 +358,37 @@ fn a_node_tracks_clicks_from_its_first_click_listener_on() {
 }
 
 #[test]
+fn a_focus_is_a_task_and_only_a_node_that_can_have_it_gets_it() {
+    let mut tree = tree_after(vec![focusability(4, Focusability::Focusable)]);
+    let expected = Changes {
+        redraw: false,
+        tasks: vec![WindowTask::Focus { id: node(4) }],
+    };
+    assert_eq!(tree.apply_all(vec![focus(4)]), Ok(expected));
+    assert!(tree.is_focusable(node(4)));
+    assert!(!tree.is_focusable(node(3)), "a text");
+
+    tree.apply_all(vec![focusability(4, Focusability::NotFocusable)])
+        .expect("valid");
+    assert!(!tree.is_focusable(node(4)));
+    match tree.node(node(4)) {
+        Some(Node::Div(div)) => assert!(div.has_state, "it keeps its ID"),
+        other => panic!("not a div: {other:?}"),
+    }
+}
+
+#[test]
+fn a_node_knows_the_nodes_around_it_and_its_window() {
+    let tree = tree_after(vec![]);
+    let around: Vec<NodeId> = tree.ancestors(node(4)).collect();
+    assert_eq!(around, [node(2), node(1)]);
+    assert_eq!(tree.window_of(node(4)), Some(WindowId(1)));
+    assert_eq!(tree.window_of(node(1)), Some(WindowId(1)));
+    assert_eq!(tree.window_of(node(5)), None);
+    assert_eq!(tree.window_of(node(99)), None);
+}
+
+#[test]
 fn a_node_listens_only_to_its_events() {
     let tree = tree_after(vec![listen(2, &[EventKind::MouseMove])]);
     assert!(tree.listens(node(2), EventKind::MouseMove));
@@ -426,6 +475,7 @@ fn a_batch_says_what_changed() {
         style(1, vec![]),
         clear(1, vec![]),
         listen(1, &[]),
+        focusability(1, Focusability::Focusable),
         insert(1, 0, 5),
         move_child(1, 0, 1),
         remove_child(1, 5),
@@ -505,6 +555,8 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
             id: node(id),
             events
         }),
+        (id(), any::<Focusability>()).prop_map(|(id, value)| focusability(id, value)),
+        id().prop_map(focus),
         (1_u64..3, id()).prop_map(|(window, root)| open(window, root)),
         (1_u64..3).prop_map(close),
         Just(ask("random")),
@@ -655,6 +707,26 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 ],
                 vec![style_in(3, StyleState::Hover, vec![])],
                 vec![clear_in(99, StyleState::Active, vec![])],
+            ]),
+        ),
+        (
+            "focus",
+            encoded(vec![
+                StyleState::ALL
+                    .iter()
+                    .map(|&state| style_in(1, state, vec![StyleProperty::Background(color(1))]))
+                    .chain([
+                        focusability(1, Focusability::TabStop { index: -2 }),
+                        focus(1),
+                    ])
+                    .collect(),
+                vec![
+                    clear_in(1, StyleState::Focus, vec![StylePropertyName::Background]),
+                    focusability(4, Focusability::Focusable),
+                    focus(4),
+                ],
+                vec![focusability(1, Focusability::NotFocusable), focus(4)],
+                vec![focusability(4, Focusability::NotFocusable), focus(4)],
             ]),
         ),
         (

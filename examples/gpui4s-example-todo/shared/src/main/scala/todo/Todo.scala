@@ -6,7 +6,14 @@ import cats.syntax.all.*
 import gpui4s.core.FlexFactor
 import gpui4s.ui.*
 
-/** A list of tasks that scrolls. It shows the styles for the mouse, the scroll offset and the mouse events.
+/** A list of tasks that scrolls. It shows the styles for the mouse, the scroll offset, the mouse events, the keys and the
+  * focus.
+  *
+  * It also works with the keyboard only:
+  *
+  *   - Tab and Shift+Tab go through "Add", the tasks and their buttons, and Enter or Space clicks a button.
+  *   - Up and Down go to the task above and below.
+  *   - Delete or Backspace removes the task, and the next task gets the focus.
   *
   * gpui4s has no text field yet, so "Add" makes a task with a number.
   *
@@ -39,6 +46,10 @@ object Todo {
     case Toggle(id: Int)
     case MoveUp(id: Int)
     case Remove(id: Int)
+
+    /** Give the focus to the task above or below this one. */
+    case FocusAbove(id: Int)
+    case FocusBelow(id: Int)
     case Point(id: Int, event: HoverEvent)
     case PointerMoved(event: MouseMoveEvent)
     case PointerHovered(event: HoverEvent)
@@ -52,7 +63,35 @@ object Todo {
 
   private def newTask(id: Int): Task = Task(id, s"Task ${id.show}", Status.Open)
 
-  def update[F[*]](msg: Msg, model: Model): (Model, Cmd[F, Msg]) = (next(msg, model), Cmd.none)
+  def update[F[*]](msg: Msg, model: Model): (Model, Cmd[F, Msg]) =
+    (next(msg, model), nextFocus(msg, model).fold(Cmd.none)(Cmd.focus(_)))
+
+  /** The element that gets the focus. `None` means that the focus stays where it is. */
+  private def nextFocus(msg: Msg, model: Model): Option[FocusHandle] = {
+    def around(id: Int): (Option[Task], Option[Task]) = {
+      val (before, rest) = model.tasks.span(_.id =!= id)
+      (before.lastOption, rest.drop(1).headOption)
+    }
+    msg match {
+      case Msg.Remove(id) =>
+        // Without it, the focus is gone with the task, and Tab starts again at the first element.
+        val (above, below) = around(id)
+        below.orElse(above).map(handleOf).getOrElse(addHandle).some
+      case Msg.FocusAbove(id) =>
+        val (above, _) = around(id)
+        above.map(handleOf)
+      case Msg.FocusBelow(id) =>
+        val (_, below) = around(id)
+        below.map(handleOf)
+      case Msg.Add | Msg.Toggle(_) | Msg.MoveUp(_) | Msg.Point(_, _) | Msg.PointerMoved(_) | Msg.PointerHovered(_) |
+           Msg.Scrolled =>
+        none
+    }
+  }
+
+  private[todo] val addHandle: FocusHandle = FocusHandle(Key("add"))
+
+  private[todo] def handleOf(task: Task): FocusHandle = FocusHandle.of(task.id)
 
   private def next(msg: Msg, model: Model): Model = msg match {
     case Msg.Add => model.copy(tasks = newTask(model.nextId) :: model.tasks, nextId = model.nextId + 1)
@@ -63,6 +102,7 @@ object Todo {
       // The mouse does not leave a task that goes away.
       model.copy(tasks = model.tasks.filterNot(_.id === id), pointed = model.pointed.filterNot(_ === id))
     case Msg.Point(id, HoverEvent.Entered) => model.copy(pointed = id.some)
+    case Msg.FocusAbove(_) | Msg.FocusBelow(_) => model
     // The mouse can enter the next task before it leaves this one.
     case Msg.Point(id, HoverEvent.Left) => model.copy(pointed = model.pointed.filterNot(_ === id))
     case Msg.PointerMoved(event) =>
@@ -101,7 +141,14 @@ object Todo {
           .itemsCenter
           .justifyBetween(
             text(summary(model.tasks)),
-            button("Add").withStyle(buttonStyle).hover(buttonHover).active(pressed).onClick(Msg.Add),
+            button("Add")
+              .withStyle(buttonStyle)
+              .hover(buttonHover)
+              .active(pressed)
+              .trackFocus(addHandle)
+              .tabIndex(0)
+              .focusVisible(focusBorder)
+              .onClick(Msg.Add),
           ),
         div
           .flex
@@ -136,7 +183,13 @@ object Todo {
       .py(6.px)
       .rounded(6.px)
       .bg(Color.rgb(0xffffff))
+      .border(2.px)
+      .borderColor(Color.rgba(0x00000000))
       .hover(Style.empty.bg(Color.rgb(0xfff3c4)))
+      .trackFocus(handleOf(task))
+      .tabIndex(0)
+      .focusVisible(focusBorder)
+      .onKeyDownWith(rowKey(task.id, _))
       .onHover(Msg.Point(task.id, _))(
         div.flexGrow(FlexFactor(1f)).withStyle(look)(text(task.title)),
         rowButton(mark, Msg.Toggle(task.id)),
@@ -145,12 +198,34 @@ object Todo {
       )
   }
 
+  /** The buttons of the task are inside it, so the keys also work while one of them has the focus. */
+  private def rowKey(id: Int, event: KeyDownEvent): Option[Msg] =
+    if (event.keystroke.modifiers.isEmpty) {
+      event.keystroke.key match {
+        case KeyName.Up => Msg.FocusAbove(id).some
+        case KeyName.Down => Msg.FocusBelow(id).some
+        case KeyName.Delete | KeyName.Backspace =>
+          event.press match {
+            case KeyPress.New => Msg.Remove(id).some
+            // A key that a person holds down too long must not remove more tasks.
+            case KeyPress.Held => none
+          }
+        case _ => none
+      }
+    } else {
+      none
+    }
+
   private def rowButton(label: String, msg: Msg): Element[Msg] =
     button(label)
       .cursorPointer
       .px(8.px)
       .rounded(4.px)
+      .border(2.px)
+      .borderColor(Color.rgba(0x00000000))
       .bg(Color.rgb(0xe0e0e0))
+      .tabIndex(0)
+      .focusVisible(focusBorder)
       .hover(Style.empty.bg(Color.rgb(0xbdbdbd)))
       .active(pressed)
       .onClick(msg)
@@ -175,8 +250,13 @@ object Todo {
       .bg(Color.rgb(0x2e7d32))
       .textColor(Color.rgb(0xffffff))
       .rounded(6.px)
+      .border(2.px)
+      .borderColor(Color.rgba(0x00000000))
 
   private val buttonHover: Style = Style.empty.bg(Color.rgb(0x1b5e20))
+
+  /** It shows where the keyboard is, and a click with the mouse does not show it. */
+  private val focusBorder: Style = Style.empty.borderColor(Color.rgb(0x1565c0))
 
   private val pressed: Style = Style.empty.opacity(Opacity(0.6f))
 

@@ -1,7 +1,7 @@
 package gpui4s.protocol
 
 import cats.syntax.all.*
-import gpui4s.core.{CloseQuestion, WindowOptions}
+import gpui4s.core.{CloseQuestion, Focusability, WindowOptions}
 
 /** The codec of a batch of commands. In an app, Scala encodes and the Rust shim decodes.
   * Both functions are pure, and `decode` does not throw.
@@ -26,6 +26,10 @@ object CommandCodec {
     case EventKind.MouseMove => 8
     case EventKind.Hover => 16
     case EventKind.Scroll => 32
+    case EventKind.KeyDown => 64
+    case EventKind.KeyUp => 128
+    case EventKind.Focus => 256
+    case EventKind.Blur => 512
   }
 
   private val events: Decoder[Set[EventKind]] = {
@@ -34,6 +38,35 @@ object CommandCodec {
       all.filter(event => (mask & bit(event).toLong) =!= 0L).toSet
     }
   }
+
+  /** The first byte of a [[gpui4s.core.Focusability]]. */
+  private object FocusabilityCode {
+    val NotFocusable: Int = 0
+    val Focusable: Int    = 1
+    val TabStop: Int      = 2
+  }
+
+  private def writeFocusability(writer: ByteWriter, focusability: Focusability): Unit = focusability match {
+    case Focusability.NotFocusable => writer.u8(FocusabilityCode.NotFocusable)
+    case Focusability.Focusable => writer.u8(FocusabilityCode.Focusable)
+    case Focusability.TabStop(index) =>
+      writer.u8(FocusabilityCode.TabStop)
+      // The bits of a negative number are the same for the `i32` in Rust.
+      writer.u32(index)
+  }
+
+  private val focusability: Decoder[Focusability] =
+    for {
+      at     <- Decoder.position
+      code   <- Decoder.u8
+      result <- code match {
+                  case FocusabilityCode.NotFocusable => Decoder.pure(Focusability.NotFocusable)
+                  case FocusabilityCode.Focusable => Decoder.pure(Focusability.Focusable)
+                  case FocusabilityCode.TabStop => Decoder.u32.map(bits => Focusability.TabStop(bits.toInt))
+                  case unknown =>
+                    Decoder.fail(ProtocolError.UnknownCode(CodeKind.Focusability, unknown.toLong, at))
+                }
+    } yield result
 
   private def write(writer: ByteWriter, command: Command): Unit = command match {
     case Command.CreateNode(id, kind) =>
@@ -82,6 +115,13 @@ object CommandCodec {
         payload.u64(id.value)
         payload.u32(events.toList.map(bit).sum)
       }
+    case Command.SetFocusability(id, focusability) =>
+      writer.message(CommandCode.SetFocusability.code) { payload =>
+        payload.u64(id.value)
+        writeFocusability(payload, focusability)
+      }
+    case Command.FocusNode(id) =>
+      writer.message(CommandCode.FocusNode.code)(_.u64(id.value))
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -162,6 +202,12 @@ object CommandCodec {
         id     <- nodeId
         events <- events
       } yield Command.SetListeners(id, events)
+    case CommandCode.SetFocusability =>
+      for {
+        id           <- nodeId
+        focusability <- focusability
+      } yield Command.SetFocusability(id, focusability)
+    case CommandCode.FocusNode => nodeId.map(Command.FocusNode(_))
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId

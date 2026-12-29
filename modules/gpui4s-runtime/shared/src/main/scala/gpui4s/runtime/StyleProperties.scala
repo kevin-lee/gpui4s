@@ -62,7 +62,10 @@ private[gpui4s] object StyleProperties {
   def commands(id: NodeId, previous: StateStyles, next: StateStyles): List[Command] =
     stateCommands(id, StyleState.Base, previous.base, next.base) :::
       stateCommands(id, StyleState.Hover, previous.hover, next.hover) :::
-      stateCommands(id, StyleState.Active, previous.active, next.active)
+      stateCommands(id, StyleState.Active, previous.active, next.active) :::
+      stateCommands(id, StyleState.InFocus, previous.inFocus, next.inFocus) :::
+      stateCommands(id, StyleState.Focus, previous.focus, next.focus) :::
+      stateCommands(id, StyleState.FocusVisible, previous.focusVisible, next.focusVisible)
 
   private def stateCommands(id: NodeId, state: StyleState, previous: Style, next: Style): List[Command] =
     if (previous === next) {

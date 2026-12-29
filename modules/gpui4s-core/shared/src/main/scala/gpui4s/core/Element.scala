@@ -16,9 +16,12 @@ import cats.syntax.all.*
 enum Element[+Msg] {
 
   /** A container. */
-  case Div[+Msg](styles: StateStyles, handlers: Handlers[Msg], children: List[Element[Msg]])
-      extends Element[Msg],
-      HasStyle
+  case Div[+Msg](
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focusOptions: FocusOptions,
+    children: List[Element[Msg]],
+  ) extends Element[Msg], HasStyle
 
   /** GPUI takes the style of a text from the `div` around it. */
   case Text(content: String)
@@ -61,7 +64,7 @@ object Element {
 
     /** Adds children after the children that the element has. */
     def apply[B >: Msg](children: Element[B]*): Element.Div[B] =
-      new Element.Div(div.styles, div.handlers, div.children ++ children.toList)
+      new Element.Div(div.styles, div.handlers, div.focusOptions, div.children ++ children.toList)
 
     /** Sends `msg` for each click. It replaces the handler that the element has. */
     def onClick[B >: Msg](msg: B): Element.Div[B] =
@@ -114,22 +117,92 @@ object Element {
     def onScrollWith[B >: Msg](handler: ScrollEvent => Option[B]): Element.Div[B] =
       div.withHandlers(_.copy(scroll = handler.some))
 
+    /** Sends `msg` when this key goes down with no modifier key, while the element or an element inside it has the focus.
+      * A key that a person holds down sends more messages. It replaces the handler for all keys.
+      *
+      * The shim uses Tab and Shift+Tab to move the focus, so no handler gets them. When the element with the focus has
+      * an `onClick`, Enter and Space also click it.
+      */
+    def onKeyDown[B >: Msg](key: KeyName, msg: B): Element.Div[B] =
+      div.onKeyDownWith(event => Option.when(isOnly(key, event.keystroke))(msg))
+
+    /** Calls `handler` when a key goes down while the element or an element inside it has the focus. */
+    def onKeyDownWith[B >: Msg](handler: KeyDownEvent => Option[B]): Element.Div[B] =
+      div.withHandlers(_.copy(keyDown = handler.some))
+
+    /** Sends `msg` when this key goes up with no modifier key. It replaces the handler for all keys. */
+    def onKeyUp[B >: Msg](key: KeyName, msg: B): Element.Div[B] =
+      div.onKeyUpWith(event => Option.when(isOnly(key, event.keystroke))(msg))
+
+    /** Calls `handler` when a key goes up while the element or an element inside it has the focus. */
+    def onKeyUpWith[B >: Msg](handler: KeyUpEvent => Option[B]): Element.Div[B] =
+      div.withHandlers(_.copy(keyUp = handler.some))
+
+    /** Sends `msg` when the element gets the focus, also when its window becomes active again. The element needs
+      * `focusable`, `tabIndex` or `trackFocus`.
+      */
+    def onFocus[B >: Msg](msg: B): Element.Div[B] =
+      div.withHandlers(_.copy(focus = msg.some))
+
+    /** Sends `msg` when the element loses the focus, also when another app becomes active. An element that goes away
+      * sends nothing.
+      */
+    def onBlur[B >: Msg](msg: B): Element.Div[B] =
+      div.withHandlers(_.copy(blur = msg.some))
+
+    /** A click can give the focus to the element. */
+    def focusable: Element.Div[Msg] = div.withFocus(_.focusable)
+
+    /** Tab and a click can give the focus to the element. An element with a smaller index comes first, and elements with
+      * the same index have the order of the tree. So 0 is correct for most elements.
+      */
+    def tabIndex(index: Int): Element.Div[Msg] = div.withFocus(_.tabStop(index))
+
+    /** Names the element for `Cmd.focus`, and makes it focusable. A second call replaces the name. */
+    def trackFocus(handle: FocusHandle): Element.Div[Msg] = div.withFocus(_.tracked(handle))
+
     /** Merges `style` into the style that the element has while the mouse is over it. */
     def hover(style: Style): Element.Div[Msg] =
-      new Element.Div(div.styles.copy(hover = div.styles.hover |+| style), div.handlers, div.children)
+      div.withStyles(styles => styles.copy(hover = styles.hover |+| style))
 
     /** Merges `style` into the style that the element has from a press of a mouse button over it until the release. */
     def active(style: Style): Element.Div[Msg] =
-      new Element.Div(div.styles.copy(active = div.styles.active |+| style), div.handlers, div.children)
+      div.withStyles(styles => styles.copy(active = styles.active |+| style))
+
+    /** Merges `style` into the style that the element has while it has the focus. The element needs `focusable`,
+      * `tabIndex` or `trackFocus`, also for [[inFocus]] and [[focusVisible]].
+      */
+    def focus(style: Style): Element.Div[Msg] =
+      div.withStyles(styles => styles.copy(focus = styles.focus |+| style))
+
+    /** Merges `style` into the style that the element has while it has the focus, or is inside an element that has it. */
+    def inFocus(style: Style): Element.Div[Msg] =
+      div.withStyles(styles => styles.copy(inFocus = styles.inFocus |+| style))
+
+    /** Merges `style` into the style that the element has while it has the focus and the last input came from the
+      * keyboard. So a click with the mouse does not show it.
+      */
+    def focusVisible(style: Style): Element.Div[Msg] =
+      div.withStyles(styles => styles.copy(focusVisible = styles.focusVisible |+| style))
 
     private def withHandlers[B >: Msg](change: Handlers[B] => Handlers[B]): Element.Div[B] =
-      new Element.Div(div.styles, change(div.handlers), div.children)
+      new Element.Div(div.styles, change(div.handlers), div.focusOptions, div.children)
+
+    private def withStyles(change: StateStyles => StateStyles): Element.Div[Msg] =
+      new Element.Div(change(div.styles), div.handlers, div.focusOptions, div.children)
+
+    private def withFocus(change: FocusOptions => FocusOptions): Element.Div[Msg] =
+      new Element.Div(div.styles, div.handlers, change(div.focusOptions), div.children)
   }
+
+  private def isOnly(key: KeyName, keystroke: Keystroke): Boolean =
+    keystroke.key === key && keystroke.modifiers.isEmpty
 
 }
 
 /** A container with no style, no handler and no children. */
-val div: Element.Div[Nothing] = new Element.Div(StateStyles.empty, Handlers.none, List.empty)
+val div: Element.Div[Nothing] =
+  new Element.Div(StateStyles.empty, Handlers.none, FocusOptions.none, List.empty)
 
 def text(content: String): Element[Nothing] = Element.Text(content)
 

@@ -257,8 +257,9 @@ object NativeBackendSpec extends Properties {
           // An `Error` too, because each exception that goes into the shim ends the process.
           if (count === 1) sys.error("the callback fails") else throw new StackOverflowError("test") // scalafix:ok
         case Event.MouseDown(_, _, _, _, _) | Event.MouseUp(_, _, _, _, _) | Event.MouseMove(_, _, _, _) |
-             Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.WindowOpened(_) | Event.WindowClosed(_) |
-             Event.StartFailed(_) | Event.CloseDelayed =>
+             Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
+             Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
+             Event.CloseDelayed =>
           ()
       },
     ) { (_, _) =>

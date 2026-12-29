@@ -69,7 +69,7 @@ object DiffSpec extends Properties {
         case Nil => done.reverse
         case id :: rest =>
           nodes.get(id) match {
-            case Some(ReferenceNode.Div(_, _, children)) => go(children.toList ::: rest, id :: done)
+            case Some(ReferenceNode.Div(_, _, _, children)) => go(children.toList ::: rest, id :: done)
             case Some(ReferenceNode.Text(_)) | None => go(rest, id :: done)
           }
       }
@@ -77,7 +77,7 @@ object DiffSpec extends Properties {
     }
 
     def childIds(id: NodeId): List[NodeId] = reference.toOption.flatMap(_.nodes.get(id)) match {
-      case Some(ReferenceNode.Div(_, _, children)) => children.toList
+      case Some(ReferenceNode.Div(_, _, _, children)) => children.toList
       case Some(ReferenceNode.Text(_)) | None => List.empty
     }
 
@@ -119,7 +119,7 @@ object DiffSpec extends Properties {
       case Waiting.Of(Element.Keyed(_, inner), toMsg) :: rest => go(Waiting.Of(inner, toMsg) :: rest, done)
       case Waiting.Of(Element.Memo(_, dependency, _, render), toMsg) :: rest =>
         go(Waiting.Of(render(dependency), toMsg) :: rest, done)
-      case Waiting.Of(Element.Div(_, handlers, children), toMsg) :: rest =>
+      case Waiting.Of(Element.Div(_, handlers, _, children), toMsg) :: rest =>
         val results = CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg)))
         go(children.map(Waiting.Of(_, toMsg)) ::: rest, results.some :: done)
     }

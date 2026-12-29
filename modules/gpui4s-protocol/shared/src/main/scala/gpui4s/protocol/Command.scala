@@ -2,7 +2,7 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.{CloseQuestion, WindowOptions}
+import gpui4s.core.{CloseQuestion, Focusability, WindowOptions}
 
 /** What a node of the retained tree is. */
 enum NodeKind derives Eq, Show {
@@ -20,6 +20,14 @@ enum EventKind derives Eq, Show {
   /** The mouse enters the node or leaves it. */
   case Hover
   case Scroll
+  case KeyDown
+  case KeyUp
+
+  /** The node gets the focus of the keyboard. */
+  case Focus
+
+  /** The node loses the focus of the keyboard. */
+  case Blur
 }
 
 /** A message from Scala to the Rust shim.
@@ -43,6 +51,10 @@ enum Command derives Eq, Show {
 
   /** Replaces the kinds of events that the node listens to. */
   case SetListeners(id: NodeId, events: Set[EventKind])
+  case SetFocusability(id: NodeId, focusability: Focusability)
+
+  /** Gives the focus of the keyboard to a node that can have it. */
+  case FocusNode(id: NodeId)
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)

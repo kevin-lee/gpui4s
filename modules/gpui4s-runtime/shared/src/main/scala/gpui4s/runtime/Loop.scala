@@ -225,6 +225,14 @@ private[gpui4s] object Loop {
       handleNodeEvent(program, tree, progress, node, hover)(_.hover)
     case Event.Scroll(node, position, delta, modifiers) =>
       handleNodeEvent(program, tree, progress, node, ScrollEvent(position, delta, modifiers))(_.scroll)
+    case Event.KeyDown(node, keystroke, press) =>
+      handleNodeEvent(program, tree, progress, node, KeyDownEvent(keystroke, press))(_.keyDown)
+    case Event.KeyUp(node, keystroke) =>
+      handleNodeEvent(program, tree, progress, node, KeyUpEvent(keystroke))(_.keyUp)
+    case Event.Focus(node) =>
+      handleNodeEvent(program, tree, progress, node, ())(_.focus.map(msg => _ => msg.some))
+    case Event.Blur(node) =>
+      handleNodeEvent(program, tree, progress, node, ())(_.blur.map(msg => _ => msg.some))
     case Event.WindowOpened(MainWindow) =>
       progress.phase match {
         case Phase.Starting =>

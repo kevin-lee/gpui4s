@@ -375,7 +375,7 @@ async function testTodo(chrome, { todoJS }) {
   assertNoProblem(chrome);
 }
 
-const mouseLog = (chrome) => chrome.evaluate("gpui4sTest.mouse");
+const eventLog = (chrome) => chrome.evaluate("gpui4sTest.events");
 
 /** The page `?mouse` writes each message and counts the calls of `view`. */
 async function testMouse(chrome, { webTestJS }) {
@@ -386,7 +386,7 @@ async function testMouse(chrome, { webTestJS }) {
   );
   const at = (dx, dy) => ({ x: box.left + dx, y: box.top + dy });
   const waitForLog = (what, check) =>
-    waitFor(what, async () => check(await mouseLog(chrome)), async () => JSON.stringify(await mouseLog(chrome)));
+    waitFor(what, async () => check(await eventLog(chrome)), async () => JSON.stringify(await eventLog(chrome)));
 
   await chrome.mouse("mouseMoved", at(10, 10));
   await waitForLog("the box gets the first events", (log) => log.includes("hover Entered") && log.includes("move 10,10"));
@@ -394,13 +394,13 @@ async function testMouse(chrome, { webTestJS }) {
   await chrome.mouse("mouseReleased", at(10, 10));
   await chrome.wheel(at(10, 10), 30);
   await waitForLog("the box gets the buttons and the scroll", (log) => log.at(-1) === "scroll -30");
-  const log = await mouseLog(chrome);
+  const log = await eventLog(chrome);
   assert.deepEqual(log.filter((line) => /^(down|up|scroll)/.test(line)), ["down Left 1", "up Left 1", "scroll -30"]);
 
   // The page sends 20 moves in one task, so they are in one frame. `update` gets each one, and `view` runs one time.
   const before = await chrome.evaluate(`(async () => {
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    gpui4sTest.mouse.length = 0;
+    gpui4sTest.events.length = 0;
     const views = gpui4sTest.countViews();
     const canvas = document.querySelector("canvas");
     for (let i = 1; i <= 20; i++)
@@ -410,7 +410,7 @@ async function testMouse(chrome, { webTestJS }) {
     return views;
   })()`);
   await waitForLog("each move arrives", (log) => log.length === 20);
-  assert.deepEqual(await mouseLog(chrome), Array.from({ length: 20 }, (_, i) => `move ${i + 1},5`));
+  assert.deepEqual(await eventLog(chrome), Array.from({ length: 20 }, (_, i) => `move ${i + 1},5`));
   assert.equal((await chrome.evaluate("gpui4sTest.countViews()")) - before, 1);
 
   await chrome.mouse("mouseMoved", { x: box.right + 50, y: box.bottom + 50 });
@@ -419,18 +419,121 @@ async function testMouse(chrome, { webTestJS }) {
   // A question of GPUI is over the app, so the box gets nothing.
   await chrome.evaluate("gpui4sTest.ask()");
   const { wait } = await findPrompt(chrome);
-  await chrome.evaluate("void (gpui4sTest.mouse.length = 0)");
+  await chrome.evaluate("void (gpui4sTest.events.length = 0)");
   await chrome.mouse("mouseMoved", at(3, 3));
   await chrome.mouse("mousePressed", at(3, 3));
   await chrome.mouse("mouseReleased", at(3, 3));
   await chrome.wheel(at(3, 3), 30);
   await chrome.nextFrames();
-  assert.deepEqual(await mouseLog(chrome), []);
+  assert.deepEqual(await eventLog(chrome), []);
   await chrome.click(wait);
   await waitFor("the question goes away", async () => !(await isPromptOpen(chrome)));
   await chrome.mouse("mouseMoved", at(4, 4));
   await waitForLog("the box gets the mouse again", (log) => log.includes("move 4,4"));
   assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+const tab = { code: 9 };
+
+/** The page `?keys` writes each message. */
+async function testKeys(chrome, { webTestJS }) {
+  const app = await openApp(chrome, `${webTestJS}?keys`);
+  await app.waitForTexts("Key test");
+  const takeLog = async (what, count) => {
+    await waitFor(
+      what,
+      async () => (await eventLog(chrome)).length >= count,
+      async () => JSON.stringify(await eventLog(chrome)),
+    );
+    await chrome.nextFrames();
+    return chrome.evaluate("gpui4sTest.events.splice(0)");
+  };
+  // The page has an own element that can have the focus. Tab must not go there while the app has a tab stop.
+  await chrome.evaluate(`void document.body.append(Object.assign(document.createElement("button"), { id: "own" }))`);
+
+  // The app has the keyboard from the start, with no click.
+  await chrome.key("Tab", tab);
+  assert.deepEqual(await takeLog("the first box gets the focus", 2), ["focus first", "up tab/-/"]);
+  const isGreen = async () => (await findBoxes(chrome, await chrome.screenshot(), green)).find(({ left, right }) => right - left > 100);
+  const first = await waitFor("the box with the focus is green", isGreen);
+  await chrome.key("A", { code: 65, text: "A", shift: true, repeats: 1 });
+  await chrome.key("Enter", { code: 13 });
+  assert.deepEqual(await takeLog("the box gets the keys", 5), [
+    "down a/A/Shift/New",
+    "down a/A/Shift/Held",
+    "up a/A/Shift",
+    "down enter/-//New",
+    "up enter/-/",
+  ]);
+
+  await chrome.key("Tab", tab);
+  await chrome.key("Enter", { code: 13 });
+  await chrome.key(" ", { code: 32, text: " " });
+  assert.deepEqual(await takeLog("Tab, Enter and Space", 4), ["blur first", "focus second", "click Keyboard", "click Keyboard"]);
+  const second = await waitFor("the second box is green", isGreen);
+  assert.ok(second.top > first.top);
+
+  // `last` is no tab stop, so only `Cmd.focus` and a click reach it. Tab goes on from its place.
+  await chrome.key("End", { code: 35 });
+  assert.deepEqual(await takeLog("Cmd.focus", 2), ["blur second", "focus last"]);
+  await chrome.key("Tab", { ...tab, shift: true });
+  await chrome.key("Tab", tab);
+  assert.deepEqual(await takeLog("Tab goes around", 5), ["blur last", "focus second", "blur second", "focus first", "up tab/-/"]);
+  assert.notEqual(await chrome.evaluate("document.activeElement.id"), "own");
+
+  // A click gives the focus too, and it is not visible.
+  await chrome.click({ x: second.left + 100, y: second.top + 20 });
+  const click = await takeLog("a click", 3);
+  // GPUI reports the focus when it draws, so a fast click can come before that.
+  assert.deepEqual(click.filter((line) => line !== "click Mouse"), ["blur first", "focus second"]);
+  assert.ok(click.includes("click Mouse"));
+  await waitFor("no box is green", async () => !(await isGreen()));
+
+  // While the question is open, no key reaches the app. The focus comes back after it.
+  await chrome.evaluate("gpui4sTest.ask()");
+  const { wait } = await findPrompt(chrome);
+  assert.deepEqual(await takeLog("the question takes the focus", 1), ["blur second"]);
+  for (const [key, options] of [["Enter", { code: 13 }], ["Tab", tab], ["End", { code: 35 }]]) await chrome.key(key, options);
+  await chrome.nextFrames();
+  assert.deepEqual(await eventLog(chrome), []);
+  await chrome.click(wait);
+  assert.deepEqual(await takeLog("the focus comes back", 1), ["focus second"]);
+  await chrome.key("Enter", { code: 13 });
+  assert.deepEqual(await takeLog("the keys work again", 1), ["click Keyboard"]);
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+/** The to-do list with the keyboard only. */
+async function testTodoKeyboard(chrome, { todoJS }) {
+  const app = await openApp(chrome, todoJS);
+  await app.waitForTexts("12 of 12 open");
+  const focusColor = [0x15, 0x65, 0xc0];
+  // The border of the element with the focus. A row is wide, and a button is not.
+  const focusedRow = (what) =>
+    waitFor(what, async () =>
+      (await findBoxes(chrome, await chrome.screenshot(), focusColor)).find(({ left, right }) => right - left > 300),
+    );
+  await chrome.key("Tab", tab);
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForTexts("13 of 13 open", "Task 13");
+  await chrome.key("Tab", tab);
+  const first = await focusedRow("the first row has the focus");
+  await chrome.key("ArrowDown", { code: 40, repeats: 11 });
+  const last = await waitFor("the last row comes into view", async () => {
+    const row = await focusedRow("a row has the focus");
+    return row.top > first.top + 200 && row;
+  });
+  await app.saveScreenshot("todo-keyboard");
+  await chrome.key("ArrowDown", { code: 40 });
+  await chrome.key("Delete", { code: 46 });
+  await app.waitForTexts("12 of 12 open");
+  assert.ok(!(await app.texts()).includes("Task 12"), "the last task had the focus");
+  assert.ok(Math.abs((await focusedRow("the row above has the focus")).top - last.top) < 60);
+  await chrome.key("Tab", tab);
+  await chrome.key(" ", { code: 32, text: " " });
+  await app.waitForTexts("11 of 12 open");
   assertNoProblem(chrome);
 }
 
@@ -490,6 +593,8 @@ const tests = [
   ["Cmd.quit, its question and Cmd.quitNow end the app", testQuit],
   ["to-do list: hover, active, cursor, scroll and the mouse events change the window", testTodo],
   ["each mouse event arrives, all moves of a frame give one view, and a question stops them", testMouse],
+  ["each key event and each change of the focus arrives, and Tab stays in the app", testKeys],
+  ["to-do list: it works with the keyboard only", testTodoKeyboard],
   ["each wrong call and a Rust panic give a typed error", testErrors],
   ["a browser without graphics and a broken font give StartFailed one time", testStartFailed],
 ];

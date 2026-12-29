@@ -18,6 +18,8 @@ object RenderedTreeSpec extends Properties {
     example("a changed text sends 1 command and keeps the ID", testChangedText),
     example("a new handler for the same event sends no command", testChangedHandler),
     example("a handler that comes or goes changes the listeners", testListeners),
+    example("the focusability changes with 1 command, and the handle needs none", testFocusability),
+    example("a focus handle finds the first node that has it, also in a memo", testFocusTarget),
     example("a child of a different kind gets a new ID, and its neighbours keep theirs", testDifferentKind),
     example("children at the end come and go, and the others keep their IDs", testLength),
     example("a removed subtree leaves no node and no handler", testRemovedSubtree),
@@ -35,7 +37,7 @@ object RenderedTreeSpec extends Properties {
 
   /** What a node shows, with the IDs of its children. */
   enum Shown {
-    case Div(styles: StateStyles, listeners: Set[EventKind], children: Vector[NodeId])
+    case Div(styles: StateStyles, listeners: Set[EventKind], focus: FocusOptions, children: Vector[NodeId])
     case Text(content: String)
   }
 
@@ -45,15 +47,15 @@ object RenderedTreeSpec extends Properties {
       case Nil => done
       case Rendered.Memo(_, _, _, inner, _) :: rest => go(inner :: rest, done)
       case Rendered.Text(id, content) :: rest => go(rest, done.updated(id, Shown.Text(content)))
-      case Rendered.Div(id, styles, handlers, _, children) :: rest =>
-        val shown = Shown.Div(styles, RenderedTree.listeners(handlers), children.map(_.id).toVector)
+      case Rendered.Div(id, styles, handlers, focus, _, children) :: rest =>
+        val shown = Shown.Div(styles, RenderedTree.listeners(handlers), focus, children.map(_.id).toVector)
         go(children ::: rest, done.updated(id, shown))
     }
     go(List(tree.node), Map.empty)
   }
 
   private def children(tree: RenderedTree[Int], id: NodeId): Vector[NodeId] = nodes(tree).get(id) match {
-    case Some(Shown.Div(_, _, children)) => children
+    case Some(Shown.Div(_, _, _, children)) => children
     case Some(Shown.Text(_)) | None => Vector.empty
   }
 
@@ -114,6 +116,42 @@ object RenderedTreeSpec extends Properties {
     )
   }
 
+  def testFocusability: Result = {
+    def set(focusability: Focusability): List[Command] = List(Command.SetFocusability(id(1L), focusability))
+    val tracked                                        = div.trackFocus(FocusHandle.of(1))
+    Result.all(
+      List(
+        RenderedTree.create(div.tabIndex(2)).commands ====
+          Command.CreateNode(id(1L), NodeKind.Div) :: set(Focusability.TabStop(2)),
+        update(div, div.focusable).commands ==== set(Focusability.Focusable),
+        update(div.focusable, div.tabIndex(0)).commands ==== set(Focusability.TabStop(0)),
+        update(div.tabIndex(0), div.tabIndex(1)).commands ==== set(Focusability.TabStop(1)),
+        update(div.tabIndex(0), div).commands ==== set(Focusability.NotFocusable),
+        update(tracked, div.trackFocus(FocusHandle.of(2))).commands ==== List.empty,
+      )
+    )
+  }
+
+  def testFocusTarget: Result = {
+    val first                                  = FocusHandle.of(1)
+    val second                                 = FocusHandle(Key("second"))
+    def row(handle: FocusHandle): Element[Int] = memo(handle.key)(key => div(div.trackFocus(FocusHandle(key))))
+    val tree                                   =
+      RenderedTree.create(div(text("a"), row(first).map(_ + 1), row(second), div.trackFocus(second))).tree
+    val changed                                = RenderedTree.update(tree, div(text("a"), row(second), row(first))).tree
+    Result.all(
+      List(
+        tree.focusTarget(first) ==== Some(id(6L)),
+        // The node 5 has the handle too, and it comes after this one in the tree.
+        tree.focusTarget(second) ==== Some(id(7L)),
+        tree.focusTarget(FocusHandle.of(3)) ==== None,
+        // The nodes stay, and their handles are different.
+        changed.focusTarget(first) ==== Some(id(7L)),
+        changed.focusTarget(second) ==== Some(id(6L)),
+      )
+    )
+  }
+
   def testListeners: Result = {
     val gone = update(div.onClick(1), div)
     Result.all(
@@ -132,7 +170,11 @@ object RenderedTreeSpec extends Properties {
             .onMouseUp(MouseButton.Left, 1)
             .onMouseMove(_ => 1)
             .onHover(_ => 1)
-            .onScroll(_ => 1),
+            .onScroll(_ => 1)
+            .onKeyDown(KeyName.Enter, 1)
+            .onKeyUp(KeyName.Enter, 1)
+            .onFocus(1)
+            .onBlur(1),
         ).commands ==== List(Command.SetListeners(id(1L), EventKind.values.toSet)),
         update(div.flex.hover(Style.empty.flex), div.flex.active(Style.empty.flex)).commands ==== List(
           Command.ClearStyle(id(1L), StyleState.Hover, List(StylePropertyName.Display)),

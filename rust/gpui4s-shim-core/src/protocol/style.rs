@@ -49,7 +49,8 @@ macro_rules! coded_enum {
 pub(super) use coded_enum;
 
 coded_enum! {
-    /// The state of a node that a style applies to. The style of a later state wins.
+    /// The state of a node that a style applies to. When more than one is true, the later one of this
+    /// order wins, as in GPUI: `Base`, `InFocus`, `Focus`, `FocusVisible`, `Hover`, `Active`.
     StyleState (StyleState) {
         /// Always.
         Base = 0,
@@ -57,6 +58,12 @@ coded_enum! {
         Hover = 1,
         /// While a mouse button is down that went down over the node.
         Active = 2,
+        /// While the node has the focus, or is inside a node that has it.
+        InFocus = 3,
+        /// While the node has the focus.
+        Focus = 4,
+        /// While the node has the focus and the last input came from the keyboard.
+        FocusVisible = 5,
     }
 }
 

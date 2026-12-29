@@ -140,6 +140,16 @@ async function connect(socket) {
       call("Input.dispatchMouseEvent", { type, x, y, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) }),
     /** A positive `y` shows what is below, as in a browser. */
     wheel: ({ x, y }, deltaY) => call("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY }),
+    /** Presses and releases a key. `key` is the name of the browser, and `code` its number on Windows. Chrome moves its
+     * own focus for the Tab key only when it knows the number.
+     */
+    key: async (key, { code = 0, text, shift = false, repeats = 0 } = {}) => {
+      const event = { key, windowsVirtualKeyCode: code, modifiers: shift ? 8 : 0 };
+      const down = { type: text ? "keyDown" : "rawKeyDown", text, ...event };
+      await call("Input.dispatchKeyEvent", down);
+      for (let i = 0; i < repeats; i++) await call("Input.dispatchKeyEvent", { ...down, autoRepeat: true });
+      await call("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+    },
     /** Waits until the browser drew 2 more frames. */
     nextFrames: () =>
       evaluate(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`),

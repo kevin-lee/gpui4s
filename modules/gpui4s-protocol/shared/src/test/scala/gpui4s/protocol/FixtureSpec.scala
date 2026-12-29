@@ -181,7 +181,7 @@ object FixtureSpec extends Properties {
         Overflow.values.toList.map(StyleProperty.OverflowX(_)) :::
         List(StyleProperty.OverflowY(Overflow.Scroll))*
     ),
-    "set-style-states"          -> List(StyleState.Hover, StyleState.Active).flatMap { state =>
+    "set-style-states"          -> StyleState.values.toList.drop(1).flatMap { state =>
       List(
         Command.SetStyle(node(1), state, List(StyleProperty.Background(color(1, 2, 3, 4)))),
         Command.ClearStyle(node(1), state, List(StylePropertyName.Background)),
@@ -202,6 +202,15 @@ object FixtureSpec extends Properties {
     "set-listeners"             ->
       (EventKind.values.toList.map(Set(_)) ::: List(EventKind.values.toSet, Set.empty[EventKind]))
         .map(Command.SetListeners(node(1), _)),
+    "set-focusability"          -> List(
+      Focusability.NotFocusable,
+      Focusability.Focusable,
+      Focusability.TabStop(0),
+      Focusability.TabStop(-1),
+      Focusability.TabStop(Int.MaxValue),
+      Focusability.TabStop(Int.MinValue),
+    ).map(Command.SetFocusability(node(1), _)),
+    "focus-node"                -> List(Command.FocusNode(node(1))),
     "open-window"               -> List(
       Command.OpenWindow(window(1), WindowOptions("Counter 카운터", Pixels(480f), Pixels(320f)), node(7))
     ),
@@ -278,6 +287,18 @@ object FixtureSpec extends Properties {
       ),
       Event.Scroll(node(1), position(7f, 8f), ScrollDelta.InLines(Lines(0f), Lines(-3f)), Set.empty),
     ),
+    "key-down"         -> List(
+      Event.KeyDown(node(1), Keystroke(KeyName("a"), Some("A"), Set(ModifierKey.Shift)), KeyPress.New),
+      Event.KeyDown(node(1), Keystroke(KeyName("ㅎ"), Some("한"), Set.empty), KeyPress.Held),
+      Event.KeyDown(node(1), Keystroke(KeyName.Enter, None, Set.empty), KeyPress.New),
+      Event.KeyDown(node(1), Keystroke(KeyName(""), Some(""), Set.empty), KeyPress.New),
+    ),
+    "key-up"           -> List(
+      Event.KeyUp(node(2), Keystroke(KeyName("a"), Some("A"), Set(ModifierKey.Shift))),
+      Event.KeyUp(node(2), Keystroke(KeyName.Up, None, Set.empty)),
+    ),
+    "focus"            -> List(Event.Focus(node(1))),
+    "blur"             -> List(Event.Blur(node(1))),
     "window-opened"    -> List(Event.WindowOpened(window(1))),
     "window-closed"    -> List(Event.WindowClosed(window(-1L))),
     "start-failed"     -> List(
@@ -309,7 +330,7 @@ object FixtureSpec extends Properties {
     "invalid-utf8"                -> ProtocolError.InvalidUtf8(30),
     "cut-off-utf8"                -> ProtocolError.InvalidUtf8(30),
     "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 2L, 26),
-    "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 3L, 26),
+    "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 6L, 26),
     "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
     "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 43L, 31),
     "unknown-style-property-name" -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 0L, 32),
@@ -330,6 +351,8 @@ object FixtureSpec extends Properties {
     "flex-factor-negative"        -> ProtocolError.NumberOutOfRange(NumberKind.FlexFactor, 32),
     "child-index-too-large"       -> ProtocolError.NumberOutOfRange(NumberKind.ChildIndex, 26),
     "unknown-listener"            -> ProtocolError.UnknownCode(CodeKind.Listeners, 0x80000000L, 26),
+    "unknown-focusability"        -> ProtocolError.UnknownCode(CodeKind.Focusability, 3L, 26),
+    "cut-off-tab-index"           -> ProtocolError.CutOff(4, 2, 27),
   )
 
   private lazy val brokenEventCases: List[(String, ProtocolError)] = List(
@@ -344,6 +367,8 @@ object FixtureSpec extends Properties {
     "unknown-hover-event"    -> ProtocolError.UnknownCode(CodeKind.HoverEvent, 2L, 26),
     "unknown-scroll-unit"    -> ProtocolError.UnknownCode(CodeKind.ScrollUnit, 2L, 34),
     "scroll-lines-nan"       -> ProtocolError.NumberOutOfRange(NumberKind.Lines, 39),
+    "unknown-key-press"      -> ProtocolError.UnknownCode(CodeKind.KeyPress, 2L, 33),
+    "unknown-key-char"       -> ProtocolError.UnknownCode(CodeKind.KeyChar, 2L, 31),
     "unknown-start-failure"  -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
     "invalid-utf8"           -> ProtocolError.InvalidUtf8(23),
     "payload-too-long"       -> ProtocolError.TrailingBytes(1, 26),

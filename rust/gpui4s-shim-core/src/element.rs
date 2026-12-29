@@ -1,16 +1,18 @@
 //! Builds GPUI elements from the retained tree.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Point, ScrollEvent, SharedString, Size, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    KeyUpEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Point, ScrollEvent,
+    SharedString, Size, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    canvas, div,
 };
 
+use crate::handles::{Handles, Scroller, scroll_into_view};
 use crate::protocol::{
     AbsoluteLength, AlignContent, AlignItems, ClickCount, ClickSource, Color, CursorStyle,
-    DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, Length, Lines,
-    Listeners, Modifiers, MouseButton, NodeId, Overflow, Pixels, Position, ScrollDelta,
-    StyleProperty,
+    DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, KeyPress,
+    Keystroke, Length, Lines, Listeners, Modifiers, MouseButton, NodeId, Overflow, Pixels,
+    Position, ScrollDelta, StyleProperty,
 };
 use crate::tree::{DivNode, Node, RetainedTree, StyleTable};
 
@@ -66,69 +68,172 @@ pub(crate) fn build_root(
     root: NodeId,
     layer: Option<InputLayer>,
     sink: &impl EventSink,
-    drawn: &mut Drawn,
-) -> Option<AnyElement> {
-    build(tree, root, 1, layer, sink, drawn).map(|built| built.element)
+    handles: &mut Handles,
+    cx: &App,
+) -> (Option<AnyElement>, Drawn) {
+    let mut builder = Builder {
+        tree,
+        sink,
+        reveal: handles.take_reveal(tree),
+        handles,
+        cx,
+        drawn: Drawn::default(),
+    };
+    let built = builder.build(root, 1, layer);
+    (built.map(|built| built.element), builder.drawn)
+}
+
+/// What each call of [`Builder::build`] for one frame needs.
+struct Builder<'a, S> {
+    tree: &'a RetainedTree,
+    sink: &'a S,
+    handles: &'a mut Handles,
+    /// The node that this frame scrolls into view, with the containers around it that scroll.
+    reveal: Option<(NodeId, Vec<Scroller>)>,
+    cx: &'a App,
+    drawn: Drawn,
 }
 
 struct Built {
     element: AnyElement,
     /// GPUI keeps state for this element or for one below it. `DivNode::has_state` has the kinds of
-    /// state. Each new kind, for example the focus, must set it too.
+    /// state. Each new kind must set it too.
     has_state: bool,
 }
 
-/// Builds the element of a node and of everything below it.
-///
-/// GPUI stores the state of an element under its ID and the IDs of all elements around it. So each
-/// element with state below it has an ID, also without a listener. Then a listener that comes or goes
-/// changes no ID around a state. An element with no state in it needs no ID, and an ID costs time in
-/// each frame.
-///
-/// It is recursive, and [`MAX_DRAWN_LEVELS`] limits its depth.
-fn build(
-    tree: &RetainedTree,
-    id: NodeId,
-    level: usize,
-    layer: Option<InputLayer>,
-    sink: &impl EventSink,
-    drawn: &mut Drawn,
-) -> Option<Built> {
-    if level > MAX_DRAWN_LEVELS {
-        drawn.too_deep = true;
-        return None;
-    }
-    match tree.node(id)? {
-        Node::Text(text) => {
-            #[cfg(any(test, feature = "drawn-texts"))]
-            drawn.texts.push(text.clone());
-            // A text has no style. GPUI gives it the text style of the elements around it.
-            Some(Built {
-                element: SharedString::from(text.clone()).into_any_element(),
-                has_state: false,
-            })
+impl<S: EventSink> Builder<'_, S> {
+    /// Builds the element of a node and of everything below it.
+    ///
+    /// GPUI stores the state of an element under its ID and the IDs of all elements around it. So
+    /// each element with state below it has an ID, also without a listener. Then a listener that
+    /// comes or goes changes no ID around a state. An element with no state in it needs no ID, and an
+    /// ID costs time in each frame.
+    ///
+    /// It is recursive, and [`MAX_DRAWN_LEVELS`] limits its depth.
+    fn build(&mut self, id: NodeId, level: usize, layer: Option<InputLayer>) -> Option<Built> {
+        if level > MAX_DRAWN_LEVELS {
+            self.drawn.too_deep = true;
+            return None;
         }
-        Node::Div(node) => {
-            let mut element = div();
-            refine(element.style(), &node.styles.base);
-            let mut has_state = node.has_state;
-            for &child in &node.children {
-                if let Some(child) = build(tree, child, level + 1, None, sink, drawn) {
-                    has_state |= child.has_state;
-                    element = element.child(child.element);
-                }
+        let tree = self.tree;
+        match tree.node(id)? {
+            Node::Text(text) => {
+                #[cfg(any(test, feature = "drawn-texts"))]
+                self.drawn.texts.push(text.clone());
+                // A text has no style. GPUI gives it the text style of the elements around it.
+                Some(Built {
+                    element: SharedString::from(text.clone()).into_any_element(),
+                    has_state: false,
+                })
             }
-            let mut element = element.children(layer.map(InputLayer::into_element));
-            listen(&mut element, id, node.listeners, sink);
-            // Only a build with `test-support` keeps the selector.
-            let element = element.debug_selector(|| debug_selector(id));
-            let element = if has_state {
-                with_state(element.id(element_id(id)), id, node, sink).into_any_element()
-            } else {
-                element.into_any_element()
-            };
-            Some(Built { element, has_state })
+            Node::Div(node) => {
+                let mut element = div();
+                refine(element.style(), &node.styles.base);
+                let mut has_state = node.has_state;
+                for &child in &node.children {
+                    if let Some(child) = self.build(child, level + 1, None) {
+                        has_state |= child.has_state;
+                        element = element.child(child.element);
+                    }
+                }
+                let mut element = element
+                    .children(self.reveal_element(id, node))
+                    .children(layer.map(InputLayer::into_element));
+                listen(&mut element, id, node.listeners, self.sink);
+                // Only a build with `test-support` keeps the selector.
+                let element = element.debug_selector(|| debug_selector(id));
+                let element = if has_state {
+                    self.with_state(element.id(element_id(id)), id, node)
+                        .into_any_element()
+                } else {
+                    element.into_any_element()
+                };
+                Some(Built { element, has_state })
+            }
         }
+    }
+
+    /// An invisible child with the size of the node. GPUI tells it where it is, and it then scrolls
+    /// the node into view. The next frame shows the result.
+    fn reveal_element(&mut self, id: NodeId, node: &DivNode) -> Option<AnyElement> {
+        let (_, scrollers) = self.reveal.take_if(|(node, _)| *node == id)?;
+        let border = focused_border(node);
+        let element = canvas(
+            move |bounds, window, cx| {
+                // The child is inside the border.
+                let border = border.map(|width| width.to_pixels(window.rem_size()));
+                if scroll_into_view(bounds.extend(border), &scrollers) {
+                    // GPUI ignores a request for a new frame while it draws.
+                    window.defer(cx, |window, _cx| window.refresh());
+                }
+            },
+            |_, _, _, _| {},
+        );
+        // An absolute element takes no part in the layout of the other children.
+        Some(
+            element
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .into_any_element(),
+        )
+    }
+
+    /// Adds what needs state in GPUI: clicks, the hover event, the scroll offset, the focus, and the
+    /// styles of the states.
+    fn with_state(
+        &mut self,
+        mut element: Stateful<Div>,
+        id: NodeId,
+        node: &DivNode,
+    ) -> Stateful<Div> {
+        let styles = &node.styles;
+        if node.listeners.contains(EventKind::Click) {
+            let sink = self.sink.clone();
+            element = element
+                .on_click(move |click, window, cx| sink.emit(click_event(id, click), window, cx));
+        } else if node.tracks_clicks {
+            // It only ends a press that started before the listener went away.
+            element = element.on_click(|_, _, _| {});
+        }
+        if node.listeners.contains(EventKind::Hover) {
+            let sink = self.sink.clone();
+            element = element.on_hover(move |&is_hovered, window, cx| {
+                let event = if is_hovered {
+                    HoverEvent::Entered
+                } else {
+                    HoverEvent::Left
+                };
+                sink.emit(Event::Hover { node: id, event }, window, cx);
+            });
+        }
+        if styles.scrolls() {
+            element = element.track_scroll(&self.handles.scroll(id));
+        }
+        // GPUI uses the styles for the focus only for an element that can have the focus.
+        if node.is_focusable() {
+            element = element.track_focus(&self.handles.focus(id, node.focusability, self.cx));
+            if !styles.in_focus.is_empty() {
+                element = element.in_focus(|style| refined(style, &styles.in_focus));
+            }
+            if !styles.focus.is_empty() {
+                element = element.focus(|style| refined(style, &styles.focus));
+            }
+            if !styles.focus_visible.is_empty() {
+                element = element.focus_visible(|style| refined(style, &styles.focus_visible));
+            }
+        }
+        // GPUI looks for the mouse over an element only when the element needs the mouse, and an
+        // active style alone does not count (`should_insert_hitbox`). So it gets a hover style too,
+        // which can be empty.
+        if !styles.hover.is_empty() || !styles.active.is_empty() {
+            element = element.hover(|style| refined(style, &styles.hover));
+        }
+        if !styles.active.is_empty() {
+            element = element.active(|style| refined(style, &styles.active));
+        }
+        element
     }
 }
 
@@ -159,44 +264,40 @@ fn listen(element: &mut Div, id: NodeId, listeners: Listeners, sink: &impl Event
             sink.emit(scroll_event(id, scroll), window, cx);
         });
     }
-}
-
-/// Adds what needs state in GPUI: clicks, the hover event, and the styles of the states.
-fn with_state(
-    mut element: Stateful<Div>,
-    id: NodeId,
-    node: &DivNode,
-    sink: &impl EventSink,
-) -> Stateful<Div> {
-    if node.listeners.contains(EventKind::Click) {
+    if listeners.contains(EventKind::KeyDown) {
         let sink = sink.clone();
-        element = element
-            .on_click(move |click, window, cx| sink.emit(click_event(id, click), window, cx));
-    } else if node.tracks_clicks {
-        // It only ends a press that started before the listener went away.
-        element = element.on_click(|_, _, _| {});
-    }
-    if node.listeners.contains(EventKind::Hover) {
-        let sink = sink.clone();
-        element = element.on_hover(move |&is_hovered, window, cx| {
-            let event = if is_hovered {
-                HoverEvent::Entered
-            } else {
-                HoverEvent::Left
-            };
-            sink.emit(Event::Hover { node: id, event }, window, cx);
+        interactivity.on_key_down(move |down, window, cx| {
+            sink.emit(key_down_event(id, down), window, cx);
         });
     }
-    // GPUI looks for the mouse over an element only when the element needs the mouse, and an active
-    // style alone does not count (`should_insert_hitbox`). So it gets a hover style too, which can be
-    // empty.
-    if !node.styles.hover.is_empty() || !node.styles.active.is_empty() {
-        element = element.hover(|style| refined(style, &node.styles.hover));
+    if listeners.contains(EventKind::KeyUp) {
+        let sink = sink.clone();
+        interactivity.on_key_up(move |up, window, cx| {
+            sink.emit(key_up_event(id, up), window, cx);
+        });
     }
-    if !node.styles.active.is_empty() {
-        element = element.active(|style| refined(style, &node.styles.active));
+}
+
+/// The border of a node while it has the focus.
+fn focused_border(node: &DivNode) -> gpui::Edges<gpui::AbsoluteLength> {
+    let mut style = StyleRefinement::default();
+    let styles = &node.styles;
+    for properties in [
+        &styles.base,
+        &styles.in_focus,
+        &styles.focus,
+        &styles.focus_visible,
+    ] {
+        refine(&mut style, properties);
     }
-    element
+    let widths = style.border_widths;
+    let width = |value: Option<gpui::AbsoluteLength>| value.unwrap_or_default();
+    gpui::Edges {
+        top: width(widths.top),
+        right: width(widths.right),
+        bottom: width(widths.bottom),
+        left: width(widths.left),
+    }
 }
 
 /// GPUI keeps the mouse down of a click by this ID, so it must be the same in the next frame, and
@@ -315,6 +416,33 @@ fn scroll_event(node: NodeId, scroll: &ScrollEvent) -> Event {
             },
         },
         modifiers: modifiers(scroll.modifiers),
+    }
+}
+
+fn keystroke(stroke: &gpui::Keystroke) -> Keystroke {
+    Keystroke {
+        key: stroke.key.clone(),
+        key_char: stroke.key_char.clone(),
+        modifiers: modifiers(stroke.modifiers),
+    }
+}
+
+fn key_down_event(node: NodeId, down: &KeyDownEvent) -> Event {
+    Event::KeyDown {
+        node,
+        keystroke: keystroke(&down.keystroke),
+        press: if down.is_held {
+            KeyPress::Held
+        } else {
+            KeyPress::New
+        },
+    }
+}
+
+fn key_up_event(node: NodeId, up: &KeyUpEvent) -> Event {
+    Event::KeyUp {
+        node,
+        keystroke: keystroke(&up.keystroke),
     }
 }
 

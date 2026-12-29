@@ -62,7 +62,7 @@ object CloseSpec extends Properties {
       def press(name: String): Unit = {
         val nodes   = app.backend.tree.nodes
         val buttons = nodes.toList.collect {
-          case (id, ReferenceNode.Div(_, listeners, children))
+          case (id, ReferenceNode.Div(_, listeners, _, children))
                if listeners.contains(EventKind.Click) &&
                  children.exists(nodes.get(_).contains(ReferenceNode.Text(name))) =>
             Event.Click(id, ClickSource.Mouse, Position(1.px, 1.px), Set.empty, ClickCount(1))

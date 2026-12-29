@@ -23,6 +23,9 @@ enum CodeKind derives Eq, Show {
   case HoverEvent
   case ScrollUnit
   case Modifiers
+  case Focusability
+  case KeyPress
+  case KeyChar
   case StartFailure
 }
 

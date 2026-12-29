@@ -53,6 +53,7 @@ final class ReferenceBackend private (
             tree = tree,
             batches = current.batches + 1,
             openQuestion = ReferenceBackend.questionAfter(batch, tree, current.openQuestion),
+            focused = current.focused ::: ReferenceBackend.focusedBy(batch),
           )
         }
         ().asRight
@@ -107,6 +108,11 @@ final class ReferenceBackend private (
   /** The number of batches that the backend accepted, with the one of `start`. */
   def batches: Int = state.get.batches
 
+  /** The nodes that got the focus from `Cmd.focus`, the first one first. The backend sends no event for them, so a test
+    * sends `Event.Focus` itself.
+    */
+  def focused: List[NodeId] = state.get.focused
+
   /** Sends events to the runtime as bytes. The runtime handles them before this function returns.
     * It does nothing before the start.
     */
@@ -130,7 +136,11 @@ object ReferenceBackend {
     callbacks: Option[Backend.Callbacks],
     batches: Int,
     openQuestion: Option[CloseQuestion],
+    focused: List[NodeId],
   )
+
+  private def focusedBy(batch: Array[Byte]): List[NodeId] =
+    CommandCodec.decode(batch).toList.flatMap(_.messages).collect { case Command.FocusNode(id) => id }
 
   /** `AskBeforeQuit` opens the question, and `Quit` ends the app with its question. */
   private def questionAfter(
@@ -146,7 +156,7 @@ object ReferenceBackend {
 
   def create(): ReferenceBackend =
     new ReferenceBackend(
-      new AtomicReference(State(ReferenceTree.empty, none, 0, none)),
+      new AtomicReference(State(ReferenceTree.empty, none, 0, none, List.empty)),
       new AtomicReference(Promise[Unit]()),
     )
 }

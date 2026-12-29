@@ -278,17 +278,22 @@ object StyleSpec extends Properties {
       first  <- CoreGens.genStyle.log("first")
       second <- CoreGens.genStyle.log("second")
     } yield {
-      val element = div.withStyle(base)(text("a"))
-      val hovered = element.hover(first).hover(second)
-      val pressed = element.active(first).active(second)
+      val element                                                 = div.withStyle(base)(text("a"))
+      val hovered                                                 = element.hover(first).hover(second)
+      val pressed                                                 = element.active(first).active(second)
+      val both                                                    = first |+| second
+      def styles(change: StateStyles => StateStyles): StateStyles = change(StateStyles.empty.copy(base = base))
       Result.all(
         List(
-          hovered.styles ==== StateStyles(base, first |+| second, Style.empty),
-          pressed.styles ==== StateStyles(base, Style.empty, first |+| second),
-          hovered.active(first).styles ==== StateStyles(base, first |+| second, first),
+          hovered.styles ==== styles(_.copy(hover = both)),
+          pressed.styles ==== styles(_.copy(active = both)),
+          hovered.active(first).styles ==== styles(_.copy(hover = both, active = first)),
+          element.inFocus(first).inFocus(second).styles ==== styles(_.copy(inFocus = both)),
+          element.focus(first).focus(second).styles ==== styles(_.copy(focus = both)),
+          element.focusVisible(first).focusVisible(second).styles ==== styles(_.copy(focusVisible = both)),
           hovered.children ==== element.children,
           // A style method after `hover` changes the base style.
-          hovered.flex.styles ==== StateStyles(base.flex, first |+| second, Style.empty),
+          hovered.flex.styles ==== StateStyles.empty.copy(base = base.flex, hover = both),
         )
       )
     }

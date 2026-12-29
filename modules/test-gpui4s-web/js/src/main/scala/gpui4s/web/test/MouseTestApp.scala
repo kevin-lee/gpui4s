@@ -46,7 +46,7 @@ object MouseTestApp extends Gpui4sApp[Future, Int, MouseTestApp.Msg] {
       ),
       update = {
         case (Msg.Mouse(line), model) =>
-          TestPage.addMouse(line)
+          TestPage.addEvent(line)
           (model + 1, Cmd.none)
         case (Msg.Ask, model) => (model, Cmd.quit)
       },

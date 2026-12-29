@@ -45,6 +45,12 @@ event_kinds! {
     /// The mouse enters the node or leaves it.
     Hover = 4,
     Scroll = 5,
+    KeyDown = 6,
+    KeyUp = 7,
+    /// The node gets the focus of the keyboard.
+    Focus = 8,
+    /// The node loses the focus of the keyboard.
+    Blur = 9,
 }
 
 /// The kinds of events that a node listens to, with one bit for each kind.
@@ -74,6 +80,43 @@ impl Read for Listeners {
             unknown => Err(ProtocolError::UnknownCode {
                 kind: CodeKind::Listeners,
                 code: unknown,
+                position,
+            }),
+        }
+    }
+}
+
+/// If a node can have the focus of the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Focusability {
+    #[default]
+    NotFocusable,
+    /// A click and a command can give the focus to the node, and the Tab key does not.
+    Focusable,
+    /// The Tab key can give the focus to the node too. A node with a smaller index comes first, and
+    /// nodes with the same index have the order of the tree.
+    TabStop { index: i32 },
+}
+
+/// The first byte of a [`Focusability`].
+pub(super) mod focusability {
+    pub const NOT_FOCUSABLE: u8 = 0;
+    pub const FOCUSABLE: u8 = 1;
+    pub const TAB_STOP: u8 = 2;
+}
+
+impl Read for Focusability {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        let position = reader.position();
+        match reader.u8()? {
+            focusability::NOT_FOCUSABLE => Ok(Focusability::NotFocusable),
+            focusability::FOCUSABLE => Ok(Focusability::Focusable),
+            focusability::TAB_STOP => Ok(Focusability::TabStop {
+                index: reader.i32()?,
+            }),
+            code => Err(ProtocolError::UnknownCode {
+                kind: CodeKind::Focusability,
+                code: u32::from(code),
                 position,
             }),
         }
@@ -143,6 +186,14 @@ pub enum Command {
         id: NodeId,
         events: Listeners,
     },
+    SetFocusability {
+        id: NodeId,
+        focusability: Focusability,
+    },
+    /// Gives the focus of the keyboard to a node that can have it.
+    FocusNode {
+        id: NodeId,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -178,6 +229,8 @@ pub(super) mod code {
     pub const SET_STYLE: u16 = 0x0011;
     pub const CLEAR_STYLE: u16 = 0x0012;
     pub const SET_LISTENERS: u16 = 0x0013;
+    pub const SET_FOCUSABILITY: u16 = 0x0014;
+    pub const FOCUS_NODE: u16 = 0x0015;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -231,6 +284,13 @@ impl Command {
             code::SET_LISTENERS => Command::SetListeners {
                 id: NodeId::read(reader)?,
                 events: Listeners::read(reader)?,
+            },
+            code::SET_FOCUSABILITY => Command::SetFocusability {
+                id: NodeId::read(reader)?,
+                focusability: Focusability::read(reader)?,
+            },
+            code::FOCUS_NODE => Command::FocusNode {
+                id: NodeId::read(reader)?,
             },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,

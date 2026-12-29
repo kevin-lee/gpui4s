@@ -2,11 +2,11 @@
 //! the decoder for events. In an app, Scala has them.
 
 use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
-use super::command::{Command, code as command_code};
+use super::command::{Command, Focusability, code as command_code, focusability};
 use super::error::{CodeKind, ProtocolError};
 use super::event::{
-    ClickSource, Event, HoverEvent, Modifiers, MouseButton, NO_BUTTON, Position, ScrollDelta,
-    StartFailure, code as event_code, scroll_unit, start_failure,
+    ClickSource, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton, NO_BUTTON,
+    Position, ScrollDelta, StartFailure, code as event_code, key_char, scroll_unit, start_failure,
 };
 use super::number::{ClickCount, Lines, NodeId, Pixels, WindowId};
 use super::reader::{Read, Reader, Result};
@@ -61,6 +61,19 @@ impl Write for Length {
         match self {
             Length::Definite(length) => length.write(writer),
             Length::Auto => writer.u8(3),
+        }
+    }
+}
+
+impl Write for Focusability {
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            Focusability::NotFocusable => writer.u8(focusability::NOT_FOCUSABLE),
+            Focusability::Focusable => writer.u8(focusability::FOCUSABLE),
+            Focusability::TabStop { index } => {
+                writer.u8(focusability::TAB_STOP);
+                writer.i32(*index);
+            }
         }
     }
 }
@@ -131,6 +144,15 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 payload.u32(events.mask());
             });
         }
+        Command::SetFocusability { id, focusability } => {
+            writer.message(command_code::SET_FOCUSABILITY, |payload| {
+                id.write(payload);
+                focusability.write(payload);
+            });
+        }
+        Command::FocusNode { id } => {
+            writer.message(command_code::FOCUS_NODE, |payload| id.write(payload));
+        }
         Command::OpenWindow {
             id,
             options,
@@ -183,6 +205,29 @@ fn read_modifiers(reader: &mut Reader<'_>) -> Result<Modifiers> {
             code: u32::from(unknown),
             position,
         }),
+    }
+}
+
+impl Read for Keystroke {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        let key = reader.string()?;
+        let position = reader.position();
+        let key_char = match reader.u8()? {
+            key_char::ABSENT => None,
+            key_char::PRESENT => Some(reader.string()?),
+            code => {
+                return Err(ProtocolError::UnknownCode {
+                    kind: CodeKind::KeyChar,
+                    code: u32::from(code),
+                    position,
+                });
+            }
+        };
+        Ok(Keystroke {
+            key,
+            key_char,
+            modifiers: read_modifiers(reader)?,
+        })
     }
 }
 
@@ -277,6 +322,21 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
             position: Position::read(reader)?,
             delta: read_scroll_delta(reader)?,
             modifiers: read_modifiers(reader)?,
+        },
+        event_code::KEY_DOWN => Event::KeyDown {
+            node: NodeId::read(reader)?,
+            keystroke: Keystroke::read(reader)?,
+            press: KeyPress::read(reader)?,
+        },
+        event_code::KEY_UP => Event::KeyUp {
+            node: NodeId::read(reader)?,
+            keystroke: Keystroke::read(reader)?,
+        },
+        event_code::FOCUS => Event::Focus {
+            node: NodeId::read(reader)?,
+        },
+        event_code::BLUR => Event::Blur {
+            node: NodeId::read(reader)?,
         },
         event_code::WINDOW_OPENED => Event::WindowOpened {
             id: WindowId::read(reader)?,

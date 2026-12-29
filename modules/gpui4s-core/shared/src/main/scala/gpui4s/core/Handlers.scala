@@ -2,7 +2,8 @@ package gpui4s.core
 
 /** What an element does for each kind of event. It does not listen to an event with `None`.
   *
-  * The result `None` of a handler sends no message.
+  * The result `None` of a handler sends no message. `focus` and `blur` have the message itself, because these events
+  * have no data.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -14,15 +15,19 @@ final case class Handlers[+Msg](
   mouseMove: Option[MouseMoveEvent => Option[Msg]],
   hover: Option[HoverEvent => Option[Msg]],
   scroll: Option[ScrollEvent => Option[Msg]],
+  keyDown: Option[KeyDownEvent => Option[Msg]],
+  keyUp: Option[KeyUpEvent => Option[Msg]],
+  focus: Option[Msg],
+  blur: Option[Msg],
 )
 object Handlers {
 
-  val none: Handlers[Nothing] = Handlers(None, None, None, None, None, None)
+  val none: Handlers[Nothing] = Handlers(None, None, None, None, None, None, None, None, None, None)
 
   extension [A](handlers: Handlers[A]) {
     def isEmpty: Boolean = handlers match {
-      case Handlers(None, None, None, None, None, None) => true
-      case Handlers(_, _, _, _, _, _) => false
+      case Handlers(None, None, None, None, None, None, None, None, None, None) => true
+      case Handlers(_, _, _, _, _, _, _, _, _, _) => false
     }
 
     def map[B](f: A => B): Handlers[B] =
@@ -36,6 +41,10 @@ object Handlers {
           mouseMove = handlers.mouseMove.map(_.andThen(_.map(f))),
           hover = handlers.hover.map(_.andThen(_.map(f))),
           scroll = handlers.scroll.map(_.andThen(_.map(f))),
+          keyDown = handlers.keyDown.map(_.andThen(_.map(f))),
+          keyUp = handlers.keyUp.map(_.andThen(_.map(f))),
+          focus = handlers.focus.map(f),
+          blur = handlers.blur.map(f),
         )
       }
   }

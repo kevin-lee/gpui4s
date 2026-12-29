@@ -22,6 +22,9 @@ pub enum CodeKind {
     HoverEvent,
     ScrollUnit,
     Modifiers,
+    Focusability,
+    KeyPress,
+    KeyChar,
     StartFailure,
 }
 

@@ -3,7 +3,7 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{CloseQuestion, Pixels, WindowOptions}
+import gpui4s.core.{CloseQuestion, Focusability, Pixels, WindowOptions}
 import gpui4s.protocol.*
 
 import scala.annotation.tailrec
@@ -34,6 +34,9 @@ enum ReferenceError derives Eq, Show {
   case UnknownWindow(id: WindowId)
   case DuplicateWindow(id: WindowId)
 
+  /** `FocusNode` needs a node that can have the focus. */
+  case NotFocusable(id: NodeId)
+
   /** `AskBeforeQuit` needs a question. */
   case NoCloseQuestion
 }
@@ -59,6 +62,7 @@ object ReferenceError {
           "which is the same node or is below it"
       case ReferenceError.UnknownWindow(id) => s"The window ${id.value.show} does not exist"
       case ReferenceError.DuplicateWindow(id) => s"The window ${id.value.show} exists already"
+      case ReferenceError.NotFocusable(id) => s"The node ${id.value.show} cannot have the focus"
       case ReferenceError.NoCloseQuestion => "No close question is set"
     }
   }
@@ -71,6 +75,7 @@ enum ReferenceNode {
   case Div(
     styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
     listeners: Set[EventKind],
+    focusability: Focusability,
     children: Vector[NodeId],
   )
   case Text(content: String)
@@ -120,7 +125,7 @@ object ReferenceTree {
     def applyCommand(command: Command): Applied[ReferenceTree] = command match {
       case Command.CreateNode(id, kind) =>
         val node = kind match {
-          case NodeKind.Div => ReferenceNode.Div(Map.empty, Set.empty, Vector.empty)
+          case NodeKind.Div => ReferenceNode.Div(Map.empty, Set.empty, Focusability.NotFocusable, Vector.empty)
           case NodeKind.Text => ReferenceNode.Text("")
         }
         Either.cond(!tree.nodes.contains(id), tree.put(id, node), ReferenceError.DuplicateNode(id))
@@ -165,7 +170,7 @@ object ReferenceTree {
       case Command.SetText(id, text) =>
         tree.node(id).flatMap {
           case ReferenceNode.Text(_) => tree.put(id, ReferenceNode.Text(text)).asRight
-          case ReferenceNode.Div(_, _, _) => ReferenceError.WrongKind(id, NodeKind.Text).asLeft
+          case ReferenceNode.Div(_, _, _, _) => ReferenceError.WrongKind(id, NodeKind.Text).asLeft
         }
 
       case Command.SetStyle(id, state, properties) =>
@@ -182,7 +187,18 @@ object ReferenceTree {
         tree.divNode(id).map(div => tree.put(id, div.withStyle(state, div.style(state) -- names)))
 
       case Command.SetListeners(id, events) =>
-        tree.divNode(id).map(div => tree.put(id, ReferenceNode.Div(div.styles, events, div.children)))
+        tree.divNode(id).map(div => tree.put(id, ReferenceNode.Div(div.styles, events, div.focusability, div.children)))
+
+      case Command.SetFocusability(id, focusability) =>
+        tree
+          .divNode(id)
+          .map(div => tree.put(id, ReferenceNode.Div(div.styles, div.listeners, focusability, div.children)))
+
+      // The focus is not a part of the tree, because the Tab key and a click change it with no command.
+      case Command.FocusNode(id) =>
+        tree.divNode(id).flatMap { div =>
+          Either.cond(div.focusability =!= Focusability.NotFocusable, tree, ReferenceError.NotFocusable(id))
+        }
 
       case Command.OpenWindow(id, WindowOptions(title, width, height), root) =>
         for {
@@ -213,13 +229,17 @@ object ReferenceTree {
       val nodes    = tree.nodes.toList.sortBy { case (id, _) => id.value }
       val content  = nodes.flatMap {
         case (id, ReferenceNode.Text(text)) => List(Command.CreateNode(id, NodeKind.Text), Command.SetText(id, text))
-        case (id, div @ ReferenceNode.Div(_, listeners, _)) =>
+        case (id, div @ ReferenceNode.Div(_, listeners, focusability, _)) =>
           val styles = StyleState
             .values
             .toList
             .filter(state => state === StyleState.Base || div.styles.contains(state))
             .map(state => Command.SetStyle(id, state, div.style(state).values.toList.sortBy(_.name.ordinal)))
-          Command.CreateNode(id, NodeKind.Div) :: styles ::: List(Command.SetListeners(id, listeners))
+          val focus  = focusability match {
+            case Focusability.NotFocusable => List.empty
+            case Focusability.Focusable | Focusability.TabStop(_) => List(Command.SetFocusability(id, focusability))
+          }
+          Command.CreateNode(id, NodeKind.Div) :: styles ::: Command.SetListeners(id, listeners) :: focus
       }
       val children = nodes.flatMap {
         case (parent, _) =>
@@ -245,7 +265,7 @@ object ReferenceTree {
       tree.nodes.get(id).toRight(ReferenceError.UnknownNode(id))
 
     private def divNode(id: NodeId): Applied[ReferenceNode.Div] = tree.node(id).flatMap {
-      case div @ ReferenceNode.Div(_, _, _) => div.asRight
+      case div @ ReferenceNode.Div(_, _, _, _) => div.asRight
       case ReferenceNode.Text(_) => ReferenceError.WrongKind(id, NodeKind.Div).asLeft
     }
 
@@ -273,7 +293,7 @@ object ReferenceTree {
     }
 
     private def childrenOf(id: NodeId): Vector[NodeId] = tree.nodes.get(id) match {
-      case Some(ReferenceNode.Div(_, _, children)) => children
+      case Some(ReferenceNode.Div(_, _, _, children)) => children
       case Some(ReferenceNode.Text(_)) | None => Vector.empty
     }
 
@@ -287,14 +307,14 @@ object ReferenceTree {
 
   extension (div: ReferenceNode.Div) {
     private def withChildren(children: Vector[NodeId]): ReferenceNode =
-      ReferenceNode.Div(div.styles, div.listeners, children)
+      ReferenceNode.Div(div.styles, div.listeners, div.focusability, children)
 
     private def style(state: StyleState): Map[StylePropertyName, StyleProperty] =
       div.styles.getOrElse(state, Map.empty)
 
     private def withStyle(state: StyleState, style: Map[StylePropertyName, StyleProperty]): ReferenceNode = {
       val styles = if (style.isEmpty) div.styles - state else div.styles.updated(state, style)
-      ReferenceNode.Div(styles, div.listeners, div.children)
+      ReferenceNode.Div(styles, div.listeners, div.focusability, div.children)
     }
   }
 

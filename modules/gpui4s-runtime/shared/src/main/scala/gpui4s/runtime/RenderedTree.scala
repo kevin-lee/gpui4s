@@ -28,6 +28,8 @@ private[gpui4s] object RenderedTree {
   extension [Msg](tree: RenderedTree[Msg]) {
     def root: NodeId                                = tree.node.id
     def handlers(id: NodeId): Option[Handlers[Msg]] = tree.node.handlers(id)
+
+    def focusTarget(handle: FocusHandle): Option[NodeId] = tree.node.focusTarget(handle)
   }
 
   private val Root: NodeId = NodeId(1L)
@@ -68,7 +70,7 @@ private[gpui4s] object RenderedTree {
 
   /** An element that is a node. */
   private enum NodeCore[Msg] extends Core[Msg] {
-    case Div(styles: StateStyles, handlers: Handlers[Msg], children: Children[Msg])
+    case Div(styles: StateStyles, handlers: Handlers[Msg], focus: FocusOptions, children: Children[Msg])
     case Text(content: String)
   }
 
@@ -85,8 +87,8 @@ private[gpui4s] object RenderedTree {
       case Element.Mapped(inner, f) => peel(inner, AndThen(f).andThen(toMsg), key)
       case Element.Keyed(innerKey, inner) => peel(inner, toMsg, key.orElse(innerKey.some))
       case Element.Text(content) => Peeled(key, NodeCore.Text(content))
-      case Element.Div(styles, handlers, children) =>
-        Peeled(key, NodeCore.Div(styles, handlers.map(toMsg), Children.Of(children, toMsg)))
+      case Element.Div(styles, handlers, focus, children) =>
+        Peeled(key, NodeCore.Div(styles, handlers.map(toMsg), focus, Children.Of(children, toMsg)))
       case memo @ Element.Memo(_, _, _, _) => Peeled(key, MemoCore(memo, toMsg))
     }
 
@@ -150,23 +152,23 @@ private[gpui4s] object RenderedTree {
     old match {
       case previous @ Rendered.Memo(_, site, _, _, _) if memo.site.isSamePlace(site) =>
         previous.asInstanceOf[Rendered.Memo[D, A, Any]].some // scalafix:ok
-      case Rendered.Memo(_, _, _, _, _) | Rendered.Div(_, _, _, _, _) | Rendered.Text(_, _) => none
+      case Rendered.Memo(_, _, _, _, _) | Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) => none
     }
 
   private def withoutMemo(rendered: Rendered[Any]): Rendered[Any] = rendered match {
     case Rendered.Memo(_, _, _, inner, _) => inner
-    case Rendered.Div(_, _, _, _, _) | Rendered.Text(_, _) => rendered
+    case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) => rendered
   }
 
   @tailrec
   private def withoutMemos(rendered: Rendered[Any]): Rendered[Any] = rendered match {
     case Rendered.Memo(_, _, _, inner, _) => withoutMemos(inner)
-    case Rendered.Div(_, _, _, _, _) | Rendered.Text(_, _) => rendered
+    case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) => rendered
   }
 
   private def isSameKind[Msg](rendered: Rendered[Any], core: NodeCore[Msg]): Boolean = (rendered, core) match {
-    case (Rendered.Div(_, _, _, _, _), NodeCore.Div(_, _, _)) | (Rendered.Text(_, _), NodeCore.Text(_)) => true
-    case (Rendered.Div(_, _, _, _, _), NodeCore.Text(_)) | (Rendered.Text(_, _), NodeCore.Div(_, _, _)) |
+    case (Rendered.Div(_, _, _, _, _, _), NodeCore.Div(_, _, _, _)) | (Rendered.Text(_, _), NodeCore.Text(_)) => true
+    case (Rendered.Div(_, _, _, _, _, _), NodeCore.Text(_)) | (Rendered.Text(_, _), NodeCore.Div(_, _, _, _)) |
          (Rendered.Memo(_, _, _, _, _), _) =>
       false
   }
@@ -194,6 +196,7 @@ private[gpui4s] object RenderedTree {
     id: NodeId,
     styles: StateStyles,
     handlers: Handlers[Msg],
+    focus: FocusOptions,
     keys: List[ChildKey],
     layers: Layers[Msg, P],
     outer: Outer[P, R],
@@ -217,8 +220,13 @@ private[gpui4s] object RenderedTree {
 
   private def rootOf[A](core: NodeCore[A]): NodeCore[A] = core match {
     case NodeCore.Text(content) =>
-      NodeCore.Div(StateStyles.empty, Handlers.none, Children.Of(List(Element.Text(content)), identityOf[A]))
-    case NodeCore.Div(_, _, _) => core
+      NodeCore.Div(
+        StateStyles.empty,
+        Handlers.none,
+        FocusOptions.none,
+        Children.Of(List(Element.Text(content)), identityOf[A]),
+      )
+    case NodeCore.Div(_, _, _, _) => core
   }
 
   private def openRoot[A, Msg](
@@ -248,7 +256,8 @@ private[gpui4s] object RenderedTree {
     out: Out,
   ): Rendering[R] = waiting match {
     case Nil =>
-      val div = close(Rendered.Div(open.id, open.styles, open.handlers, open.keys, done.reverse), open.layers)
+      val div =
+        close(Rendered.Div(open.id, open.styles, open.handlers, open.focus, open.keys, done.reverse), open.layers)
       open.outer match {
         case Outer.Window() => toRendering(div, out)
         case Outer.Parent(parent, next, before) => run(parent, next, div :: before, out)
@@ -274,26 +283,44 @@ private[gpui4s] object RenderedTree {
         val commands = visit.old match {
           case Some(Rendered.Text(_, before)) =>
             if (before === content) List.empty else List(Command.SetText(id, content))
-          case Some(Rendered.Div(_, _, _, _, _) | Rendered.Memo(_, _, _, _, _)) | None =>
+          case Some(Rendered.Div(_, _, _, _, _, _) | Rendered.Memo(_, _, _, _, _)) | None =>
             Command.CreateNode(id, NodeKind.Text) :: Command.SetText(id, content) :: insert(id, visit.place)
         }
         Entered.Leaf(close(Rendered.Text(id, content), visit.layers), out.add(commands))
 
-      case NodeCore.Div(styles, handlers, children) =>
+      case NodeCore.Div(styles, handlers, focus, children) =>
         val events = listeners(handlers)
         visit.old match {
-          case Some(Rendered.Div(_, oldStyles, oldHandlers, oldKeys, oldChildren)) =>
+          case Some(Rendered.Div(_, oldStyles, oldHandlers, oldFocus, oldKeys, oldChildren)) =>
             val listening = if (hasSameKinds(handlers, oldHandlers)) List.empty else setListeners(id, events)
-            val changed   = out.add(StyleProperties.commands(id, oldStyles, styles)).add(listening)
-            open(visit, styles, handlers, planChildren(id, oldChildren, oldKeys, peelAll(children), changed), outer)
+            val changed   = out
+              .add(StyleProperties.commands(id, oldStyles, styles))
+              .add(listening)
+              .add(setFocusability(id, oldFocus, focus))
+            open(
+              visit,
+              styles,
+              handlers,
+              focus,
+              planChildren(id, oldChildren, oldKeys, peelAll(children), changed),
+              outer
+            )
           case Some(Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _)) | None =>
             val listening = if (events.isEmpty) List.empty else setListeners(id, events)
             val created   = out
               .add(List(Command.CreateNode(id, NodeKind.Div)))
               .add(StyleProperties.commands(id, StateStyles.empty, styles))
               .add(listening)
+              .add(setFocusability(id, FocusOptions.none, focus))
               .add(insert(id, visit.place))
-            open(visit, styles, handlers, planChildren(id, List.empty, List.empty, peelAll(children), created), outer)
+            open(
+              visit,
+              styles,
+              handlers,
+              focus,
+              planChildren(id, List.empty, List.empty, peelAll(children), created),
+              outer
+            )
         }
     }
   }
@@ -302,15 +329,20 @@ private[gpui4s] object RenderedTree {
     visit: Planned.Visit[A, P],
     styles: StateStyles,
     handlers: Handlers[A],
+    focus: FocusOptions,
     plan: ChildPlan[A],
     outer: Outer[P, R],
   ): Entered[P, R] =
-    Entered.Inside(Open(visit.id, styles, handlers, plan.keys, visit.layers, outer), plan.children, plan.out)
+    Entered.Inside(Open(visit.id, styles, handlers, focus, plan.keys, visit.layers, outer), plan.children, plan.out)
 
   private def insert(id: NodeId, place: Option[Place]): List[Command] =
     place.map { case Place(parent, index) => Command.InsertChild(parent, ChildIndex.unsafeFrom(index), id) }.toList
 
   private def setListeners(id: NodeId, events: Set[EventKind]): List[Command] = List(Command.SetListeners(id, events))
+
+  private def setFocusability(id: NodeId, old: FocusOptions, focus: FocusOptions): List[Command] =
+    if (old.focusability === focus.focusability) List.empty
+    else List(Command.SetFocusability(id, focus.focusability))
 
   /** It is the same as a comparison of [[listeners]], and makes no `Set`. */
   private def hasSameKinds[A, B](a: Handlers[A], b: Handlers[B]): Boolean =
@@ -319,7 +351,11 @@ private[gpui4s] object RenderedTree {
       a.mouseUp.isDefined === b.mouseUp.isDefined &&
       a.mouseMove.isDefined === b.mouseMove.isDefined &&
       a.hover.isDefined === b.hover.isDefined &&
-      a.scroll.isDefined === b.scroll.isDefined
+      a.scroll.isDefined === b.scroll.isDefined &&
+      a.keyDown.isDefined === b.keyDown.isDefined &&
+      a.keyUp.isDefined === b.keyUp.isDefined &&
+      a.focus.isDefined === b.focus.isDefined &&
+      a.blur.isDefined === b.blur.isDefined
 
   /** The kinds of events that have a handler. */
   def listeners[Msg](handlers: Handlers[Msg]): Set[EventKind] =
@@ -335,6 +371,10 @@ private[gpui4s] object RenderedTree {
           case EventKind.MouseMove => handlers.mouseMove.isDefined
           case EventKind.Hover => handlers.hover.isDefined
           case EventKind.Scroll => handlers.scroll.isDefined
+          case EventKind.KeyDown => handlers.keyDown.isDefined
+          case EventKind.KeyUp => handlers.keyUp.isDefined
+          case EventKind.Focus => handlers.focus.isDefined
+          case EventKind.Blur => handlers.blur.isDefined
         }
         .toSet
     }

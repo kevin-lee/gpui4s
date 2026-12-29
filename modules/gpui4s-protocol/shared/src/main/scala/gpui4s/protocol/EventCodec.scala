@@ -46,6 +46,12 @@ object EventCodec {
     val Lines: Int  = 1
   }
 
+  /** The byte before the text that a key types. */
+  private object KeyCharCode {
+    val Absent: Int  = 0
+    val Present: Int = 1
+  }
+
   private def writePosition(writer: ByteWriter, position: Position): Unit = {
     writer.f32(position.x.value)
     writer.f32(position.y.value)
@@ -67,6 +73,17 @@ object EventCodec {
     writePosition(writer, position)
     writeModifiers(writer, modifiers)
     writer.u32(count.value)
+  }
+
+  private def writeKeystroke(writer: ByteWriter, keystroke: Keystroke): Unit = {
+    writer.string(keystroke.key.value)
+    keystroke.char match {
+      case None => writer.u8(KeyCharCode.Absent)
+      case Some(text) =>
+        writer.u8(KeyCharCode.Present)
+        writer.string(text)
+    }
+    writeModifiers(writer, keystroke.modifiers)
   }
 
   private def writeDelta(writer: ByteWriter, delta: ScrollDelta): Unit = delta match {
@@ -112,6 +129,21 @@ object EventCodec {
         writeDelta(payload, delta)
         writeModifiers(payload, modifiers)
       }
+    case Event.KeyDown(node, keystroke, press) =>
+      writer.message(EventCode.KeyDown.code) { payload =>
+        payload.u64(node.value)
+        writeKeystroke(payload, keystroke)
+        CodeTable.keyPress.write(payload, press)
+      }
+    case Event.KeyUp(node, keystroke) =>
+      writer.message(EventCode.KeyUp.code) { payload =>
+        payload.u64(node.value)
+        writeKeystroke(payload, keystroke)
+      }
+    case Event.Focus(node) =>
+      writer.message(EventCode.Focus.code)(_.u64(node.value))
+    case Event.Blur(node) =>
+      writer.message(EventCode.Blur.code)(_.u64(node.value))
     case Event.WindowOpened(id) =>
       writer.message(EventCode.WindowOpened.code)(_.u64(id.value))
     case Event.WindowClosed(id) =>
@@ -163,6 +195,24 @@ object EventCodec {
                  case unknown => Decoder.fail(ProtocolError.UnknownCode(CodeKind.ScrollUnit, unknown.toLong, at))
                }
     } yield delta
+
+  private val keyChar: Decoder[Option[String]] =
+    for {
+      at     <- Decoder.position
+      code   <- Decoder.u8
+      result <- code match {
+                  case KeyCharCode.Absent => Decoder.pure(none[String])
+                  case KeyCharCode.Present => Decoder.string.map(_.some)
+                  case unknown => Decoder.fail(ProtocolError.UnknownCode(CodeKind.KeyChar, unknown.toLong, at))
+                }
+    } yield result
+
+  private val keystroke: Decoder[Keystroke] =
+    for {
+      key       <- Decoder.string
+      char      <- keyChar
+      modifiers <- modifiers
+    } yield Keystroke(KeyName(key), char, modifiers)
 
   private def buttonEvent(
     toEvent: (NodeId, MouseButton, Position, Set[ModifierKey], ClickCount) => Event
@@ -222,6 +272,19 @@ object EventCodec {
         delta     <- scrollDelta
         modifiers <- modifiers
       } yield Event.Scroll(node, position, delta, modifiers)
+    case EventCode.KeyDown =>
+      for {
+        node      <- nodeId
+        keystroke <- keystroke
+        press     <- CodeTable.keyPress.decoder
+      } yield Event.KeyDown(node, keystroke, press)
+    case EventCode.KeyUp =>
+      for {
+        node      <- nodeId
+        keystroke <- keystroke
+      } yield Event.KeyUp(node, keystroke)
+    case EventCode.Focus => nodeId.map(Event.Focus(_))
+    case EventCode.Blur => nodeId.map(Event.Blur(_))
     case EventCode.WindowOpened => windowId.map(Event.WindowOpened(_))
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))

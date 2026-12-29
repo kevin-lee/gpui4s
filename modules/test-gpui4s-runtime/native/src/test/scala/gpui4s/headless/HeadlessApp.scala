@@ -1,6 +1,7 @@
 package gpui4s.headless
 
 import cats.syntax.all.*
+import gpui4s.core.KeyPress
 import gpui4s.protocol.{EventKind, NodeId}
 import gpui4s.runtime.{BackendError, NativeBackend, StartError, UnsafeRun}
 import gpui4s.testkit.ReferenceNode
@@ -31,7 +32,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
     nodes
       .toList
       .collect {
-        case (id, ReferenceNode.Div(_, listeners, children))
+        case (id, ReferenceNode.Div(_, listeners, _, children))
              if listeners.contains(EventKind.Click) &&
                children.exists(nodes.get(_).contains(ReferenceNode.Text(label))) =>
           id
@@ -45,7 +46,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
     nodes
       .toList
       .collect {
-        case (id, ReferenceNode.Div(_, _, children))
+        case (id, ReferenceNode.Div(_, _, _, children))
              if children.exists(nodes.get(_).contains(ReferenceNode.Text(label))) =>
           id
       }
@@ -69,6 +70,41 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   /** Scrolls with the mouse over the node with this label. A negative `y` shows what is below. */
   def scroll(label: String, y: Float): Either[BackendError, Unit] = withNode(label)(ShimTestC.scroll(_, y))
+
+  /** Presses and releases a key, for example `enter` or `shift-tab`. */
+  def key(key: String): Either[BackendError, Unit] = keyDown(key, KeyPress.New).flatMap(_ => keyUp(key))
+
+  def keyDown(key: String, press: KeyPress): Either[BackendError, Unit] = {
+    val isHeld = press match {
+      case KeyPress.New => 0
+      case KeyPress.Held => 1
+    }
+    HeadlessBackend.result(
+      NativeBackend.withBytes(key.getBytes(StandardCharsets.UTF_8))(ShimTestC.keyDown(_, _, isHeld))
+    )
+  }
+
+  def keyUp(key: String): Either[BackendError, Unit] =
+    HeadlessBackend.result(NativeBackend.withBytes(key.getBytes(StandardCharsets.UTF_8))(ShimTestC.keyUp(_, _)))
+
+  /** The node that had the focus in the last frame. */
+  def focused: Option[NodeId] = Option(ShimTestC.focus()).filter(_ =!= 0L).map(NodeId(_))
+
+  /** The first text inside the node that had the focus in the last frame. */
+  def focusedLabel: Option[String] = {
+    val nodes                                     = backend.referenceTree.nodes
+    @tailrec
+    def go(waiting: List[NodeId]): Option[String] = waiting match {
+      case Nil => none
+      case id :: rest =>
+        nodes.get(id) match {
+          case Some(ReferenceNode.Text(text)) => text.some
+          case Some(ReferenceNode.Div(_, _, _, children)) => go(children.toList ::: rest)
+          case None => go(rest)
+        }
+    }
+    go(focused.toList)
+  }
 
   /** The mouse moves and the scroll events wait for it, as for a frame of a real window. */
   def nextFrame(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.nextFrame())

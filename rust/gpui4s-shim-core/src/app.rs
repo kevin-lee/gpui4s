@@ -13,6 +13,10 @@
 //! them as one batch directly before GPUI draws. Scala runs `update` for each, and `view` one time.
 //! Each other event sends the waiting ones first, so the order stays the same.
 //!
+//! The Tab key moves the focus to the next node that is a tab stop, and Shift+Tab to the one before it,
+//! with no call to Scala. GPUI has the functions for it and binds no key to them. A node that gets the
+//! focus from the keyboard or from Scala scrolls into view, which GPUI does not do.
+//!
 //! The question before a close: Scala sets it while work runs that must not be lost. So the shim can
 //! answer the close button at once, with no call to Scala. The question is a dialog of the platform
 //! that does not block, so the app continues behind it. GPUI cannot close the dialog from code, so it
@@ -23,15 +27,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, EntityId, IntoElement, PromptButton,
-    PromptLevel, Render, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div,
-    prelude::*, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, EntityId, IntoElement, KeystrokeEvent,
+    Modifiers, PromptButton, PromptLevel, Render, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 
 use crate::OnAppEnd;
-use crate::element::{Drawn, EventSink, InputLayer, MAX_DRAWN_LEVELS, build_root};
-use crate::protocol::{Event, StartFailure, WindowId, encode_events};
-use crate::tree::{BatchError, RetainedTree, WindowTask};
+use crate::element::{EventSink, InputLayer, MAX_DRAWN_LEVELS, build_root};
+use crate::handles::Handles;
+use crate::protocol::{Event, NodeId, StartFailure, WindowId, encode_events};
+use crate::tree::{BatchError, Node, RetainedTree, WindowTask};
 use crate::wake::WakeSignal;
 
 /// The function that gets each batch of events. It must not panic.
@@ -66,10 +71,13 @@ struct State {
     tree: RetainedTree,
     /// A batch changed the tree, and the windows do not show it yet.
     redraw: bool,
+    /// The number of batches that changed what a window shows.
+    revision: u64,
     /// The window commands that wait for a GPUI context.
     tasks: Vec<WindowTask>,
     windows: Vec<OpenWindow>,
-    /// The mouse moves and the scroll events that wait for the next frame.
+    /// The mouse moves and the scroll events that wait for the next frame, and the changes of the
+    /// focus that wait until GPUI finished its draw.
     waiting: Vec<Event>,
     /// The number of windows that GPUI opens now.
     opening: usize,
@@ -83,6 +91,8 @@ struct State {
     failure: Option<StartFailure>,
     #[cfg(any(test, feature = "drawn-texts"))]
     drawn_texts: Vec<String>,
+    #[cfg(any(test, feature = "drawn-texts"))]
+    drawn_focus: Option<NodeId>,
     #[cfg(any(test, feature = "test-support"))]
     wake_count: u32,
 }
@@ -123,6 +133,7 @@ impl Shim {
         let mut state = self.state.borrow_mut();
         let changes = state.tree.apply_batch(batch)?;
         state.redraw |= changes.redraw;
+        state.revision += u64::from(changes.redraw);
         state.tasks.extend(changes.tasks);
         Ok(())
     }
@@ -185,6 +196,7 @@ impl Shim {
             move |cx, id| shim.window_closed(id, cx)
         })
         .detach();
+        cx.intercept_keystrokes(press_tab).detach();
         // GPUI calls it before the process ends, for example for a quit from the Dock. It does not
         // call `on_window_closed` then.
         cx.on_app_quit({
@@ -259,12 +271,33 @@ impl Shim {
         let is_first = {
             let waiting = &mut self.state.borrow_mut().waiting;
             waiting.push(event);
+            // When a change of the focus waits, a deferred function sends both.
             waiting.len() == 1
         };
         if is_first {
             let shim = self.clone();
             window.on_next_frame(move |_window, cx| shim.send_waiting(cx));
         }
+    }
+
+    /// Keeps a change of the focus until GPUI finished its draw, because GPUI tells the shim about it
+    /// during the draw.
+    ///
+    /// GPUI calls the listeners in the order in which they were added. Scala gets the node that lost
+    /// the focus first.
+    fn send_after_draw(self: &Rc<Self>, event: Event, cx: &mut App) {
+        {
+            let waiting = &mut self.state.borrow_mut().waiting;
+            let at = match (&event, waiting.last()) {
+                (Event::Blur { node: old }, Some(Event::Focus { node: new })) if old != new => {
+                    waiting.len() - 1
+                }
+                _ => waiting.len(),
+            };
+            waiting.insert(at, event);
+        }
+        let shim = self.clone();
+        cx.defer(move |cx| shim.send_waiting(cx));
     }
 
     /// Shows what Scala changed during a callback.
@@ -311,11 +344,37 @@ impl Shim {
             WindowTask::SetTitle { id, title } => {
                 set_title(self.handles(|window| window.id == id), &title, cx);
             }
+            WindowTask::Focus { id } => self.focus(id, cx),
             WindowTask::Quit => close(self.handles(|_| true), cx),
             WindowTask::Ask => {
                 if let Some(window) = self.handles(|_| true).first() {
                     let _ = window.update(cx, |_view, window, cx| self.ask(window, cx));
                 }
+            }
+        }
+    }
+
+    fn focus(self: &Rc<Self>, node: NodeId, cx: &mut App) {
+        let window = self.state.borrow().tree.window_of(node);
+        self.update_views(
+            |open| Some(open.id) == window,
+            cx,
+            |view, window, cx| {
+                view.focus(node, window, cx);
+            },
+        );
+    }
+
+    fn update_views(
+        &self,
+        accepts: impl Fn(&OpenWindow) -> bool,
+        cx: &mut App,
+        update: impl Fn(&mut RootView, &mut Window, &mut Context<RootView>),
+    ) {
+        for handle in self.handles(accepts) {
+            if let Some(handle) = handle.downcast::<RootView>() {
+                // A window that closed before needs no update.
+                let _ = handle.update(cx, |view, window, cx| update(view, window, cx));
             }
         }
     }
@@ -373,6 +432,8 @@ impl Shim {
             // The layer behind a question that GPUI drew must go away.
             state.redraw = true;
         }
+        // GPUI gave the focus back that the node before the question had.
+        self.update_views(|_| true, cx, RootView::focus_after_question);
         let terminating = self.state.borrow().terminating;
         match answer {
             None => self.after_callback(cx),
@@ -447,6 +508,9 @@ impl Shim {
                     shim,
                     window: id,
                     too_deep: false,
+                    handles: Handles::default(),
+                    drawn_revision: 0,
+                    focus_after_question: None,
                 })
             }
         });
@@ -561,6 +625,12 @@ impl Shim {
         self.state.borrow().drawn_texts.clone()
     }
 
+    /// The node that had the focus in the last frame.
+    #[cfg(any(test, feature = "drawn-texts"))]
+    pub fn drawn_focus(&self) -> Option<NodeId> {
+        self.state.borrow().drawn_focus
+    }
+
     /// The number of calls of `on_wake`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn wake_count(&self) -> u32 {
@@ -595,20 +665,120 @@ struct RootView {
     /// The last frame had nodes that are too deep. So each problem gives one message, not one for
     /// each frame.
     too_deep: bool,
+    handles: Handles,
+    /// The value of [`State::revision`] in the last frame.
+    drawn_revision: u64,
+    /// The node that Scala gave the focus to while GPUI drew a question.
+    focus_after_question: Option<NodeId>,
+}
+
+impl RootView {
+    /// Gives the focus to a node, and scrolls it into view. While GPUI draws a question, the question
+    /// needs the focus, so the node gets it after the answer.
+    fn focus(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_prompt() {
+            self.focus_after_question = Some(node);
+            return;
+        }
+        let shim = self.shim.clone();
+        let handle = {
+            let state = shim.state.borrow();
+            match state.tree.node(node) {
+                // A later batch can have changed the node.
+                Some(Node::Div(div)) if div.is_focusable() => {
+                    let handle = self.handles.focus(node, div.focusability, cx);
+                    // The node can be new, and it must not miss its first event.
+                    self.subscribe(&state.tree, window, cx);
+                    Some(handle)
+                }
+                Some(Node::Div(_) | Node::Text(_)) | None => None,
+            }
+        };
+        if let Some(handle) = handle {
+            self.handles.reveal(node);
+            // GPUI calls a new listener only after the deferred functions that wait now.
+            window.defer(cx, move |window, cx| {
+                window.focus(&handle, cx);
+                // The node can have the focus already, and then GPUI draws nothing.
+                window.refresh();
+            });
+        }
+    }
+
+    fn focus_after_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(node) = self.focus_after_question.take() {
+            self.focus(node, window, cx);
+        }
+    }
+
+    fn subscribe(&mut self, tree: &RetainedTree, window: &mut Window, cx: &mut Context<Self>) {
+        self.handles.subscribe(tree, |node, handle| {
+            vec![
+                cx.on_focus(handle, window, move |view, window, cx| {
+                    view.shim.emit(Event::Focus { node }, window, cx);
+                }),
+                cx.on_blur(handle, window, move |view, window, cx| {
+                    view.shim.emit(Event::Blur { node }, window, cx);
+                }),
+            ]
+        });
+    }
+}
+
+/// Moves the focus for Tab and Shift+Tab. GPUI calls it for each key, before the nodes get the key.
+///
+/// It stops the event, so the nodes do not get the key, and a browser does not move its own focus out
+/// of the canvas. When no node can have the focus, the event continues.
+fn press_tab(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    let modifiers = event.keystroke.modifiers;
+    let is_backwards = modifiers == Modifiers::shift();
+    if event.keystroke.key != "tab" || !(is_backwards || modifiers == Modifiers::none()) {
+        return;
+    }
+    if window.has_active_prompt() {
+        // The nodes behind the question must not get the focus.
+        cx.stop_propagation();
+        return;
+    }
+    if is_backwards {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    if window.focused(cx).is_some() {
+        cx.stop_propagation();
+    }
+    if let Some(Some(view)) = window.root::<RootView>() {
+        view.update(cx, |view, _cx| {
+            if let Some(node) = view.handles.focused(window) {
+                view.handles.reveal(node);
+            }
+        });
+    }
 }
 
 impl Render for RootView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let mut drawn = Drawn::default();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A dialog of the platform stops the input of the window. GPUI's own question does not.
         let layer = window
             .has_active_prompt()
             .then(|| InputLayer::new(window.viewport_size()));
-        let root = {
-            let state = self.shim.state.borrow();
-            state.tree.window(self.window).and_then(|window| {
-                build_root(&state.tree, window.root, layer, &self.shim, &mut drawn)
-            })
+        let shim = self.shim.clone();
+        let (root, drawn) = {
+            let state = shim.state.borrow();
+            let has_changed = state.revision != self.drawn_revision;
+            self.drawn_revision = state.revision;
+            if has_changed {
+                self.handles.retain(&state.tree);
+            }
+            let built = state.tree.window(self.window).map(|window| {
+                let handles = &mut self.handles;
+                build_root(&state.tree, window.root, layer, &shim, handles, cx)
+            });
+            if has_changed {
+                self.subscribe(&state.tree, window, cx);
+            }
+            built.unwrap_or_default()
         };
         if drawn.too_deep && !self.too_deep {
             crate::warn(&format!(
@@ -620,7 +790,9 @@ impl Render for RootView {
         self.too_deep = drawn.too_deep;
         #[cfg(any(test, feature = "drawn-texts"))]
         {
-            self.shim.state.borrow_mut().drawn_texts = drawn.texts;
+            let mut state = shim.state.borrow_mut();
+            state.drawn_texts = drawn.texts;
+            state.drawn_focus = self.handles.focused(window);
         }
         root.unwrap_or_else(|| div().into_any_element())
     }
@@ -632,7 +804,10 @@ impl EventSink for Rc<Shim> {
             Event::MouseMove { .. } | Event::Scroll { .. } => {
                 self.send_with_next_frame(event, window);
             }
+            Event::Focus { .. } | Event::Blur { .. } => self.send_after_draw(event, cx),
             Event::Click { .. }
+            | Event::KeyDown { .. }
+            | Event::KeyUp { .. }
             | Event::MouseDown { .. }
             | Event::MouseUp { .. }
             | Event::Hover { .. }
