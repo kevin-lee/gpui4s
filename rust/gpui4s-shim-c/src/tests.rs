@@ -222,8 +222,8 @@ fn the_window_opens_and_a_click_reaches_the_callback() {
     assert_eq!(events(), [OPENED]);
     assert_eq!(read(g4s_test_title), b"test");
 
-    assert_eq!(g4s_test_click(1, 0), G4S_OK);
-    assert_eq!(g4s_test_click(99, 0), G4S_ERR_INVALID_ARGUMENT);
+    assert_eq!(g4s_test_click(1), G4S_OK);
+    assert_eq!(g4s_test_click(99), G4S_ERR_INVALID_ARGUMENT);
 
     assert!(matches!(
         events().as_slice(),
@@ -244,7 +244,7 @@ fn g4s_apply_from_inside_the_callback_draws_the_window_again() {
     assert_eq!(drawn_texts(), "before");
     REPLY.set(set_text("after"));
 
-    assert_eq!(g4s_test_click(1, 0), G4S_OK);
+    assert_eq!(g4s_test_click(1), G4S_OK);
 
     assert_eq!(REPLY_STATUS.get(), G4S_OK);
     assert_eq!(drawn_texts(), "after");
@@ -262,7 +262,7 @@ fn a_rejected_batch_changes_nothing_and_gives_the_reason() {
     bad.push(Command::RemoveNode { id: NodeId(1) });
     REPLY.set(encode_commands(&bad));
 
-    assert_eq!(g4s_test_click(1, 0), G4S_OK);
+    assert_eq!(g4s_test_click(1), G4S_OK);
 
     assert_eq!(REPLY_STATUS.get(), G4S_ERR_BATCH_REJECTED);
     assert_eq!(
@@ -297,7 +297,7 @@ fn closing_the_window_and_quit_end_the_app() {
     EVENTS.take();
     started();
     REPLY.set(encode_commands(&[Command::Quit]));
-    assert_eq!(g4s_test_click(1, 0), G4S_OK);
+    assert_eq!(g4s_test_click(1), G4S_OK);
     assert_eq!(events().last(), Some(&CLOSED));
     assert_eq!(g4s_test_has_ended(), 1);
     assert_eq!(g4s_test_end(), G4S_OK);
@@ -318,7 +318,7 @@ fn a_quit_of_the_process_sends_window_closed_first() {
 fn the_app_belongs_to_the_thread_that_started_it() {
     started();
 
-    let status = std::thread::spawn(|| (apply(&set_text("a")), g4s_test_click(1, 0))).join();
+    let status = std::thread::spawn(|| (apply(&set_text("a")), g4s_test_click(1))).join();
 
     assert_eq!(
         status.ok(),

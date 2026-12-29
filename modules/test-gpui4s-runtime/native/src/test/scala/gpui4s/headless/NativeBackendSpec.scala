@@ -10,7 +10,8 @@ import gpui4s.ui.*
 import hedgehog.*
 import hedgehog.runner.*
 
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
+import scala.annotation.tailrec
 import scala.concurrent.duration.*
 
 /** Runs the `native/` backend with the Rust shim, in GPUI test windows that need no display.
@@ -142,7 +143,7 @@ object NativeBackendSpec extends Properties {
       val rotated = app.click("rotate")
       val after   = app.button("a")
       val order   = app.drawnTexts
-      val clicked = after.map(app.clickNode(_, 0))
+      val clicked = after.map(app.clickNode(_))
       Result.all(
         List(
           Result.assert(before.isDefined),
@@ -200,10 +201,7 @@ object NativeBackendSpec extends Properties {
     Command.OpenWindow(main, WindowOptions.titled("test"), root),
   )
 
-  private def clickRoot(pauseMillis: Int): Either[BackendError, Unit] = {
-    import scala.scalanative.unsigned.*
-    HeadlessBackend.result(ShimTestC.click(root.value, pauseMillis.toUInt))
-  }
+  private def clickRoot(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.click(root.value))
 
   private def ignore(event: Event): Unit = ()
 
@@ -261,7 +259,7 @@ object NativeBackendSpec extends Properties {
         case Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) => ()
       },
     ) { (_, _) =>
-      val clicks = List.fill(2)(clickRoot(0))
+      val clicks = List.fill(2)(clickRoot())
       Result.all(List(clicks ==== List.fill(2)(Right(())), calls.get ==== 2))
     }
   }
@@ -278,7 +276,7 @@ object NativeBackendSpec extends Properties {
     ) { (backend, _) =>
       backend.wake()
       val woken = waitForWakes(1)
-      Result.all(List(woken ==== Right(()), Result.assert(calls.get >= 1), clickRoot(0) ==== Right(())))
+      Result.all(List(woken ==== Right(()), Result.assert(calls.get >= 1), clickRoot() ==== Right(())))
     }
   }
 
@@ -317,7 +315,7 @@ object NativeBackendSpec extends Properties {
   def testGcInCallback: Result = {
     val correct = new AtomicReference(none[Long])
     withBackend(buttonWindow, _ => _ => correct.set(GcWork.allocateAndCollect().some)) { (_, _) =>
-      val clicked = clickRoot(0)
+      val clicked = clickRoot()
       Result.all(
         List(
           clicked ==== Right(()),
@@ -329,34 +327,42 @@ object NativeBackendSpec extends Properties {
     }
   }
 
-  /** The time that the shim waits before the click in [[testSecondThread]]. */
-  private val Pause: FiniteDuration = 300.milliseconds
+  /** Without `@blocking`, a collection waits for this thread, and the worker completes 1 or 2 of them at most. */
+  private val CollectionsInShim: Long = 5L
 
-  /** With `@blocking`, the worker completes many more collections than this in [[Pause]].
-    * Without `@blocking`, a collection waits for this thread, and the worker completes 1 or 2.
+  /** An app of a test that runs at the same time can add a wake, so it waits again until the condition is true. */
+  @tailrec
+  private def waitInShimUntil(done: () => Boolean): Either[BackendError, Unit] =
+    if (done()) ().asRight
+    else {
+      waitForWakes(ShimTestC.wakeCount().toInt + 1) match {
+        case Right(()) => waitInShimUntil(done)
+        case Left(error) => error.asLeft
+      }
+    }
+
+  /** This thread waits inside the shim until the worker has completed [[CollectionsInShim]] more collections. So the test
+    * does not depend on the speed of the machine. Without `@blocking`, the wait ends with an error after its time limit.
     */
-  private val MinCollectionsInPause: Long = 5L
-
   def testSecondThread: Result = {
-    val atCallback = new AtomicReference(-1L)
-    val worker     = GcWorker.start(GcWorker.Settings(1.millisecond, Long.MaxValue), _ => ())
-    withBackend(buttonWindow, _ => _ => atCallback.set(worker.collectionCount)) { (_, _) =>
-      val workerStarted  = GcWorkerSpec.awaitCollections(worker, 1L)
+    val target = new AtomicLong(Long.MaxValue)
+    val worker = GcWorker.start(
+      GcWorker.Settings(1.millisecond, 1L),
+      count => if (count >= target.get) ShimC.wake() else (),
+    )
+    withBackend(buttonWindow, _ => ignore) { (_, _) =>
       val before         = worker.collectionCount
-      val clicked        = clickRoot(Pause.toMillis.toInt)
-      val inPause        = atCallback.get - before
+      target.set(before + CollectionsInShim)
+      val woken          = waitInShimUntil(() => worker.collectionCount >= target.get)
+      val after          = worker.collectionCount
       val aliveAfterCall = worker.isAlive
       val _              = worker.stop()
       Result.all(
         List(
-          Result.assert(workerStarted).log("the worker did not complete 1 collection in 10 seconds"),
-          clicked ==== Right(()),
+          woken ==== Right(()),
           Result
-            .assert(inPause >= MinCollectionsInPause)
-            .log(
-              s"The worker completed ${inPause.show} collections while this thread was inside the shim. " +
-                s"It must complete ${MinCollectionsInPause.show} or more."
-            ),
+            .assert(after - before >= CollectionsInShim)
+            .log(s"The worker completed ${(after - before).show} collections while this thread was inside the shim."),
           Result.assert(aliveAfterCall).log("the worker thread must be alive after the call of the shim"),
           worker.incorrectRuns ==== 0L,
         )
