@@ -1,5 +1,5 @@
 use super::error::{CodeKind, ProtocolError};
-use super::number::{FlexFactor, Fraction, Pixels, Rems};
+use super::number::{FlexFactor, Fraction, Opacity, Pixels, Rems};
 use super::reader::{Read, Reader, Result};
 #[cfg(any(test, feature = "test-support"))]
 use super::writer::{Write, Writer};
@@ -49,9 +49,14 @@ macro_rules! coded_enum {
 pub(super) use coded_enum;
 
 coded_enum! {
-    /// The state of a node that a style applies to. Version 1 has only the base style.
+    /// The state of a node that a style applies to. The style of a later state wins.
     StyleState (StyleState) {
+        /// Always.
         Base = 0,
+        /// While the mouse is over the node.
+        Hover = 1,
+        /// While a mouse button is down that went down over the node.
+        Active = 2,
     }
 }
 
@@ -109,6 +114,44 @@ coded_enum! {
         SpaceBetween = 6,
         SpaceEvenly = 7,
         SpaceAround = 8,
+    }
+}
+
+coded_enum! {
+    /// How the mouse pointer looks over an element.
+    CursorStyle (CursorStyle) {
+        Arrow = 0,
+        IBeam = 1,
+        Crosshair = 2,
+        ClosedHand = 3,
+        OpenHand = 4,
+        PointingHand = 5,
+        ResizeLeft = 6,
+        ResizeRight = 7,
+        ResizeLeftRight = 8,
+        ResizeUp = 9,
+        ResizeDown = 10,
+        ResizeUpDown = 11,
+        ResizeUpLeftDownRight = 12,
+        ResizeUpRightDownLeft = 13,
+        ResizeColumn = 14,
+        ResizeRow = 15,
+        IBeamCursorForVerticalLayout = 16,
+        OperationNotAllowed = 17,
+        DragLink = 18,
+        DragCopy = 19,
+        ContextualMenu = 20,
+    }
+}
+
+coded_enum! {
+    /// What happens with content that is larger than its element.
+    Overflow (Overflow) {
+        Visible = 0,
+        Clip = 1,
+        Hidden = 2,
+        /// A person can scroll it.
+        Scroll = 3,
     }
 }
 
@@ -303,6 +346,10 @@ style_properties! {
     BorderColor = 36: Color,
     TextColor = 37: Color,
     TextSize = 38: AbsoluteLength,
+    Opacity = 39: Opacity,
+    Cursor = 40: CursorStyle,
+    OverflowX = 41: Overflow,
+    OverflowY = 42: Overflow,
 }
 
 /// The fewest bytes that a [`StyleProperty`] can have: its name and a value of 1 byte.

@@ -4,7 +4,9 @@ use std::fmt::Debug;
 use gpui::{Div, div, px, relative, rems, rgba};
 
 use super::*;
-use crate::protocol::{FlexFactor, Fraction, Rems, StylePropertyName};
+use crate::protocol::{
+    Command, FlexFactor, Fraction, NodeKind, Opacity, Rems, StylePropertyName, StyleState,
+};
 
 fn in_px(value: f32) -> AbsoluteLength {
     AbsoluteLength::InPixels(Pixels::new(value).expect("valid pixels"))
@@ -109,6 +111,19 @@ fn cases() -> Vec<(StyleProperty, Expected)> {
         }),
         (P::TextColor(COLOR), |div| div.text_color(rgba(0x11223344))),
         (P::TextSize(in_px(20.0)), |div| div.text_size(px(20.0))),
+        (
+            P::Opacity(Opacity::new(0.25).expect("a valid opacity")),
+            |div| div.opacity(0.25),
+        ),
+        (P::Cursor(CursorStyle::PointingHand), |div| {
+            div.cursor_pointer()
+        }),
+        (P::OverflowX(Overflow::Hidden), |div| {
+            div.overflow_x_hidden()
+        }),
+        (P::OverflowY(Overflow::Hidden), |div| {
+            div.overflow_y_hidden()
+        }),
     ]
 }
 
@@ -124,7 +139,7 @@ fn each_property_sets_what_the_method_of_gpui_sets() {
         .map(|name| name.code())
         .collect();
     assert_eq!(names, all, "each property must have a case");
-    assert_eq!(cases.len(), 38);
+    assert_eq!(cases.len(), 42);
 
     for (property, expected) in cases {
         let mut style = StyleRefinement::default();
@@ -147,6 +162,8 @@ fn each_case_of_an_enum_becomes_the_case_of_gpui_with_the_same_name() {
     same_names(FlexWrap::ALL, flex_wrap);
     same_names(AlignItems::ALL, align_items);
     same_names(AlignContent::ALL, align_content);
+    same_names(CursorStyle::ALL, cursor_style);
+    same_names(Overflow::ALL, overflow);
 }
 
 #[test]
@@ -202,18 +219,17 @@ fn the_id_of_an_element_is_the_id_of_its_node() {
     assert_eq!(element_id(NodeId(u64::MAX)), ElementId::Integer(u64::MAX));
 }
 
-struct NoHandlers;
+#[derive(Clone)]
+struct NoSink;
 
-impl ClickHandlers for NoHandlers {
-    fn handler(&self, _id: NodeId) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
-        |_, _, _| {}
-    }
+impl EventSink for NoSink {
+    fn emit(&self, _event: Event, _window: &Window, _cx: &mut App) {}
 }
 
 /// An ID costs time in each frame, so an element gets one only for a state in it.
 #[test]
-fn an_element_has_an_id_when_it_or_an_element_below_it_tracks_clicks() {
-    use crate::protocol::{ChildIndex, Command, Listeners, NodeKind};
+fn an_element_has_an_id_when_it_or_an_element_below_it_has_state() {
+    use crate::protocol::{ChildIndex, Listeners};
 
     let create = |id| Command::CreateNode {
         id: NodeId(id),
@@ -229,7 +245,7 @@ fn an_element_has_an_id_when_it_or_an_element_below_it_tracks_clicks() {
         events: Listeners::new(events),
     };
     // 1 has the children 2 and 4, and 2 has the child 3.
-    let mut tree = RetainedTree::default();
+    let mut empty = RetainedTree::default();
     let commands = vec![
         create(1),
         create(2),
@@ -239,12 +255,12 @@ fn an_element_has_an_id_when_it_or_an_element_below_it_tracks_clicks() {
         insert(1, 4),
         insert(1, 2),
     ];
-    tree.apply_all(commands).expect("the commands are valid");
+    empty.apply_all(commands).expect("the commands are valid");
     let with_id = |tree: &RetainedTree| -> Vec<u64> {
         (1..=4)
             .filter(|&id| {
                 let mut element =
-                    build_root(tree, NodeId(id), None, &NoHandlers, &mut Drawn::default())
+                    build_root(tree, NodeId(id), None, &NoSink, &mut Drawn::default())
                         .expect("the node exists");
                 let has_id = element.downcast_mut::<gpui::Stateful<Div>>().is_some();
                 assert_ne!(has_id, element.downcast_mut::<Div>().is_some());
@@ -253,10 +269,64 @@ fn an_element_has_an_id_when_it_or_an_element_below_it_tracks_clicks() {
             .collect()
     };
 
-    assert_eq!(with_id(&tree), [] as [u64; 0]);
-    for events in [&[EventKind::Click] as &[EventKind], &[]] {
-        tree.apply_all(vec![listen(3, events)])
-            .expect("the command is valid");
-        assert_eq!(with_id(&tree), [1, 2, 3], "{events:?}");
+    let set = |state, property| Command::SetStyle {
+        id: NodeId(3),
+        state,
+        properties: vec![property],
+    };
+    let clear = |state, name| Command::ClearStyle {
+        id: NodeId(3),
+        state,
+        properties: vec![name],
+    };
+    let flex = StyleProperty::Display(Display::Flex);
+
+    // A change that needs state, and the one that takes the need away. The ID stays.
+    let with_state = [
+        (listen(3, &[EventKind::Click]), listen(3, &[])),
+        (listen(3, &[EventKind::Hover]), listen(3, &[])),
+        (
+            set(StyleState::Hover, flex),
+            clear(StyleState::Hover, StylePropertyName::Display),
+        ),
+        (
+            set(StyleState::Active, flex),
+            clear(StyleState::Active, StylePropertyName::Display),
+        ),
+        (
+            set(StyleState::Base, StyleProperty::OverflowX(Overflow::Scroll)),
+            clear(StyleState::Base, StylePropertyName::OverflowX),
+        ),
+        (
+            set(StyleState::Base, StyleProperty::OverflowY(Overflow::Scroll)),
+            set(StyleState::Base, StyleProperty::OverflowY(Overflow::Hidden)),
+        ),
+    ];
+    for (needs, needs_not) in with_state {
+        let mut tree = empty.clone();
+        for command in [needs, needs_not] {
+            tree.apply_all(vec![command.clone()]).expect("valid");
+            assert_eq!(with_id(&tree), [1, 2, 3], "{command:?}");
+        }
+    }
+
+    let without_state = [
+        listen(
+            3,
+            &[
+                EventKind::MouseDown,
+                EventKind::MouseUp,
+                EventKind::MouseMove,
+                EventKind::Scroll,
+            ],
+        ),
+        set(StyleState::Base, flex),
+        set(StyleState::Base, StyleProperty::OverflowX(Overflow::Hidden)),
+        clear(StyleState::Hover, StylePropertyName::Display),
+    ];
+    for command in without_state {
+        let mut tree = empty.clone();
+        tree.apply_all(vec![command.clone()]).expect("valid");
+        assert_eq!(with_id(&tree), [] as [u64; 0], "{command:?}");
     }
 }

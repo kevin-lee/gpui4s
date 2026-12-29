@@ -82,6 +82,16 @@ finite_number!(
     FlexFactor,
     |value| value >= 0.0
 );
+finite_number!(
+    /// How much of an element shows. 0 is invisible, and 1 is opaque.
+    Opacity,
+    |value| (0.0..=1.0).contains(&value)
+);
+finite_number!(
+    /// A number of text lines, which a mouse wheel scrolls.
+    Lines,
+    |_| true
+);
 
 /// Makes a type for the numbers from 0 to `i32::MAX`, which a Scala `Int` can have too.
 macro_rules! non_negative_int {

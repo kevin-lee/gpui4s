@@ -8,6 +8,7 @@ import gpui4s.ui.AppEntry
 
 import java.nio.charset.StandardCharsets
 import scala.annotation.tailrec
+import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
 /** An app that runs in a GPUI test window. The functions do what a person does, and read what the window shows.
@@ -36,6 +37,46 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
           id
       }
       .minByOption(_.value)
+  }
+
+  /** The first `div` that has a text with this label as a child. */
+  def nodeOf(label: String): Option[NodeId] = {
+    val nodes = backend.referenceTree.nodes
+    nodes
+      .toList
+      .collect {
+        case (id, ReferenceNode.Div(_, _, children))
+             if children.exists(nodes.get(_).contains(ReferenceNode.Text(label))) =>
+          id
+      }
+      .minByOption(_.value)
+  }
+
+  /** The node around this one. */
+  def parentOf(node: NodeId): Option[NodeId] = backend.referenceTree.parents.get(node)
+
+  private def withNode(label: String)(act: Long => Int): Either[BackendError, Unit] =
+    nodeOf(label).toRight(BackendError.InvalidArgument).flatMap(node => HeadlessBackend.result(act(node.value)))
+
+  /** Moves the mouse over the node with this label. */
+  def moveOver(label: String): Either[BackendError, Unit] = withNode(label)(ShimTestC.moveOver(_))
+
+  def moveTo(x: Float, y: Float): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.moveTo(x, y))
+
+  def press(label: String): Either[BackendError, Unit] = withNode(label)(ShimTestC.press(_))
+
+  def release(label: String): Either[BackendError, Unit] = withNode(label)(ShimTestC.release(_))
+
+  /** Scrolls with the mouse over the node with this label. A negative `y` shows what is below. */
+  def scroll(label: String, y: Float): Either[BackendError, Unit] = withNode(label)(ShimTestC.scroll(_, y))
+
+  /** The mouse moves and the scroll events wait for it, as for a frame of a real window. */
+  def nextFrame(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.nextFrame())
+
+  /** Where the window shows the node with this label. */
+  def bounds(label: String): Option[HeadlessApp.Bounds] = nodeOf(label).flatMap { node =>
+    val out = stackalloc[CFloat](4)
+    Option.when(ShimTestC.bounds(node.value, out) === 0)(HeadlessApp.Bounds(out(0), out(1), out(2), out(3)))
   }
 
   /** The texts of the last frame, from the root down. */
@@ -85,6 +126,9 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
   def treesAgree: Boolean = HeadlessBackend.shimTree === HeadlessBackend.treeOf(backend.referenceTree)
 }
 object HeadlessApp {
+
+  /** In pixels, from the top left corner of the window content. */
+  final case class Bounds(x: Float, y: Float, width: Float, height: Float)
 
   /** Starts the app, runs the test, and ends the app. */
   def run[F[*]: UnsafeRun, Model, Msg, A](entry: AppEntry[F, Model, Msg])(test: HeadlessApp => A): A = {

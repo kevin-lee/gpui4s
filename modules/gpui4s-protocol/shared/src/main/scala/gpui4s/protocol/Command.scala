@@ -13,6 +13,13 @@ enum NodeKind derives Eq, Show {
 /** The kind of event that a node can listen to. */
 enum EventKind derives Eq, Show {
   case Click
+  case MouseDown
+  case MouseUp
+  case MouseMove
+
+  /** The mouse enters the node or leaves it. */
+  case Hover
+  case Scroll
 }
 
 /** A message from Scala to the Rust shim.

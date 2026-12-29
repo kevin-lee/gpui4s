@@ -271,6 +271,38 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
             ]),
         ),
         (
+            "set-style-effects",
+            set_style(
+                [0.0, 0.5, 1.0]
+                    .map(|value| P::Opacity(Opacity::new(value).expect("a valid opacity")))
+                    .into_iter()
+                    .chain(CursorStyle::ALL.iter().copied().map(P::Cursor))
+                    .chain(Overflow::ALL.iter().copied().map(P::OverflowX))
+                    .chain([P::OverflowY(Overflow::Scroll)])
+                    .collect(),
+            ),
+        ),
+        (
+            "set-style-states",
+            [StyleState::Hover, StyleState::Active]
+                .into_iter()
+                .flat_map(|state| {
+                    [
+                        Command::SetStyle {
+                            id: node(1),
+                            state,
+                            properties: vec![P::Background(color(1, 2, 3, 4))],
+                        },
+                        Command::ClearStyle {
+                            id: node(1),
+                            state,
+                            properties: vec![StylePropertyName::Background],
+                        },
+                    ]
+                })
+                .collect(),
+        ),
+        (
             "set-style-number-limits",
             set_style(vec![
                 P::Width(Length::Definite(def_px(-0.0))),
@@ -292,16 +324,15 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
         ),
         (
             "set-listeners",
-            vec![
-                Command::SetListeners {
+            EventKind::ALL
+                .iter()
+                .map(std::slice::from_ref)
+                .chain([EventKind::ALL, &[]])
+                .map(|events| Command::SetListeners {
                     id: node(1),
-                    events: Listeners::new(&[EventKind::Click]),
-                },
-                Command::SetListeners {
-                    id: node(1),
-                    events: Listeners::new(&[]),
-                },
-            ],
+                    events: Listeners::new(events),
+                })
+                .collect(),
         ),
         (
             "open-window",
@@ -411,6 +442,16 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
         count: ClickCount::new(count).expect("a valid count"),
     };
     let none = Modifiers::default();
+    let at = |x, y| Position {
+        x: pixels(x),
+        y: pixels(y),
+    };
+    let count = |count| ClickCount::new(count).expect("a valid count");
+    let lines = |value| Lines::new(value).expect("valid lines");
+    let shift = Modifiers {
+        shift: true,
+        ..none
+    };
 
     vec![
         ("empty-batch", vec![]),
@@ -452,6 +493,77 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             ]
             .map(|modifiers| click(ClickSource::Mouse, 1.0, 2.0, modifiers, 2))
             .to_vec(),
+        ),
+        (
+            "mouse-down",
+            MouseButton::ALL
+                .iter()
+                .map(|&button| Event::MouseDown {
+                    node: node(1),
+                    button,
+                    position: at(1.5, -2.0),
+                    modifiers: shift,
+                    count: count(2),
+                })
+                .collect(),
+        ),
+        (
+            "mouse-up",
+            MouseButton::ALL
+                .iter()
+                .map(|&button| Event::MouseUp {
+                    node: node(2),
+                    button,
+                    position: at(3.0, 4.0),
+                    modifiers: none,
+                    count: count(1),
+                })
+                .collect(),
+        ),
+        (
+            "mouse-move",
+            std::iter::once(None)
+                .chain(MouseButton::ALL.iter().copied().map(Some))
+                .map(|pressed| Event::MouseMove {
+                    node: node(1),
+                    position: at(5.0, 6.0),
+                    pressed,
+                    modifiers: shift,
+                })
+                .collect(),
+        ),
+        (
+            "hover",
+            HoverEvent::ALL
+                .iter()
+                .map(|&event| Event::Hover {
+                    node: node(1),
+                    event,
+                })
+                .collect(),
+        ),
+        (
+            "scroll",
+            vec![
+                Event::Scroll {
+                    node: node(1),
+                    position: at(7.0, 8.0),
+                    delta: ScrollDelta::InPixels {
+                        x: pixels(0.5),
+                        y: pixels(-20.0),
+                    },
+                    modifiers: shift,
+                },
+                Event::Scroll {
+                    node: node(1),
+                    position: at(7.0, 8.0),
+                    delta: ScrollDelta::InLines {
+                        x: lines(0.0),
+                        y: lines(-3.0),
+                    },
+                    modifiers: none,
+                },
+            ],
         ),
         ("window-opened", vec![Event::WindowOpened { id: window(1) }]),
         (
@@ -634,8 +746,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-style-state",
-            one(COMMANDS, 0x11, &[&ID, &[1], &[0, 0, 0, 0]]),
-            unknown_code(CodeKind::StyleState, 1, 26),
+            one(COMMANDS, 0x11, &[&ID, &[3], &[0, 0, 0, 0]]),
+            unknown_code(CodeKind::StyleState, 3, 26),
         ),
         (
             "style-count-too-large",
@@ -644,8 +756,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-style-property",
-            one_property(&[39, 0]),
-            unknown_code(CodeKind::StyleProperty, 39, 31),
+            one_property(&[43, 0]),
+            unknown_code(CodeKind::StyleProperty, 43, 31),
         ),
         (
             "unknown-style-property-name",
@@ -676,6 +788,21 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "unknown-align-content",
             one_property(&[9, 255]),
             unknown_code(CodeKind::AlignContent, 255, 32),
+        ),
+        (
+            "unknown-cursor-style",
+            one_property(&[40, 21]),
+            unknown_code(CodeKind::CursorStyle, 21, 32),
+        ),
+        (
+            "unknown-overflow",
+            one_property(&[42, 4]),
+            unknown_code(CodeKind::Overflow, 4, 32),
+        ),
+        (
+            "opacity-too-large",
+            one_property(&[&[39], &1.5_f32.to_le_bytes()[..]].concat()),
+            out_of_range(NumberKind::Opacity, 32),
         ),
         (
             "unknown-length-unit",
@@ -766,6 +893,39 @@ fn broken_event_cases() -> Vec<BrokenCase> {
             "click-count-too-large",
             click(0, one_px, one_px, 0, [0xff; 4]),
             out_of_range(NumberKind::ClickCount, 36),
+        ),
+        (
+            "unknown-mouse-button",
+            one(EVENTS, 0x02, &[&ID, &[5], &one_px, &one_px, &[0], &count]),
+            unknown_code(CodeKind::MouseButton, 5, 26),
+        ),
+        (
+            "unknown-pressed-button",
+            one(EVENTS, 0x04, &[&ID, &one_px, &one_px, &[5], &[0]]),
+            unknown_code(CodeKind::MouseButton, 5, 34),
+        ),
+        (
+            "unknown-hover-event",
+            one(EVENTS, 0x05, &[&ID, &[2]]),
+            unknown_code(CodeKind::HoverEvent, 2, 26),
+        ),
+        (
+            "unknown-scroll-unit",
+            one(
+                EVENTS,
+                0x06,
+                &[&ID, &one_px, &one_px, &[2], &one_px, &one_px, &[0]],
+            ),
+            unknown_code(CodeKind::ScrollUnit, 2, 34),
+        ),
+        (
+            "scroll-lines-nan",
+            one(
+                EVENTS,
+                0x06,
+                &[&ID, &one_px, &one_px, &[1], &one_px, &nan, &[0]],
+            ),
+            out_of_range(NumberKind::Lines, 39),
         ),
         (
             "unknown-start-failure",

@@ -1,5 +1,6 @@
 package gpui4s.core
 
+import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Monoid, Show}
 
@@ -51,6 +52,10 @@ final case class Style(
   borderColorValue: Option[Color],
   textColorValue: Option[Color],
   textSizeValue: Option[AbsoluteLength],
+  opacityValue: Option[Opacity],
+  cursorValue: Option[CursorStyle],
+  overflowX: Option[Overflow],
+  overflowY: Option[Overflow],
 ) extends HasStyle
 object Style {
 
@@ -93,6 +98,10 @@ object Style {
     borderColorValue = none,
     textColorValue = none,
     textSizeValue = none,
+    opacityValue = none,
+    cursorValue = none,
+    overflowX = none,
+    overflowY = none,
   )
 
   /* kittens cannot derive these instances, because the class has more than 32 fields.
@@ -144,7 +153,22 @@ object Style {
       borderColorValue = y.borderColorValue.orElse(x.borderColorValue),
       textColorValue = y.textColorValue.orElse(x.textColorValue),
       textSizeValue = y.textSizeValue.orElse(x.textSizeValue),
+      opacityValue = y.opacityValue.orElse(x.opacityValue),
+      cursorValue = y.cursorValue.orElse(x.cursorValue),
+      overflowX = y.overflowX.orElse(x.overflowX),
+      overflowY = y.overflowY.orElse(x.overflowY),
     )
   }
 
+}
+
+/** The styles of an element for its states. When more than one state is true, a later style wins for each property.
+  *
+  * @param base   always
+  * @param hover  while the mouse is over the element
+  * @param active from a press of a mouse button over the element until its release
+  */
+final case class StateStyles(base: Style, hover: Style, active: Style) derives Eq, Show
+object StateStyles {
+  val empty: StateStyles = StateStyles(Style.empty, Style.empty, Style.empty)
 }

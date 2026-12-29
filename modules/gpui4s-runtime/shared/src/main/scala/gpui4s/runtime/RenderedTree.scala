@@ -26,8 +26,8 @@ private[gpui4s] object RenderedTree {
   final case class Rendering[Msg](tree: RenderedTree[Msg], commands: List[Command], errors: List[RuntimeError])
 
   extension [Msg](tree: RenderedTree[Msg]) {
-    def root: NodeId                                         = tree.node.id
-    def click(id: NodeId): Option[ClickEvent => Option[Msg]] = tree.node.click(id)
+    def root: NodeId                                = tree.node.id
+    def handlers(id: NodeId): Option[Handlers[Msg]] = tree.node.handlers(id)
   }
 
   private val Root: NodeId = NodeId(1L)
@@ -68,7 +68,7 @@ private[gpui4s] object RenderedTree {
 
   /** An element that is a node. */
   private enum NodeCore[Msg] extends Core[Msg] {
-    case Div(style: Style, handler: Option[ClickEvent => Option[Msg]], children: Children[Msg])
+    case Div(styles: StateStyles, handlers: Handlers[Msg], children: Children[Msg])
     case Text(content: String)
   }
 
@@ -85,8 +85,8 @@ private[gpui4s] object RenderedTree {
       case Element.Mapped(inner, f) => peel(inner, AndThen(f).andThen(toMsg), key)
       case Element.Keyed(innerKey, inner) => peel(inner, toMsg, key.orElse(innerKey.some))
       case Element.Text(content) => Peeled(key, NodeCore.Text(content))
-      case Element.Div(style, handler, children) =>
-        Peeled(key, NodeCore.Div(style, handler.map(_.andThen(_.map(toMsg))), Children.Of(children, toMsg)))
+      case Element.Div(styles, handlers, children) =>
+        Peeled(key, NodeCore.Div(styles, handlers.map(toMsg), Children.Of(children, toMsg)))
       case memo @ Element.Memo(_, _, _, _) => Peeled(key, MemoCore(memo, toMsg))
     }
 
@@ -192,8 +192,8 @@ private[gpui4s] object RenderedTree {
   /** A `Div` whose children are not complete. `P` is the type of the messages around its memos. */
   final private case class Open[Msg, P, R](
     id: NodeId,
-    style: Style,
-    handler: Option[ClickEvent => Option[Msg]],
+    styles: StateStyles,
+    handlers: Handlers[Msg],
     keys: List[ChildKey],
     layers: Layers[Msg, P],
     outer: Outer[P, R],
@@ -217,7 +217,7 @@ private[gpui4s] object RenderedTree {
 
   private def rootOf[A](core: NodeCore[A]): NodeCore[A] = core match {
     case NodeCore.Text(content) =>
-      NodeCore.Div(Style.empty, none, Children.Of(List(Element.Text(content)), identityOf[A]))
+      NodeCore.Div(StateStyles.empty, Handlers.none, Children.Of(List(Element.Text(content)), identityOf[A]))
     case NodeCore.Div(_, _, _) => core
   }
 
@@ -248,7 +248,7 @@ private[gpui4s] object RenderedTree {
     out: Out,
   ): Rendering[R] = waiting match {
     case Nil =>
-      val div = close(Rendered.Div(open.id, open.style, open.handler, open.keys, done.reverse), open.layers)
+      val div = close(Rendered.Div(open.id, open.styles, open.handlers, open.keys, done.reverse), open.layers)
       open.outer match {
         case Outer.Window() => toRendering(div, out)
         case Outer.Parent(parent, next, before) => run(parent, next, div :: before, out)
@@ -279,41 +279,65 @@ private[gpui4s] object RenderedTree {
         }
         Entered.Leaf(close(Rendered.Text(id, content), visit.layers), out.add(commands))
 
-      case NodeCore.Div(style, handler, children) =>
-        val events = listeners(handler)
+      case NodeCore.Div(styles, handlers, children) =>
+        val events = listeners(handlers)
         visit.old match {
-          case Some(Rendered.Div(_, oldStyle, oldHandler, oldKeys, oldChildren)) =>
-            val listening = if (handler.isDefined === oldHandler.isDefined) List.empty else setListeners(id, events)
-            val changed   = out.add(StyleProperties.commands(id, oldStyle, style)).add(listening)
-            open(visit, style, handler, planChildren(id, oldChildren, oldKeys, peelAll(children), changed), outer)
+          case Some(Rendered.Div(_, oldStyles, oldHandlers, oldKeys, oldChildren)) =>
+            val listening = if (hasSameKinds(handlers, oldHandlers)) List.empty else setListeners(id, events)
+            val changed   = out.add(StyleProperties.commands(id, oldStyles, styles)).add(listening)
+            open(visit, styles, handlers, planChildren(id, oldChildren, oldKeys, peelAll(children), changed), outer)
           case Some(Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _)) | None =>
-            val listening = if (handler.isEmpty) List.empty else setListeners(id, events)
+            val listening = if (events.isEmpty) List.empty else setListeners(id, events)
             val created   = out
               .add(List(Command.CreateNode(id, NodeKind.Div)))
-              .add(StyleProperties.commands(id, Style.empty, style))
+              .add(StyleProperties.commands(id, StateStyles.empty, styles))
               .add(listening)
               .add(insert(id, visit.place))
-            open(visit, style, handler, planChildren(id, List.empty, List.empty, peelAll(children), created), outer)
+            open(visit, styles, handlers, planChildren(id, List.empty, List.empty, peelAll(children), created), outer)
         }
     }
   }
 
   private def open[A, P, R](
     visit: Planned.Visit[A, P],
-    style: Style,
-    handler: Option[ClickEvent => Option[A]],
+    styles: StateStyles,
+    handlers: Handlers[A],
     plan: ChildPlan[A],
     outer: Outer[P, R],
   ): Entered[P, R] =
-    Entered.Inside(Open(visit.id, style, handler, plan.keys, visit.layers, outer), plan.children, plan.out)
+    Entered.Inside(Open(visit.id, styles, handlers, plan.keys, visit.layers, outer), plan.children, plan.out)
 
   private def insert(id: NodeId, place: Option[Place]): List[Command] =
     place.map { case Place(parent, index) => Command.InsertChild(parent, ChildIndex.unsafeFrom(index), id) }.toList
 
   private def setListeners(id: NodeId, events: Set[EventKind]): List[Command] = List(Command.SetListeners(id, events))
 
-  private def listeners[Msg](handler: Option[ClickEvent => Option[Msg]]): Set[EventKind] =
-    handler.fold(Set.empty[EventKind])(_ => Set(EventKind.Click))
+  /** It is the same as a comparison of [[listeners]], and makes no `Set`. */
+  private def hasSameKinds[A, B](a: Handlers[A], b: Handlers[B]): Boolean =
+    a.click.isDefined === b.click.isDefined &&
+      a.mouseDown.isDefined === b.mouseDown.isDefined &&
+      a.mouseUp.isDefined === b.mouseUp.isDefined &&
+      a.mouseMove.isDefined === b.mouseMove.isDefined &&
+      a.hover.isDefined === b.hover.isDefined &&
+      a.scroll.isDefined === b.scroll.isDefined
+
+  /** The kinds of events that have a handler. */
+  def listeners[Msg](handlers: Handlers[Msg]): Set[EventKind] =
+    if (handlers.isEmpty) {
+      Set.empty
+    } else {
+      EventKind
+        .values
+        .filter {
+          case EventKind.Click => handlers.click.isDefined
+          case EventKind.MouseDown => handlers.mouseDown.isDefined
+          case EventKind.MouseUp => handlers.mouseUp.isDefined
+          case EventKind.MouseMove => handlers.mouseMove.isDefined
+          case EventKind.Hover => handlers.hover.isDefined
+          case EventKind.Scroll => handlers.scroll.isDefined
+        }
+        .toSet
+    }
 
   // The children of one node
 

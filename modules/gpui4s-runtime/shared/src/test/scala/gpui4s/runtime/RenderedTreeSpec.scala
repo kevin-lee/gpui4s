@@ -35,7 +35,7 @@ object RenderedTreeSpec extends Properties {
 
   /** What a node shows, with the IDs of its children. */
   enum Shown {
-    case Div(style: Style, listens: Boolean, children: Vector[NodeId])
+    case Div(styles: StateStyles, listeners: Set[EventKind], children: Vector[NodeId])
     case Text(content: String)
   }
 
@@ -45,8 +45,9 @@ object RenderedTreeSpec extends Properties {
       case Nil => done
       case Rendered.Memo(_, _, _, inner, _) :: rest => go(inner :: rest, done)
       case Rendered.Text(id, content) :: rest => go(rest, done.updated(id, Shown.Text(content)))
-      case Rendered.Div(id, style, handler, _, children) :: rest =>
-        go(children ::: rest, done.updated(id, Shown.Div(style, handler.isDefined, children.map(_.id).toVector)))
+      case Rendered.Div(id, styles, handlers, _, children) :: rest =>
+        val shown = Shown.Div(styles, RenderedTree.listeners(handlers), children.map(_.id).toVector)
+        go(children ::: rest, done.updated(id, shown))
     }
     go(List(tree.node), Map.empty)
   }
@@ -56,7 +57,10 @@ object RenderedTreeSpec extends Properties {
     case Some(Shown.Text(_)) | None => Vector.empty
   }
 
-  private def handlerCount(tree: RenderedTree[Int]): Int = nodes(tree).keys.count(tree.click(_).isDefined)
+  private def click(tree: RenderedTree[Int], id: NodeId): Option[ClickEvent => Option[Int]] =
+    tree.handlers(id).flatMap(_.click)
+
+  private def handlerCount(tree: RenderedTree[Int]): Int = nodes(tree).keys.count(click(tree, _).isDefined)
 
   def testCreate: Result = {
     val rendering = RenderedTree.create(div.flex.onClick(1)(text("a"), div(text("b"))))
@@ -105,7 +109,7 @@ object RenderedTreeSpec extends Properties {
     Result.all(
       List(
         rendering.commands ==== List.empty,
-        rendering.tree.click(id(1L)).flatMap(_(event)) ==== Some(2),
+        click(rendering.tree, id(1L)).flatMap(_(event)) ==== Some(2),
       )
     )
   }
@@ -116,6 +120,24 @@ object RenderedTreeSpec extends Properties {
       List(
         update(div, div.onClick(1)).commands ==== List(Command.SetListeners(id(1L), Set(EventKind.Click))),
         gone.commands ==== List(Command.SetListeners(id(1L), Set.empty)),
+        // One kind goes and another one comes, so the number of handlers stays the same.
+        update(div.onClick(1), div.onHover(_ => 1)).commands ====
+          List(Command.SetListeners(id(1L), Set(EventKind.Hover))),
+        update(div.onHover(_ => 1), div.onHover(_ => 2)).commands ==== List.empty,
+        update(
+          div,
+          div
+            .onClick(1)
+            .onMouseDown(MouseButton.Left, 1)
+            .onMouseUp(MouseButton.Left, 1)
+            .onMouseMove(_ => 1)
+            .onHover(_ => 1)
+            .onScroll(_ => 1),
+        ).commands ==== List(Command.SetListeners(id(1L), EventKind.values.toSet)),
+        update(div.flex.hover(Style.empty.flex), div.flex.active(Style.empty.flex)).commands ==== List(
+          Command.ClearStyle(id(1L), StyleState.Hover, List(StylePropertyName.Display)),
+          Command.SetStyle(id(1L), StyleState.Active, List(StyleProperty.Display(Display.Flex))),
+        ),
         handlerCount(gone.tree) ==== 0,
       )
     )
@@ -203,7 +225,7 @@ object RenderedTreeSpec extends Properties {
     } yield {
       val element = div(button("x").onClick(n).map(_ + a), button("y").onClick(n)).map(_ * b)
       val tree    = RenderedTree.create(element).tree
-      children(tree, id(1L)).toList.map(child => tree.click(child).flatMap(_(event))) ====
+      children(tree, id(1L)).toList.map(child => click(tree, child).flatMap(_(event))) ====
         List(Some((n + a) * b), Some(n * b))
     }
 

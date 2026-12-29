@@ -21,6 +21,11 @@ object CommandCodec {
 
   private def bit(event: EventKind): Int = event match {
     case EventKind.Click => 1
+    case EventKind.MouseDown => 2
+    case EventKind.MouseUp => 4
+    case EventKind.MouseMove => 8
+    case EventKind.Hover => 16
+    case EventKind.Scroll => 32
   }
 
   private val events: Decoder[Set[EventKind]] = {

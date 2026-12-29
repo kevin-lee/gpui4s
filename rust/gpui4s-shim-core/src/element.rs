@@ -1,16 +1,18 @@
 //! Builds GPUI elements from the retained tree.
 
 use gpui::{
-    AnyElement, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Point, ScrollEvent, SharedString, Size, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 
 use crate::protocol::{
-    AbsoluteLength, AlignContent, AlignItems, ClickCount, ClickSource, Color, DefiniteLength,
-    Display, Event, EventKind, FlexDirection, FlexWrap, Length, Modifiers, NodeId, Pixels,
-    Position, StyleProperty,
+    AbsoluteLength, AlignContent, AlignItems, ClickCount, ClickSource, Color, CursorStyle,
+    DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, Length, Lines,
+    Listeners, Modifiers, MouseButton, NodeId, Overflow, Pixels, Position, ScrollDelta,
+    StyleProperty,
 };
-use crate::tree::{Node, RetainedTree};
+use crate::tree::{DivNode, Node, RetainedTree, StyleTable};
 
 /// The number of levels that the shim draws. The root of a window is level 1.
 ///
@@ -29,9 +31,9 @@ pub(crate) struct Drawn {
     pub texts: Vec<String>,
 }
 
-/// Makes the function that a node calls for a click. GPUI keeps it until the next frame.
-pub(crate) trait ClickHandlers {
-    fn handler(&self, id: NodeId) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static;
+/// Gets the events of the nodes. GPUI keeps the copies of it until the next frame.
+pub(crate) trait EventSink: Clone + 'static {
+    fn emit(&self, event: Event, window: &Window, cx: &mut App);
 }
 
 /// A transparent layer over all elements of a window. The mouse does not reach what is below it.
@@ -63,18 +65,16 @@ pub(crate) fn build_root(
     tree: &RetainedTree,
     root: NodeId,
     layer: Option<InputLayer>,
-    handlers: &impl ClickHandlers,
+    sink: &impl EventSink,
     drawn: &mut Drawn,
 ) -> Option<AnyElement> {
-    build(tree, root, 1, layer, handlers, drawn).map(|built| built.element)
+    build(tree, root, 1, layer, sink, drawn).map(|built| built.element)
 }
 
 struct Built {
     element: AnyElement,
-    /// GPUI keeps state for this element or for one below it.
-    ///
-    /// Today the only state is a press. Each new kind, for example a scroll offset or the focus, must
-    /// set it too.
+    /// GPUI keeps state for this element or for one below it. `DivNode::has_state` has the kinds of
+    /// state. Each new kind, for example the focus, must set it too.
     has_state: bool,
 }
 
@@ -91,7 +91,7 @@ fn build(
     id: NodeId,
     level: usize,
     layer: Option<InputLayer>,
-    handlers: &impl ClickHandlers,
+    sink: &impl EventSink,
     drawn: &mut Drawn,
 ) -> Option<Built> {
     if level > MAX_DRAWN_LEVELS {
@@ -110,35 +110,93 @@ fn build(
         }
         Node::Div(node) => {
             let mut element = div();
-            for property in node.style.values() {
-                apply_style(element.style(), *property);
-            }
-            let mut has_state = node.tracks_clicks;
+            refine(element.style(), &node.styles.base);
+            let mut has_state = node.has_state;
             for &child in &node.children {
-                if let Some(child) = build(tree, child, level + 1, None, handlers, drawn) {
+                if let Some(child) = build(tree, child, level + 1, None, sink, drawn) {
                     has_state |= child.has_state;
                     element = element.child(child.element);
                 }
             }
-            let element = element.children(layer.map(InputLayer::into_element));
+            let mut element = element.children(layer.map(InputLayer::into_element));
+            listen(&mut element, id, node.listeners, sink);
             // Only a build with `test-support` keeps the selector.
             let element = element.debug_selector(|| debug_selector(id));
-            let element = if !has_state {
-                element.into_any_element()
+            let element = if has_state {
+                with_state(element.id(element_id(id)), id, node, sink).into_any_element()
             } else {
-                let element = element.id(element_id(id));
-                if node.listeners.contains(EventKind::Click) {
-                    element.on_click(handlers.handler(id)).into_any_element()
-                } else if node.tracks_clicks {
-                    // It only ends a press that started before the listener went away.
-                    element.on_click(|_, _, _| {}).into_any_element()
-                } else {
-                    element.into_any_element()
-                }
+                element.into_any_element()
             };
             Some(Built { element, has_state })
         }
     }
+}
+
+/// Adds the listeners that need no state in GPUI.
+fn listen(element: &mut Div, id: NodeId, listeners: Listeners, sink: &impl EventSink) {
+    let interactivity = element.interactivity();
+    if listeners.contains(EventKind::MouseDown) {
+        let sink = sink.clone();
+        interactivity.on_any_mouse_down(move |down, window, cx| {
+            sink.emit(mouse_down_event(id, down), window, cx);
+        });
+    }
+    if listeners.contains(EventKind::MouseUp) {
+        let sink = sink.clone();
+        interactivity.on_any_mouse_up(move |up, window, cx| {
+            sink.emit(mouse_up_event(id, up), window, cx);
+        });
+    }
+    if listeners.contains(EventKind::MouseMove) {
+        let sink = sink.clone();
+        interactivity.on_mouse_move(move |moved, window, cx| {
+            sink.emit(mouse_move_event(id, moved), window, cx);
+        });
+    }
+    if listeners.contains(EventKind::Scroll) {
+        let sink = sink.clone();
+        interactivity.on_scroll(move |scroll, window, cx| {
+            sink.emit(scroll_event(id, scroll), window, cx);
+        });
+    }
+}
+
+/// Adds what needs state in GPUI: clicks, the hover event, and the styles of the states.
+fn with_state(
+    mut element: Stateful<Div>,
+    id: NodeId,
+    node: &DivNode,
+    sink: &impl EventSink,
+) -> Stateful<Div> {
+    if node.listeners.contains(EventKind::Click) {
+        let sink = sink.clone();
+        element = element
+            .on_click(move |click, window, cx| sink.emit(click_event(id, click), window, cx));
+    } else if node.tracks_clicks {
+        // It only ends a press that started before the listener went away.
+        element = element.on_click(|_, _, _| {});
+    }
+    if node.listeners.contains(EventKind::Hover) {
+        let sink = sink.clone();
+        element = element.on_hover(move |&is_hovered, window, cx| {
+            let event = if is_hovered {
+                HoverEvent::Entered
+            } else {
+                HoverEvent::Left
+            };
+            sink.emit(Event::Hover { node: id, event }, window, cx);
+        });
+    }
+    // GPUI looks for the mouse over an element only when the element needs the mouse, and an active
+    // style alone does not count (`should_insert_hitbox`). So it gets a hover style too, which can be
+    // empty.
+    if !node.styles.hover.is_empty() || !node.styles.active.is_empty() {
+        element = element.hover(|style| refined(style, &node.styles.hover));
+    }
+    if !node.styles.active.is_empty() {
+        element = element.active(|style| refined(style, &node.styles.active));
+    }
+    element
 }
 
 /// GPUI keeps the mouse down of a click by this ID, so it must be the same in the next frame, and
@@ -152,17 +210,54 @@ pub(crate) fn debug_selector(id: NodeId) -> String {
     format!("g4s-node-{}", id.0)
 }
 
-/// The event for Scala. GPUI gives finite positions. If it did not, the position would be 0.
-pub(crate) fn click_event(node: NodeId, click: &ClickEvent) -> Event {
-    let pixels = |value: gpui::Pixels| {
-        Pixels::new(f32::from(value))
-            .or_else(|| Pixels::new(0.0))
-            .expect("0 is a finite number")
-    };
-    let position = click.position();
-    let modifiers = click.modifiers();
-    let count = u32::try_from(click.click_count())
-        .map_or(ClickCount::MAX, |count| count.min(ClickCount::MAX));
+/// GPUI gives finite numbers. If it did not, the number would be 0.
+fn pixels(value: gpui::Pixels) -> Pixels {
+    Pixels::new(f32::from(value))
+        .or_else(|| Pixels::new(0.0))
+        .expect("0 is a finite number")
+}
+
+fn lines(value: f32) -> Lines {
+    Lines::new(value)
+        .or_else(|| Lines::new(0.0))
+        .expect("0 is a finite number")
+}
+
+fn position(point: Point<gpui::Pixels>) -> Position {
+    Position {
+        x: pixels(point.x),
+        y: pixels(point.y),
+    }
+}
+
+fn modifiers(modifiers: gpui::Modifiers) -> Modifiers {
+    Modifiers {
+        control: modifiers.control,
+        alt: modifiers.alt,
+        shift: modifiers.shift,
+        platform: modifiers.platform,
+        function: modifiers.function,
+    }
+}
+
+fn click_count(count: usize) -> ClickCount {
+    let count = u32::try_from(count).map_or(ClickCount::MAX, |count| count.min(ClickCount::MAX));
+    ClickCount::new(count).expect("the count is not more than the maximum")
+}
+
+fn mouse_button(button: gpui::MouseButton) -> MouseButton {
+    match button {
+        gpui::MouseButton::Left => MouseButton::Left,
+        gpui::MouseButton::Right => MouseButton::Right,
+        gpui::MouseButton::Middle => MouseButton::Middle,
+        gpui::MouseButton::Navigate(gpui::NavigationDirection::Back) => MouseButton::NavigateBack,
+        gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward) => {
+            MouseButton::NavigateForward
+        }
+    }
+}
+
+fn click_event(node: NodeId, click: &ClickEvent) -> Event {
     Event::Click {
         node,
         source: match click {
@@ -170,19 +265,68 @@ pub(crate) fn click_event(node: NodeId, click: &ClickEvent) -> Event {
             ClickEvent::Keyboard(_) => ClickSource::Keyboard,
             ClickEvent::Touch(_) => ClickSource::Touch,
         },
-        position: Position {
-            x: pixels(position.x),
-            y: pixels(position.y),
-        },
-        modifiers: Modifiers {
-            control: modifiers.control,
-            alt: modifiers.alt,
-            shift: modifiers.shift,
-            platform: modifiers.platform,
-            function: modifiers.function,
-        },
-        count: ClickCount::new(count).expect("the count is not more than the maximum"),
+        position: position(click.position()),
+        modifiers: modifiers(click.modifiers()),
+        count: click_count(click.click_count()),
     }
+}
+
+fn mouse_down_event(node: NodeId, down: &MouseDownEvent) -> Event {
+    Event::MouseDown {
+        node,
+        button: mouse_button(down.button),
+        position: position(down.position),
+        modifiers: modifiers(down.modifiers),
+        count: click_count(down.click_count),
+    }
+}
+
+fn mouse_up_event(node: NodeId, up: &MouseUpEvent) -> Event {
+    Event::MouseUp {
+        node,
+        button: mouse_button(up.button),
+        position: position(up.position),
+        modifiers: modifiers(up.modifiers),
+        count: click_count(up.click_count),
+    }
+}
+
+fn mouse_move_event(node: NodeId, moved: &MouseMoveEvent) -> Event {
+    Event::MouseMove {
+        node,
+        position: position(moved.position),
+        pressed: moved.pressed_button.map(mouse_button),
+        modifiers: modifiers(moved.modifiers),
+    }
+}
+
+fn scroll_event(node: NodeId, scroll: &ScrollEvent) -> Event {
+    Event::Scroll {
+        node,
+        position: position(scroll.position),
+        delta: match scroll.delta {
+            gpui::ScrollDelta::Pixels(delta) => ScrollDelta::InPixels {
+                x: pixels(delta.x),
+                y: pixels(delta.y),
+            },
+            gpui::ScrollDelta::Lines(delta) => ScrollDelta::InLines {
+                x: lines(delta.x),
+                y: lines(delta.y),
+            },
+        },
+        modifiers: modifiers(scroll.modifiers),
+    }
+}
+
+fn refine(style: &mut StyleRefinement, properties: &StyleTable) {
+    for property in properties.values() {
+        apply_style(style, *property);
+    }
+}
+
+fn refined(mut style: StyleRefinement, properties: &StyleTable) -> StyleRefinement {
+    refine(&mut style, properties);
+    style
 }
 
 /// Sets one property. A property that is not set keeps the default value of GPUI.
@@ -228,6 +372,10 @@ fn apply_style(style: &mut StyleRefinement, property: StyleProperty) {
         P::BorderColor(value) => style.border_color = Some(color(value).into()),
         P::TextColor(value) => style.text.color = Some(color(value).into()),
         P::TextSize(value) => style.text.font_size = Some(absolute(value)),
+        P::Opacity(value) => style.opacity = Some(value.value()),
+        P::Cursor(value) => style.mouse_cursor = Some(cursor_style(value)),
+        P::OverflowX(value) => style.overflow.x = Some(overflow(value)),
+        P::OverflowY(value) => style.overflow.y = Some(overflow(value)),
     }
 }
 
@@ -309,6 +457,43 @@ fn align_content(value: AlignContent) -> gpui::AlignContent {
         AlignContent::SpaceBetween => gpui::AlignContent::SpaceBetween,
         AlignContent::SpaceEvenly => gpui::AlignContent::SpaceEvenly,
         AlignContent::SpaceAround => gpui::AlignContent::SpaceAround,
+    }
+}
+
+fn cursor_style(value: CursorStyle) -> gpui::CursorStyle {
+    match value {
+        CursorStyle::Arrow => gpui::CursorStyle::Arrow,
+        CursorStyle::IBeam => gpui::CursorStyle::IBeam,
+        CursorStyle::Crosshair => gpui::CursorStyle::Crosshair,
+        CursorStyle::ClosedHand => gpui::CursorStyle::ClosedHand,
+        CursorStyle::OpenHand => gpui::CursorStyle::OpenHand,
+        CursorStyle::PointingHand => gpui::CursorStyle::PointingHand,
+        CursorStyle::ResizeLeft => gpui::CursorStyle::ResizeLeft,
+        CursorStyle::ResizeRight => gpui::CursorStyle::ResizeRight,
+        CursorStyle::ResizeLeftRight => gpui::CursorStyle::ResizeLeftRight,
+        CursorStyle::ResizeUp => gpui::CursorStyle::ResizeUp,
+        CursorStyle::ResizeDown => gpui::CursorStyle::ResizeDown,
+        CursorStyle::ResizeUpDown => gpui::CursorStyle::ResizeUpDown,
+        CursorStyle::ResizeUpLeftDownRight => gpui::CursorStyle::ResizeUpLeftDownRight,
+        CursorStyle::ResizeUpRightDownLeft => gpui::CursorStyle::ResizeUpRightDownLeft,
+        CursorStyle::ResizeColumn => gpui::CursorStyle::ResizeColumn,
+        CursorStyle::ResizeRow => gpui::CursorStyle::ResizeRow,
+        CursorStyle::IBeamCursorForVerticalLayout => {
+            gpui::CursorStyle::IBeamCursorForVerticalLayout
+        }
+        CursorStyle::OperationNotAllowed => gpui::CursorStyle::OperationNotAllowed,
+        CursorStyle::DragLink => gpui::CursorStyle::DragLink,
+        CursorStyle::DragCopy => gpui::CursorStyle::DragCopy,
+        CursorStyle::ContextualMenu => gpui::CursorStyle::ContextualMenu,
+    }
+}
+
+fn overflow(value: Overflow) -> gpui::Overflow {
+    match value {
+        Overflow::Visible => gpui::Overflow::Visible,
+        Overflow::Clip => gpui::Overflow::Clip,
+        Overflow::Hidden => gpui::Overflow::Hidden,
+        Overflow::Scroll => gpui::Overflow::Scroll,
     }
 }
 

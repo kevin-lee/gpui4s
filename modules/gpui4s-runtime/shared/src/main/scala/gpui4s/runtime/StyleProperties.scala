@@ -1,7 +1,7 @@
 package gpui4s.runtime
 
 import cats.syntax.all.*
-import gpui4s.core.Style
+import gpui4s.core.{StateStyles, Style}
 import gpui4s.protocol.*
 
 /** The style of the app as properties of the protocol.
@@ -52,10 +52,19 @@ private[gpui4s] object StyleProperties {
       style.borderColorValue.map(StyleProperty.BorderColor(_)),
       style.textColorValue.map(StyleProperty.TextColor(_)),
       style.textSizeValue.map(StyleProperty.TextSize(_)),
+      style.opacityValue.map(StyleProperty.Opacity(_)),
+      style.cursorValue.map(StyleProperty.Cursor(_)),
+      style.overflowX.map(StyleProperty.OverflowX(_)),
+      style.overflowY.map(StyleProperty.OverflowY(_)),
     ).flatten
 
-  /** The commands that change the style of a node from `previous` to `next`. */
-  def commands(id: NodeId, previous: Style, next: Style): List[Command] =
+  /** The commands that change the styles of a node from `previous` to `next`. */
+  def commands(id: NodeId, previous: StateStyles, next: StateStyles): List[Command] =
+    stateCommands(id, StyleState.Base, previous.base, next.base) :::
+      stateCommands(id, StyleState.Hover, previous.hover, next.hover) :::
+      stateCommands(id, StyleState.Active, previous.active, next.active)
+
+  private def stateCommands(id: NodeId, state: StyleState, previous: Style, next: Style): List[Command] =
     if (previous === next) {
       List.empty
     } else {
@@ -65,8 +74,8 @@ private[gpui4s] object StyleProperties {
       val afterName = after.map(_.name).toSet
       val cleared   = before.map(_.name).filterNot(afterName.contains)
       List(
-        Option.when(cleared.nonEmpty)(Command.ClearStyle(id, StyleState.Base, cleared)),
-        Option.when(changed.nonEmpty)(Command.SetStyle(id, StyleState.Base, changed)),
+        Option.when(cleared.nonEmpty)(Command.ClearStyle(id, state, cleared)),
+        Option.when(changed.nonEmpty)(Command.SetStyle(id, state, changed)),
       ).flatten
     }
 

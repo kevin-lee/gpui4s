@@ -27,6 +27,11 @@ private[protocol] enum CommandCode(val code: Int) {
 /** The operation codes of the events, in the order of the cases of [[Event]]. */
 private[protocol] enum EventCode(val code: Int) {
   case Click extends EventCode(0x0001)
+  case MouseDown extends EventCode(0x0002)
+  case MouseUp extends EventCode(0x0003)
+  case MouseMove extends EventCode(0x0004)
+  case Hover extends EventCode(0x0005)
+  case Scroll extends EventCode(0x0006)
   case WindowOpened extends EventCode(0x0020)
   case WindowClosed extends EventCode(0x0021)
   case StartFailed extends EventCode(0x0030)

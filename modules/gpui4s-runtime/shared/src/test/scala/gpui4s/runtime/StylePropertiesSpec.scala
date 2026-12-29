@@ -16,9 +16,12 @@ object StylePropertiesSpec extends Properties {
     property("the properties of a style are in the order of the protocol, and none is lost", testOrder),
     property("the commands change the previous properties to the next ones", testCommands),
     example("a style that does not change gives no command", testNoChange),
+    property("the commands of a state change only the style of that state", testStates),
   )
 
   private val id: NodeId = NodeId(1L)
+
+  private def base(style: Style): StateStyles = StateStyles.empty.copy(base = style)
 
   private def fieldName(name: String): String = name.stripSuffix("Value").capitalize
 
@@ -57,7 +60,7 @@ object StylePropertiesSpec extends Properties {
     } yield {
       def table(style: Style): Map[StylePropertyName, StyleProperty] =
         StyleProperties.of(style).map(property => property.name -> property).toMap
-      val commands                                                   = StyleProperties.commands(id, previous, next)
+      val commands = StyleProperties.commands(id, base(previous), base(next))
       val result                                                     = commands.foldLeft(table(previous)) {
         case (table, Command.ClearStyle(_, _, names)) => table -- names
         case (table, Command.SetStyle(_, _, properties)) =>
@@ -76,6 +79,21 @@ object StylePropertiesSpec extends Properties {
     }
 
   def testNoChange: Result =
-    StyleProperties.commands(id, Style.empty.flex.gap(8.px), Style.empty.flex.gap(8.px)) ==== List.empty
+    StyleProperties.commands(id, base(Style.empty.flex.gap(8.px)), base(Style.empty.flex.gap(8.px))) ==== List.empty
+
+  def testStates: Property =
+    for {
+      previous <- CoreGens.genStateStyles.log("previous")
+      next     <- CoreGens.genStateStyles.log("next")
+    } yield {
+      def of(style: StateStyles => Style, state: StyleState): List[Command] =
+        StyleProperties.commands(id, base(style(previous)), base(style(next))).map {
+          case Command.SetStyle(id, _, properties) => Command.SetStyle(id, state, properties)
+          case Command.ClearStyle(id, _, names) => Command.ClearStyle(id, state, names)
+          case command => command
+        }
+      StyleProperties.commands(id, previous, next) ====
+        of(_.base, StyleState.Base) ::: of(_.hover, StyleState.Hover) ::: of(_.active, StyleState.Active)
+    }
 
 }

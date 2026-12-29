@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use gpui::Modifiers;
+use gpui::{Modifiers, ScrollDelta, point, px};
 use gpui4s_shim_core::app::Terminate;
 use gpui4s_shim_core::protocol::NodeId;
 use gpui4s_shim_core::test_support::TestApp;
@@ -67,6 +67,67 @@ pub unsafe extern "C" fn g4s_test_start(config: *const u8, len: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn g4s_test_click(node: u64) -> i32 {
     guard(|| found(with_app(|app| app.click(NodeId(node), Modifiers::none()))?))
+}
+
+/// Moves the mouse to the center of a node.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no window shows the node.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_move_over(node: u64) -> i32 {
+    guard(|| found(with_app(|app| app.move_over(NodeId(node)))?))
+}
+
+/// Moves the mouse to a place in the first window, in pixels.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_move_to(x: f32, y: f32) -> i32 {
+    guard(|| with_app(|app| app.move_to(x, y)))
+}
+
+/// Presses the left mouse button at the center of a node, and does not release it.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no window shows the node.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_press(node: u64) -> i32 {
+    guard(|| found(with_app(|app| app.press(NodeId(node)))?))
+}
+
+/// Releases the left mouse button at the center of a node.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no window shows the node.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_release(node: u64) -> i32 {
+    guard(|| found(with_app(|app| app.release(NodeId(node)))?))
+}
+
+/// Scrolls by `y` pixels with the mouse over the center of a node. A negative number shows what is
+/// below. Returns `G4S_ERR_INVALID_ARGUMENT` when no window shows the node.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_scroll(node: u64, y: f32) -> i32 {
+    guard(|| {
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(y)));
+        found(with_app(|app| app.scroll(NodeId(node), delta))?)
+    })
+}
+
+/// Does what GPUI does directly before it draws a frame: the waiting mouse moves and scroll events go
+/// to Scala.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_next_frame() -> i32 {
+    guard(|| with_app(|app| app.next_frame()))
+}
+
+/// Writes where the window shows the node: x, y, width and height in pixels.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no window shows the node.
+///
+/// # Safety
+///
+/// `out` must point to 4 numbers that the shim can write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_bounds(node: u64, out: *mut [f32; 4]) -> i32 {
+    guard(|| {
+        let (x, y, width, height) =
+            with_app(|app| app.bounds(NodeId(node)))?.ok_or(Status::InvalidArgument)?;
+        // SAFETY: the caller promises it.
+        unsafe { out.write([x, y, width, height]) };
+        Ok(())
+    })
 }
 
 /// Clicks the close button of the first window, as a person does.

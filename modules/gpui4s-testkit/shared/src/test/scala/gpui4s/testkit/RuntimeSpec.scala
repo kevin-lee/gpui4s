@@ -8,7 +8,7 @@ import gpui4s.runtime.*
 import hedgehog.*
 import hedgehog.runner.*
 
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 
 /** Runs whole apps with the reference backend.
   *
@@ -32,6 +32,12 @@ object RuntimeSpec extends Properties {
     example("a batch that does not decode is reported, and the app continues", testNotDecoded),
     example("a skipped message is reported, and the other events are handled", testSkipped),
     example("a click on a node that was removed is reported, and the app continues", testRemovedNode),
+    example(
+      "each event of a removed node, or of a node with no handler, is reported, and the app continues",
+      testNoHandler
+    ),
+    example("each event reaches its handler with its data", testNodeEvents),
+    property("each move of a batch reaches update with the handler of its node, and view runs one time", testMoves),
     example("an event during a pass is handled after the pass", testEventDuringPass),
     example("a rejected batch is reported one time, and ends the updates", testRejected),
     example("an exception in each function of the app is reported, and the app continues", testAppFails),
@@ -319,6 +325,115 @@ object RuntimeSpec extends Properties {
       )
     )
   }
+
+  /** One event of each kind for this node, with the data of `NodeEvents.simple`. */
+  private def eventsOf(node: NodeId): List[Event] = {
+    val events = CoreGens.NodeEvents.simple
+    List(
+      Event
+        .Click(node, events.click.source, events.click.position, events.click.modifiers, events.click.count),
+      Event.MouseDown(
+        node,
+        events.mouseDown.button,
+        events.mouseDown.position,
+        events.mouseDown.modifiers,
+        events.mouseDown.count,
+      ),
+      Event
+        .MouseUp(node, events.mouseUp.button, events.mouseUp.position, events.mouseUp.modifiers, events.mouseUp.count),
+      Event.MouseMove(node, events.mouseMove.position, events.mouseMove.pressedButton, events.mouseMove.modifiers),
+      Event.Hover(node, events.hover),
+      Event.Scroll(node, events.scroll.position, events.scroll.delta, events.scroll.modifiers),
+    )
+  }
+
+  def testNodeEvents: Result = {
+    val events = CoreGens.NodeEvents.simple
+    val app    = open(
+      simple[List[String], String](List.empty)((msg, model) => (msg :: model, Cmd.none)) { model =>
+        div(text(model.reverse.mkString(",")))
+          .onClickWith(event => Option.when(event === events.click)("click"))
+          .onMouseDownWith(event => Option.when(event === events.mouseDown)("down"))
+          .onMouseUpWith(event => Option.when(event === events.mouseUp)("up"))
+          .onMouseMoveWith(event => Option.when(event === events.mouseMove)("move"))
+          .onHoverWith(event => Option.when(event === events.hover)("hover"))
+          .onScrollWith(event => Option.when(event === events.scroll)("scroll"))
+      }
+    )
+    app.backend.send(eventsOf(NodeId(1L)))
+    Result.all(List(noErrors(app), texts(app.backend) ==== List("click,down,up,move,hover,scroll")))
+  }
+
+  def testNoHandler: Result = {
+    val app     = open(simple[Int, Int](0)((msg, model) => (model + msg, Cmd.none)) { model =>
+      div(text(model.show), button("+").onClick(1), div)
+    })
+    val removed = NodeId(99L)
+    // It exists and has no handler.
+    val silent  = NodeId(1L)
+    app.backend.send(eventsOf(removed))
+    app.backend.send(eventsOf(silent))
+    clickButton(app.backend, "+")
+    Result.all(
+      List(
+        app.errors.toList ==== List.fill(6)(RuntimeError.HandlerNotFound(removed)) :::
+          List.fill(6)(RuntimeError.HandlerNotFound(silent)),
+        texts(app.backend).take(1) ==== List("1"),
+      )
+    )
+  }
+
+  def testMoves: Property =
+    for {
+      moves <- Gen
+                 .list(
+                   for {
+                     right <- Gen.boolean
+                     x     <- Gen.int(Range.linear(0, 100))
+                   } yield (right, x),
+                   Range.linear(1, 50),
+                 )
+                 .log("moves")
+    } yield {
+      val views  = new AtomicInteger(0)
+      val app    = open(simple[List[Int], Int](List.empty)((x, model) => (x :: model, Cmd.none)) { model =>
+        val _ = views.incrementAndGet()
+        // The handlers are below a `map`, as in a part of an app.
+        div(
+          text(model.reverse.mkString(",")),
+          div.onMouseMove(_.position.x.value.toInt).onScroll(_ => -1).map(_ + 1),
+          div.onMouseMove(_.position.x.value.toInt + 1000),
+        )
+      })
+      val nodes  = app
+        .backend
+        .tree
+        .nodes
+        .collect {
+          case (id, ReferenceNode.Div(_, listeners, _)) if listeners.contains(EventKind.MouseMove) => id
+        }
+        .toList
+        .sortBy(_.value)
+      val before = views.get
+      app
+        .backend
+        .send(
+          moves.flatMap {
+            case (right, x) =>
+              (if (right) nodes.lastOption else nodes.headOption)
+                .map(id => Event.MouseMove(id, Position(x.px, 0.px), None, Set.empty))
+                .toList
+          }
+        )
+      Result.all(
+        List(
+          noErrors(app),
+          nodes.length ==== 2,
+          texts(app.backend) ==== List(moves.map { case (right, x) => if (right) x + 1000 else x + 1 }.mkString(",")),
+          views.get - before ==== 1,
+        )
+      )
+    }
 
   def testRemovedNode: Result = {
     val app  = open(

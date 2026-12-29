@@ -17,6 +17,7 @@ object ReferenceTreeSpec extends Properties {
     property("MoveChild takes the child out first, and then uses the second index", testMove),
     example("RemoveChild keeps the node, and RemoveNode removes everything below it", testRemove),
     example("SetStyle keeps the other properties, and ClearStyle removes the named ones", testStyle),
+    example("each state of a node has its own style", testStates),
     example("SetText and SetListeners replace the earlier value", testReplace),
     example("the window commands and Quit change the state", testWindows),
     example("a batch that does not decode, or has an unknown message, gives an error", testBatch),
@@ -142,7 +143,7 @@ object ReferenceTreeSpec extends Properties {
   }
 
   private def style(tree: ReferenceTree): Set[StyleProperty] = tree.nodes.get(id(1L)) match {
-    case Some(ReferenceNode.Div(style, _, _)) => style.values.toSet
+    case Some(ReferenceNode.Div(styles, _, _)) => styles.getOrElse(StyleState.Base, Map.empty).values.toSet
     case Some(ReferenceNode.Text(_)) | None => Set.empty
   }
 
@@ -158,6 +159,28 @@ object ReferenceTreeSpec extends Properties {
         after(set, replace).map(style) ==== Right(Set(block, row)),
         after(set, clear).map(style) ==== Right(Set(row)),
         after(clear).map(style) ==== Right(Set.empty[StyleProperty]),
+      )
+    )
+  }
+
+  def testStates: Result = {
+    val flex                                                     = StyleProperty.Display(Display.Flex)
+    val block                                                    = StyleProperty.Display(Display.Block)
+    def set(state: StyleState, property: StyleProperty): Command = Command.SetStyle(id(1L), state, List(property))
+    def clear(state: StyleState): Command                        =
+      Command.ClearStyle(id(1L), state, List(StylePropertyName.Display))
+    def styles(commands: Command*): Map[StyleState, Set[StyleProperty]] =
+      after(commands*).toOption.flatMap(_.nodes.get(id(1L))) match {
+        case Some(ReferenceNode.Div(styles, _, _)) =>
+          styles.map { case (state, style) => state -> style.values.toSet }
+        case Some(ReferenceNode.Text(_)) | None => Map.empty
+      }
+    Result.all(
+      List(
+        styles(set(StyleState.Base, flex), set(StyleState.Hover, block)) ====
+          Map(StyleState.Base -> Set(flex), StyleState.Hover -> Set(block)),
+        styles(set(StyleState.Active, flex), set(StyleState.Hover, block), clear(StyleState.Hover)) ====
+          Map(StyleState.Active -> Set(flex)),
       )
     )
   }
@@ -202,9 +225,33 @@ object ReferenceTreeSpec extends Properties {
     )
   }
 
+  private def genId: Gen[NodeId] = Gen.long(Range.constant(1L, 6L)).map(NodeId(_))
+
+  /** A command that changes one node, and not its place in the tree. */
+  private[gpui4s] def genNodeCommand: Gen[Command] =
+    Gen.choice1(
+      for {
+        id   <- genId
+        text <- CoreGens.genText
+      } yield Command.SetText(id, text),
+      for {
+        id         <- genId
+        state      <- CoreGens.genOf(StyleState.values)
+        properties <- Gen.list(ProtocolGens.genStyleProperty, Range.linear(0, 20))
+      } yield Command.SetStyle(id, state, properties),
+      for {
+        id         <- genId
+        state      <- CoreGens.genOf(StyleState.values)
+        properties <- Gen.list(CoreGens.genOf(StylePropertyName.values), Range.linear(0, 40))
+      } yield Command.ClearStyle(id, state, properties),
+      for {
+        id     <- genId
+        events <- Gen.list(CoreGens.genOf(EventKind.values), Range.linear(0, 6))
+      } yield Command.SetListeners(id, events.toSet),
+    )
+
   /** The IDs are from a small range, so that many commands are valid. */
   private[gpui4s] def genCommand: Gen[Command] = {
-    val genId    = Gen.long(Range.constant(1L, 6L)).map(NodeId(_))
     val genIndex = Gen.int(Range.constant(0, 3)).map(ChildIndex.unsafeFrom)
     Gen.choice1(
       for {
@@ -226,6 +273,8 @@ object ReferenceTreeSpec extends Properties {
         parent <- genId
         child  <- genId
       } yield Command.RemoveChild(parent, child),
+      genNodeCommand,
+      // Its IDs are from all `Long` values, so most of its commands are for a node that does not exist.
       ProtocolGens.genCommand,
     )
   }

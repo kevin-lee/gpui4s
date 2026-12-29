@@ -14,8 +14,13 @@ pub enum CodeKind {
     AlignItems,
     AlignContent,
     LengthUnit,
+    CursorStyle,
+    Overflow,
     Listeners,
     ClickSource,
+    MouseButton,
+    HoverEvent,
+    ScrollUnit,
     Modifiers,
     StartFailure,
 }
@@ -27,6 +32,8 @@ pub enum NumberKind {
     Rems,
     Fraction,
     FlexFactor,
+    Opacity,
+    Lines,
     ChildIndex,
     ClickCount,
 }

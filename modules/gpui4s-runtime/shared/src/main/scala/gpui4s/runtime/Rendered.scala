@@ -42,8 +42,8 @@ private[gpui4s] enum Rendered[+Msg] {
   /** `keys` has one item for each child. It is empty when no child has a key. */
   case Div[+Msg](
     nodeId: NodeId,
-    style: Style,
-    handler: Option[ClickEvent => Option[Msg]],
+    styles: StateStyles,
+    handlers: Handlers[Msg],
     keys: List[ChildKey],
     children: List[Rendered[Msg]],
   ) extends Rendered[Msg]
@@ -75,12 +75,13 @@ private[gpui4s] object Rendered {
       case Rendered.Memo(id, _, _, _, _) => id
     }
 
-    /** The handler of the node with this ID, with its message changed to the type of the app.
+    /** The handlers of the node with this ID, with their messages changed to the type of the app. It is `None` when no
+      * `Div` has the ID.
       *
-      * It goes through the tree, because an event is rare in comparison with the nodes that a table would need to
-      * update in each pass.
+      * It goes through the tree, because a table would need an update in each pass. [[Loop]] keeps the result for the
+      * other events of a pass, so the many moves of the mouse in one frame need one search for each node.
       */
-    def click(id: NodeId): Option[ClickEvent => Option[Msg]] = find(List(Siblings.Of(List(rendered), identityOf)), id)
+    def handlers(id: NodeId): Option[Handlers[Msg]] = find(List(Siblings.Of(List(rendered), identityOf)), id)
   }
 
   private def identityOf[A]: AndThen[A, A] = AndThen(identity[A])
@@ -91,15 +92,15 @@ private[gpui4s] object Rendered {
   }
 
   @tailrec
-  private def find[Msg](waiting: List[Siblings[Msg]], id: NodeId): Option[ClickEvent => Option[Msg]] = waiting match {
+  private def find[Msg](waiting: List[Siblings[Msg]], id: NodeId): Option[Handlers[Msg]] = waiting match {
     case Nil => none
     case Siblings.Of(Nil, _) :: rest => find(rest, id)
     case Siblings.Of(node :: nodes, toMsg) :: rest =>
       val others = if (nodes.isEmpty) rest else Siblings.Of(nodes, toMsg) :: rest
       node match {
-        case Rendered.Div(nodeId, _, handler, _, children) =>
+        case Rendered.Div(nodeId, _, handlers, _, children) =>
           if (nodeId === id)
-            handler.map(_.andThen(_.map(toMsg)))
+            handlers.map(toMsg).some
           else
             find(if (children.isEmpty) others else Siblings.Of(children, toMsg) :: others, id)
         case Rendered.Text(_, _) => find(others, id)

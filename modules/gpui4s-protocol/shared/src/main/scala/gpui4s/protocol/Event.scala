@@ -2,7 +2,7 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.{ClickCount, ClickSource, ModifierKey, Position}
+import gpui4s.core.*
 
 /** Why the app has nothing to show after its start. `message` is the text of GPUI. */
 enum StartFailure derives Eq, Show {
@@ -23,6 +23,23 @@ enum Event derives Eq, Show {
     modifiers: Set[ModifierKey],
     count: ClickCount,
   )
+  case MouseDown(
+    node: NodeId,
+    button: MouseButton,
+    position: Position,
+    modifiers: Set[ModifierKey],
+    count: ClickCount,
+  )
+  case MouseUp(
+    node: NodeId,
+    button: MouseButton,
+    position: Position,
+    modifiers: Set[ModifierKey],
+    count: ClickCount,
+  )
+  case MouseMove(node: NodeId, position: Position, pressed: Option[MouseButton], modifiers: Set[ModifierKey])
+  case Hover(node: NodeId, event: HoverEvent)
+  case Scroll(node: NodeId, position: Position, delta: ScrollDelta, modifiers: Set[ModifierKey])
   case WindowOpened(id: WindowId)
   case WindowClosed(id: WindowId)
 

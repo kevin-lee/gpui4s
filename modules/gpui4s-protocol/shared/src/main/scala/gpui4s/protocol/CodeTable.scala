@@ -41,7 +41,11 @@ private[protocol] object CodeTable {
   val styleState: CodeTable[StyleState] = CodeTable(
     CodeKind.StyleState,
     StyleState.values.toList,
-    { case StyleState.Base => 0 },
+    {
+      case StyleState.Base => 0
+      case StyleState.Hover => 1
+      case StyleState.Active => 2
+    },
   )
 
   val stylePropertyName: CodeTable[StylePropertyName] =
@@ -54,6 +58,73 @@ private[protocol] object CodeTable {
       case ClickSource.Mouse => 0
       case ClickSource.Keyboard => 1
       case ClickSource.Touch => 2
+    },
+  )
+
+  val mouseButton: CodeTable[MouseButton] = CodeTable(
+    CodeKind.MouseButton,
+    MouseButton.values.toList,
+    {
+      case MouseButton.Left => 0
+      case MouseButton.Right => 1
+      case MouseButton.Middle => 2
+      case MouseButton.NavigateBack => 3
+      case MouseButton.NavigateForward => 4
+    },
+  )
+
+  /** 255 is the code for no button. */
+  val pressedButton: CodeTable[Option[MouseButton]] = CodeTable(
+    CodeKind.MouseButton,
+    none[MouseButton] :: mouseButton.values.map(_.some),
+    _.fold(255)(mouseButton.code),
+  )
+
+  val hoverEvent: CodeTable[HoverEvent] = CodeTable(
+    CodeKind.HoverEvent,
+    HoverEvent.values.toList,
+    {
+      case HoverEvent.Entered => 0
+      case HoverEvent.Left => 1
+    },
+  )
+
+  val cursorStyle: CodeTable[CursorStyle] = CodeTable(
+    CodeKind.CursorStyle,
+    CursorStyle.values.toList,
+    {
+      case CursorStyle.Arrow => 0
+      case CursorStyle.IBeam => 1
+      case CursorStyle.Crosshair => 2
+      case CursorStyle.ClosedHand => 3
+      case CursorStyle.OpenHand => 4
+      case CursorStyle.PointingHand => 5
+      case CursorStyle.ResizeLeft => 6
+      case CursorStyle.ResizeRight => 7
+      case CursorStyle.ResizeLeftRight => 8
+      case CursorStyle.ResizeUp => 9
+      case CursorStyle.ResizeDown => 10
+      case CursorStyle.ResizeUpDown => 11
+      case CursorStyle.ResizeUpLeftDownRight => 12
+      case CursorStyle.ResizeUpRightDownLeft => 13
+      case CursorStyle.ResizeColumn => 14
+      case CursorStyle.ResizeRow => 15
+      case CursorStyle.IBeamCursorForVerticalLayout => 16
+      case CursorStyle.OperationNotAllowed => 17
+      case CursorStyle.DragLink => 18
+      case CursorStyle.DragCopy => 19
+      case CursorStyle.ContextualMenu => 20
+    },
+  )
+
+  val overflow: CodeTable[Overflow] = CodeTable(
+    CodeKind.Overflow,
+    Overflow.values.toList,
+    {
+      case Overflow.Visible => 0
+      case Overflow.Clip => 1
+      case Overflow.Hidden => 2
+      case Overflow.Scroll => 3
     },
   )
 

@@ -25,11 +25,15 @@ mod test_codec;
 pub use codec::{Batch, decode_commands, encode_events};
 pub use command::{CloseQuestion, Command, EventKind, Listeners, NodeKind, WindowOptions};
 pub use error::{CodeKind, NumberKind, ProtocolError};
-pub use event::{ClickSource, Event, Modifiers, Position, StartFailure};
-pub use number::{ChildIndex, ClickCount, FlexFactor, Fraction, NodeId, Pixels, Rems, WindowId};
+pub use event::{
+    ClickSource, Event, HoverEvent, Modifiers, MouseButton, Position, ScrollDelta, StartFailure,
+};
+pub use number::{
+    ChildIndex, ClickCount, FlexFactor, Fraction, Lines, NodeId, Opacity, Pixels, Rems, WindowId,
+};
 pub use style::{
-    AbsoluteLength, AlignContent, AlignItems, Color, DefiniteLength, Display, FlexDirection,
-    FlexWrap, Length, StyleProperty, StylePropertyName, StyleState,
+    AbsoluteLength, AlignContent, AlignItems, Color, CursorStyle, DefiniteLength, Display,
+    FlexDirection, FlexWrap, Length, Overflow, StyleProperty, StylePropertyName, StyleState,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use test_codec::{decode_events, encode_commands};

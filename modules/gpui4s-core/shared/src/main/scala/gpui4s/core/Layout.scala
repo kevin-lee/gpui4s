@@ -54,3 +54,42 @@ enum AlignContent derives Eq, Show {
   case SpaceEvenly
   case SpaceAround
 }
+
+/** What happens with content that is larger than its element. */
+enum Overflow derives Eq, Show {
+  case Visible
+
+  /** The content does not show outside the element. The element cannot become smaller than its content. */
+  case Clip
+
+  /** The content does not show outside the element. */
+  case Hidden
+
+  /** As `Hidden`, and a person can scroll the content. */
+  case Scroll
+}
+
+/** How the mouse pointer looks over an element. The names are the ones of GPUI. */
+enum CursorStyle derives Eq, Show {
+  case Arrow
+  case IBeam
+  case Crosshair
+  case ClosedHand
+  case OpenHand
+  case PointingHand
+  case ResizeLeft
+  case ResizeRight
+  case ResizeLeftRight
+  case ResizeUp
+  case ResizeDown
+  case ResizeUpDown
+  case ResizeUpLeftDownRight
+  case ResizeUpRightDownLeft
+  case ResizeColumn
+  case ResizeRow
+  case IBeamCursorForVerticalLayout
+  case OperationNotAllowed
+  case DragLink
+  case DragCopy
+  case ContextualMenu
+}
