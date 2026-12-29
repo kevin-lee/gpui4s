@@ -27,10 +27,10 @@ object ShimTestC {
   @name("g4s_test_wake_count")
   def wakeCount(): CUnsignedInt = extern
 
-  /** Waits inside the shim, and then clicks the center of the node. */
+  /** Clicks the center of the node. */
   @name("g4s_test_click")
   @blocking
-  def click(node: CLongLong, pauseMillis: CUnsignedInt): CInt = extern
+  def click(node: CLongLong): CInt = extern
 
   @name("g4s_test_close_window")
   @blocking

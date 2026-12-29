@@ -54,14 +54,11 @@ pub unsafe extern "C" fn g4s_test_start(config: *const u8, len: usize) -> i32 {
     })
 }
 
-/// Waits for `pause_millis` milliseconds, and then clicks the center of a node.
+/// Clicks the center of a node.
 /// Returns `G4S_ERR_INVALID_ARGUMENT` when no window shows the node.
 #[unsafe(no_mangle)]
-pub extern "C" fn g4s_test_click(node: u64, pause_millis: u32) -> i32 {
-    guard(|| {
-        std::thread::sleep(Duration::from_millis(u64::from(pause_millis)));
-        found(with_app(|app| app.click(NodeId(node), Modifiers::none()))?)
-    })
+pub extern "C" fn g4s_test_click(node: u64) -> i32 {
+    guard(|| found(with_app(|app| app.click(NodeId(node), Modifiers::none()))?))
 }
 
 /// Closes the first window, as a person does.

@@ -18,10 +18,10 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   /** Clicks the center of the button with this label. */
   def click(label: String): Either[BackendError, Unit] =
-    button(label).toRight(BackendError.InvalidArgument).flatMap(clickNode(_, 0))
+    button(label).toRight(BackendError.InvalidArgument).flatMap(clickNode(_))
 
-  def clickNode(node: NodeId, pauseMillis: Int): Either[BackendError, Unit] =
-    HeadlessBackend.result(ShimTestC.click(node.value, pauseMillis.toUInt))
+  def clickNode(node: NodeId): Either[BackendError, Unit] =
+    HeadlessBackend.result(ShimTestC.click(node.value))
 
   /** The first node that listens to clicks and has a text with this label. */
   def button(label: String): Option[NodeId] = {
