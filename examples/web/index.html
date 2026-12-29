@@ -1,0 +1,28 @@
+<!doctype html>
+<!-- The page of each example. The build puts it next to the folders `scala` (the app) and `shim` (gpui4s-shim-web). -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- GPUI replaces it with the title of the window. -->
+    <title>gpui4s</title>
+    <link rel="icon" href="data:," />
+    <!-- gpui4s imports the name `gpui4s-shim-web`. This map gives the file for it. -->
+    <script type="importmap">
+      { "imports": { "gpui4s-shim-web": "./shim/gpui4s-shim-web.js" } }
+    </script>
+    <style>
+      /* GPUI adds a canvas to the body and gives it the size of the body. */
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="./scala/main.mjs"></script>
+  </body>
+</html>

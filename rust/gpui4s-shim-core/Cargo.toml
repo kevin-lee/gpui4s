@@ -12,7 +12,10 @@ crate-type = ["rlib"]
 
 [features]
 # Adds the functions that run the shim in a GPUI test window, with no display.
-test-support = ["gpui/test-support"]
+test-support = ["gpui/test-support", "drawn-texts"]
+# Keeps the texts of the last frame for a test. The browser test uses it without `test-support`,
+# because the `test-support` of GPUI does not compile for `wasm32-unknown-unknown`.
+drawn-texts = []
 
 [dependencies]
 gpui.workspace = true

@@ -2,8 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 
-/// The result of an exported function. The codes 0 to 3 are the same as in `gpui4s-shim-c`. The
-/// code 4 (the window did not open) does not exist here, because `start` returns before that.
+/// The result of an exported function. The codes are the same as in `gpui4s-shim-c`. The code 4
+/// (the window did not open) does not exist here, because `start` returns before that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Status {
@@ -17,6 +17,10 @@ pub enum Status {
     InvalidArgument = 3,
     /// `start` was called before. GPUI supports one window for each page.
     AlreadyStarted = 5,
+    /// The batch of commands is not valid, and it changed nothing. `lastError` has the reason.
+    BatchRejected = 6,
+    /// `apply` was called before `start`.
+    NotRunning = 7,
 }
 
 /// The state of the shim that the exported functions share. `F` is the type of the callback.
@@ -61,18 +65,21 @@ impl<F: Clone> Boundary<F> {
         Ok(())
     }
 
-    /// Gives the callback for the one start of the app.
-    pub fn begin_start(&self) -> Result<F, Status> {
+    /// Gives the callback to a start of the app. Call [`Boundary::mark_started`] when the start is
+    /// sure, so that a start with an error can be repeated.
+    pub fn on_event(&self) -> Result<F, Status> {
         if self.started.get() {
             return Err(Status::AlreadyStarted);
         }
-        let on_event = self
-            .on_event
+        self.on_event
             .borrow()
             .clone()
-            .ok_or(Status::CallbacksNotSet)?;
+            .ok_or(Status::CallbacksNotSet)
+    }
+
+    /// Makes each later start an error.
+    pub fn mark_started(&self) {
         self.started.set(true);
-        Ok(on_event)
     }
 }
 
@@ -89,8 +96,10 @@ mod tests {
                 Status::CallbacksNotSet as i32,
                 Status::InvalidArgument as i32,
                 Status::AlreadyStarted as i32,
+                Status::BatchRejected as i32,
+                Status::NotRunning as i32,
             ],
-            [0, 1, 2, 3, 5]
+            [0, 1, 2, 3, 5, 6, 7]
         );
     }
 
@@ -120,31 +129,25 @@ mod tests {
     }
 
     #[test]
-    fn begin_start_needs_the_callback() {
-        assert_eq!(
-            Boundary::<u8>::new().begin_start(),
-            Err(Status::CallbacksNotSet)
-        );
-    }
-
-    #[test]
-    fn begin_start_works_after_a_start_that_had_no_callback() {
+    fn a_start_needs_the_callback() {
         let boundary = Boundary::new();
-        assert_eq!(boundary.begin_start(), Err(Status::CallbacksNotSet));
+        assert_eq!(boundary.on_event(), Err(Status::CallbacksNotSet));
 
         assert_eq!(boundary.set_on_event(Some(7)), Ok(()));
 
-        assert_eq!(boundary.begin_start(), Ok(7));
+        assert_eq!(boundary.on_event(), Ok(7));
     }
 
     #[test]
-    fn begin_start_gives_the_last_callback_one_time() {
+    fn a_start_with_an_error_can_be_repeated_with_the_last_callback() {
         let boundary = Boundary::new();
         assert_eq!(boundary.set_on_event(Some(7)), Ok(()));
+        assert_eq!(boundary.on_event(), Ok(7));
         assert_eq!(boundary.set_on_event(Some(8)), Ok(()));
 
-        assert_eq!(boundary.begin_start(), Ok(8));
-        assert_eq!(boundary.begin_start(), Err(Status::AlreadyStarted));
+        assert_eq!(boundary.on_event(), Ok(8));
+        boundary.mark_started();
+        assert_eq!(boundary.on_event(), Err(Status::AlreadyStarted));
     }
 
     #[test]
@@ -152,14 +155,14 @@ mod tests {
         let boundary = Boundary::<u8>::new();
 
         assert_eq!(boundary.set_on_event(None), Err(Status::InvalidArgument));
-        assert_eq!(boundary.begin_start(), Err(Status::CallbacksNotSet));
+        assert_eq!(boundary.on_event(), Err(Status::CallbacksNotSet));
     }
 
     #[test]
     fn set_on_event_after_the_start_is_an_error() {
         let boundary = Boundary::new();
         assert_eq!(boundary.set_on_event(Some(7)), Ok(()));
-        assert_eq!(boundary.begin_start(), Ok(7));
+        boundary.mark_started();
 
         assert_eq!(boundary.set_on_event(Some(8)), Err(Status::AlreadyStarted));
     }

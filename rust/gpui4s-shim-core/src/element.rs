@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 
 use crate::protocol::{
@@ -25,7 +25,7 @@ pub(crate) struct Drawn {
     /// A node was below [`MAX_DRAWN_LEVELS`], so it does not show.
     pub too_deep: bool,
     /// The texts, from the root down and from the first child to the last.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "drawn-texts"))]
     pub texts: Vec<String>,
 }
 
@@ -34,13 +34,49 @@ pub(crate) trait ClickHandlers {
     fn handler(&self, id: NodeId) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static;
 }
 
+/// A transparent layer over all elements of a window. The mouse does not reach what is below it.
+pub(crate) struct InputLayer {
+    window: Size<gpui::Pixels>,
+}
+
+impl InputLayer {
+    pub fn new(window: Size<gpui::Pixels>) -> Self {
+        Self { window }
+    }
+
+    /// An absolute element takes no part in the layout of the other children of the root.
+    fn into_element(self) -> AnyElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(self.window.width)
+            .h(self.window.height)
+            .occlude()
+            .into_any_element()
+    }
+}
+
+/// Builds the elements of a window. The layer goes over them. Scala makes sure that the root is a
+/// `Div`, and a root that is a text has no listener below the layer.
+pub(crate) fn build_root(
+    tree: &RetainedTree,
+    root: NodeId,
+    layer: Option<InputLayer>,
+    handlers: &impl ClickHandlers,
+    drawn: &mut Drawn,
+) -> Option<AnyElement> {
+    build(tree, root, 1, layer, handlers, drawn)
+}
+
 /// Builds the element of a node and of everything below it.
 ///
 /// It is recursive, and [`MAX_DRAWN_LEVELS`] limits its depth.
-pub(crate) fn build(
+fn build(
     tree: &RetainedTree,
     id: NodeId,
     level: usize,
+    layer: Option<InputLayer>,
     handlers: &impl ClickHandlers,
     drawn: &mut Drawn,
 ) -> Option<AnyElement> {
@@ -50,7 +86,7 @@ pub(crate) fn build(
     }
     match tree.node(id)? {
         Node::Text(text) => {
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, feature = "drawn-texts"))]
             drawn.texts.push(text.clone());
             // A text has no style. GPUI gives it the text style of the elements around it.
             Some(SharedString::from(text.clone()).into_any_element())
@@ -61,8 +97,9 @@ pub(crate) fn build(
                 apply_style(element.style(), *property);
             }
             for &child in &node.children {
-                element = element.children(build(tree, child, level + 1, handlers, drawn));
+                element = element.children(build(tree, child, level + 1, None, handlers, drawn));
             }
+            let element = element.children(layer.map(InputLayer::into_element));
             // Only a build with `test-support` keeps the selector.
             let element = element.debug_selector(|| debug_selector(id));
             Some(if node.listeners.contains(EventKind::Click) {

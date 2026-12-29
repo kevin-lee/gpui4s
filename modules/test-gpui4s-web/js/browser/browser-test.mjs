@@ -1,0 +1,394 @@
+// The browser test of the `js/` backend and of the examples. `sbt testBrowser` builds the pages and runs it for both
+// outputs of Scala.js.
+//
+// Run it:  node browser-test.mjs <JavaScript | WebAssembly> <folder for screenshots> <project>=<folder of its page> ...
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { startServer } from "../../../../examples/web/server.mjs";
+import { startChrome, waitFor } from "./chrome.mjs";
+
+const [output, imageFolder, ...pageArguments] = process.argv.slice(2);
+assert.ok(["JavaScript", "WebAssembly"].includes(output) && imageFolder, "see the usage in this file");
+const folders = Object.fromEntries(pageArguments.map((argument) => argument.split("=")));
+
+const green = [0x2e, 0x7d, 0x32];
+const white = [0xff, 0xff, 0xff];
+const red = [0xd5, 0x00, 0x00];
+
+/** Finds the rectangles with this color in a screenshot, in the order in which a person reads. */
+const findBoxes = (page, png, color) =>
+  page.evaluate(`(async () => {
+    const image = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
+    const { width, height } = image;
+    const context = new OffscreenCanvas(width, height).getContext("2d");
+    context.drawImage(image, 0, 0);
+    const data = context.getImageData(0, 0, width, height).data;
+    const is = (at) => ${JSON.stringify(color)}.every((value, i) => Math.abs(data[at * 4 + i] - value) <= 4);
+    const seen = new Uint8Array(width * height);
+    const boxes = [];
+    for (let first = 0; first < seen.length; first++) {
+      if (seen[first] || !is(first)) continue;
+      const box = { left: width, top: height, right: 0, bottom: 0, pixels: 0 };
+      const waiting = [first];
+      seen[first] = 1;
+      while (waiting.length > 0) {
+        const at = waiting.pop();
+        const x = at % width, y = (at - x) / width;
+        box.left = Math.min(box.left, x); box.right = Math.max(box.right, x);
+        box.top = Math.min(box.top, y); box.bottom = Math.max(box.bottom, y);
+        box.pixels++;
+        for (const [next, ok] of [[at - 1, x > 0], [at + 1, x < width - 1], [at - width, y > 0], [at + width, y < height - 1]])
+          if (ok && !seen[next] && is(next)) { seen[next] = 1; waiting.push(next); }
+      }
+      boxes.push(box);
+    }
+    return boxes.sort((a, b) => a.top - b.top || a.left - b.left);
+  })()`);
+
+/** One page with an app, as a person sees and uses it. */
+async function openApp(chrome, url, { labels = [], before = "" } = {}) {
+  await chrome.open(url, before);
+  const details = async () =>
+    [...chrome.seen.console, ...chrome.seen.exceptions, `texts: ${await texts()}`].join("\n");
+  const texts = () =>
+    chrome.evaluate(`import("gpui4s-shim-web").then((shim) => shim.testDrawnTexts()).catch(() => [])`);
+  const app = {
+    texts,
+    waitForTexts: (...expected) =>
+      waitFor(
+        `the window shows ${JSON.stringify(expected)}`,
+        async () => {
+          const shown = await texts();
+          return expected.every((text) => shown.includes(text));
+        },
+        details,
+      ),
+    canvasCount: () => chrome.evaluate(`document.querySelectorAll("canvas").length`),
+    waitForEnd: () => waitFor("the canvas goes away", async () => (await app.canvasCount()) === 0, details),
+    /** If the page asks before it goes away. */
+    asks: () => chrome.evaluate(`(getEventListeners(window).beforeunload ?? []).length`),
+    errors: () => chrome.evaluate(`globalThis.gpui4sTest?.errors ?? []`),
+    saveScreenshot: async (name) =>
+      writeFile(path.join(imageFolder, `${name}.png`), Buffer.from(await chrome.screenshot(), "base64")),
+  };
+  if (labels.length === 0) return app;
+
+  // The buttons show in the pixels, so this also proves that the browser drew the window.
+  const buttons = await waitFor(
+    `the page shows ${labels.length} buttons`,
+    async () => {
+      const boxes = await findBoxes(chrome, await chrome.screenshot(), green);
+      // The holes of a letter are own small boxes.
+      const large = boxes.filter(({ left, right, top, bottom }) => right - left > 20 && bottom - top > 20);
+      return large.length === labels.length && large;
+    },
+    details,
+  );
+  const shown = await texts();
+  assert.deepEqual(shown.filter((text) => labels.includes(text)), labels, "the buttons have this order");
+  return {
+    ...app,
+    click: (label) => {
+      const { left, top } = buttons[labels.indexOf(label)];
+      return chrome.click({ x: left + 4, y: top + 4 });
+    },
+  };
+}
+
+/** Finds the prompt that GPUI draws in the window. Its last 2 lines are the buttons. */
+async function findPrompt(chrome) {
+  const box = await waitFor("the page shows the question", async () => {
+    const boxes = await findBoxes(chrome, await chrome.screenshot(), white);
+    return boxes.find(({ left, right, top, bottom }) => right - left > 200 && bottom - top > 80);
+  });
+  const x = (box.left + box.right) / 2;
+  return { height: box.bottom - box.top + 1, wait: { x, y: box.bottom - 53 }, quitNow: { x, y: box.bottom - 24 } };
+}
+
+const isPromptOpen = async (chrome) =>
+  (await findBoxes(chrome, await chrome.screenshot(), white)).some(
+    ({ left, right, top, bottom }) => right - left > 200 && bottom - top > 80,
+  );
+
+/** Reloads the page or closes the tab, and stays on the page when the browser asks. */
+async function leaveAndStay(chrome, leave) {
+  const before = chrome.seen.dialogs.length;
+  leave();
+  await waitFor("the browser asks", () => chrome.seen.dialogs.length > before);
+  await chrome.answerDialog(false);
+  assert.equal(chrome.seen.dialogs.at(-1), "beforeunload");
+  assert.equal(chrome.seen.loads, 1, "the page must stay");
+}
+
+/** The page loads again. `asks` tells if the browser must ask first. */
+async function reload(chrome, { asks }) {
+  const dialogs = chrome.seen.dialogs.length;
+  chrome.reload();
+  if (asks) {
+    await waitFor("the browser asks", () => chrome.seen.dialogs.length > dialogs);
+    await chrome.answerDialog(true);
+  }
+  await waitFor("the page loads again", () => chrome.seen.loads === 2);
+  assert.equal(chrome.seen.dialogs.length, dialogs + (asks ? 1 : 0));
+}
+
+function assertNoProblem(chrome) {
+  assert.deepEqual(chrome.seen.exceptions, []);
+  assert.deepEqual(chrome.seen.console.filter((line) => /\[gpui4s\]|panicked|WebPlatform::quit/.test(line)), []);
+}
+
+const testButtons = ["One", "Many", "Save", "Quit", "Quit now", "Panic"];
+
+/** Ends the work of `count` clicks on "Save". */
+async function finishSaves(chrome, count, succeeds) {
+  await waitFor(`${count} saves run`, async () => (await chrome.evaluate("gpui4sTest.countSaves()")) === count);
+  await chrome.evaluate(`gpui4sTest.finishSaves(${succeeds})`);
+}
+
+async function testCounter(chrome, { counterJS }) {
+  // The app marks no work, so it must never add the listener. The page keeps each name that it adds.
+  const before = `
+    globalThis.added = [];
+    const add = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (name, ...rest) {
+      added.push(name);
+      return add.call(this, name, ...rest);
+    };`;
+  const app = await openApp(chrome, counterJS, { labels: ["-", "+"], before });
+  await app.waitForTexts("Count: 0");
+  assert.equal(await chrome.evaluate("document.title"), "Counter");
+  assert.equal(await chrome.evaluate("crossOriginIsolated"), false, "the page must need no COOP and COEP headers");
+  await app.click("+");
+  await app.waitForTexts("Count: 1");
+  await app.saveScreenshot("counter");
+  for (let i = 0; i < 3; i++) await app.click("-");
+  await app.waitForTexts("Count: -2");
+  const added = await chrome.evaluate("added");
+  assert.ok(added.includes("pointerdown"), "the test must see the listeners that GPUI adds");
+  assert.ok(!added.includes("beforeunload"));
+  await reload(chrome, { asks: false });
+  assertNoProblem(chrome);
+}
+
+async function testWebGl(chrome, { counterJS }) {
+  const before = `Object.defineProperty(Navigator.prototype, "gpu", { value: undefined });`;
+  const app = await openApp(chrome, counterJS, { labels: ["-", "+"], before });
+  assert.ok(chrome.seen.console.some((line) => line.includes("Browser graphics initialized successfully with Gl")));
+  await app.click("+");
+  await app.waitForTexts("Count: 1");
+  assertNoProblem(chrome);
+}
+
+async function testEffects(chrome, { effectsJS }) {
+  const labels = ["Load", "Load and fail", "Click", "Save", "Save and fail", "Quit"];
+  const app = await openApp(chrome, effectsJS, { labels });
+  await app.click("Load");
+  await app.waitForTexts("Loading");
+  await app.click("Click");
+  await app.waitForTexts("Loading", "Clicks: 1");
+  await app.waitForTexts("Loaded: a text from a timer", "Clicks: 1");
+  await app.click("Load and fail");
+  await app.waitForTexts("Failed: no connection");
+  await app.click("Save");
+  await app.waitForTexts("Saving");
+  await leaveAndStay(chrome, chrome.reload);
+  await app.click("Quit");
+  const { quitNow, height } = await findPrompt(chrome);
+  await app.saveScreenshot("effects-question");
+  // With 1 line for the message and 1 for the detail, it has 135 pixels. The default detail needs several lines.
+  assert.ok(height > 160, `the question must show its whole text, but it has a height of ${height}`);
+  await chrome.click(quitNow);
+  await app.waitForEnd();
+  assert.equal(await app.asks(), 0);
+  assertNoProblem(chrome);
+}
+
+async function testResults(chrome, { webTestJS }) {
+  const app = await openApp(chrome, webTestJS, { labels: testButtons });
+  // The first command starts after `WindowOpened`, and `main` returned long before that.
+  await app.waitForTexts("Opened", "Results: 0");
+  await app.click("One");
+  await app.waitForTexts("Results: 1");
+  await app.click("Many");
+  await app.waitForTexts("Results: 201");
+  await app.saveScreenshot("test-app");
+  const korean = await findBoxes(chrome, await chrome.screenshot(), red);
+  // The strokes have different shapes. A font without the 2 syllables gives 2 equal empty boxes.
+  const shapes = new Set(korean.map(({ left, right, top, bottom, pixels }) => [right - left, bottom - top, pixels].join()));
+  assert.ok(shapes.size >= 4, `the Korean text must show, but its parts are ${JSON.stringify(korean)}`);
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+async function testBeforeUnload(chrome, { webTestJS }) {
+  const app = await openApp(chrome, webTestJS, { labels: testButtons });
+  await app.waitForTexts("Opened");
+  assert.equal(await app.asks(), 0);
+  await app.click("Save");
+  await waitFor("the page gets the listener", async () => (await app.asks()) === 1);
+  await app.click("Save");
+  await app.click("One");
+  await app.waitForTexts("Results: 1");
+  assert.equal(await app.asks(), 1);
+
+  await leaveAndStay(chrome, chrome.reload);
+  await leaveAndStay(chrome, chrome.closeTab);
+  await app.click("One");
+  await app.waitForTexts("Results: 2");
+  await finishSaves(chrome, 2, true);
+  await app.waitForTexts("Saves: saved, saved");
+  assert.equal(await app.asks(), 0);
+
+  // A failure ends the work too.
+  await app.click("Save");
+  await waitFor("the page gets the listener again", async () => (await app.asks()) === 1);
+  await finishSaves(chrome, 1, false);
+  await app.waitForTexts("Saves: the disk is full, saved, saved");
+  assert.equal(await app.asks(), 0);
+  assert.deepEqual(await app.errors(), []);
+  await reload(chrome, { asks: false });
+  assertNoProblem(chrome);
+
+  await openApp(chrome, webTestJS, { labels: testButtons }).then((again) => again.click("Save"));
+  await waitFor("the page gets the listener", async () => (await app.asks()) === 1);
+  await reload(chrome, { asks: true });
+}
+
+async function testQuit(chrome, { webTestJS }) {
+  const open = async () => {
+    const app = await openApp(chrome, webTestJS, { labels: testButtons });
+    await app.waitForTexts("Opened");
+    return app;
+  };
+  const end = async (app, savesLeft) => {
+    await app.waitForEnd();
+    assert.equal(await app.asks(), 0);
+    // Late results change nothing.
+    await finishSaves(chrome, savesLeft, true);
+    await chrome.nextFrames();
+    assert.deepEqual(await app.errors(), []);
+    assertNoProblem(chrome);
+  };
+
+  // `Cmd.quit` with no work ends the app at once.
+  let app = await open();
+  await app.click("Quit");
+  await end(app, 0);
+
+  // With work: "wait". The app draws behind the question, and a click does not reach it.
+  app = await open();
+  await app.click("Save");
+  await app.click("One");
+  await app.click("Quit");
+  const { wait } = await findPrompt(chrome);
+  await app.saveScreenshot("question");
+  await app.waitForTexts("Results: 1");
+  await app.click("One");
+  await app.click("Quit now");
+  await chrome.nextFrames();
+  await chrome.click(wait);
+  await waitFor("the question goes away", async () => !(await isPromptOpen(chrome)));
+  await app.click("Many");
+  await app.waitForTexts("Results: 201");
+  assert.equal(await app.asks(), 1);
+  // The app ends by itself after the work.
+  await finishSaves(chrome, 1, true);
+  await end(app, 0);
+
+  // With work: "quit now".
+  app = await open();
+  await app.click("Save");
+  await app.click("Quit");
+  await chrome.click((await findPrompt(chrome)).quitNow);
+  await end(app, 1);
+
+  // `Cmd.quitNow` asks nothing.
+  app = await open();
+  await app.click("Save");
+  await waitFor("the page gets the listener", async () => (await app.asks()) === 1);
+  await app.click("Quit now");
+  await end(app, 1);
+}
+
+async function testErrors(chrome, { webTestJS }) {
+  await openApp(chrome, `${webTestJS}?checks`);
+  const log = await waitFor("the page has the results", async () => {
+    const lines = await chrome.evaluate("globalThis.gpui4sTest?.log ?? []");
+    return lines.length >= 9 && lines;
+  });
+  assert.deepEqual(log, [
+    "apply: NotRunning",
+    "start: BatchRejected(reason = The node 9 does not exist)",
+    "start: OK",
+    "start: AlreadyStarted",
+    "apply: BatchRejected(reason = The node 9 does not exist)",
+    "apply: OK",
+    "panic: 1",
+    "apply: Panicked",
+    "start: Panicked",
+  ]);
+
+  // A panic while an app runs, and while the page asks.
+  const app = await openApp(chrome, webTestJS, { labels: testButtons });
+  await app.click("Save");
+  await waitFor("the page gets the listener", async () => (await app.asks()) === 1);
+  await app.click("Panic");
+  await waitFor("onError gets the panic", async () => (await app.errors()).length > 0);
+  assert.deepEqual(await app.errors(), ["The backend stopped a panic"]);
+  assert.equal(await app.asks(), 0);
+}
+
+async function testStartFailed(chrome, { webTestJS }) {
+  const firstError = async (app) => {
+    await waitFor("onError gets a problem", async () => (await app.errors()).length > 0);
+    // A second event would come soon after the first one.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const errors = await app.errors();
+    assert.equal(errors.length, 1, errors.join("\n"));
+    return errors[0];
+  };
+  const font = await openApp(chrome, `${webTestJS}?broken-font`);
+  assert.match(await firstError(font), /^The font did not load: /);
+
+  const noGraphics = `
+    Object.defineProperty(Navigator.prototype, "gpu", { value: undefined });
+    HTMLCanvasElement.prototype.getContext = () => null;`;
+  const graphics = await openApp(chrome, webTestJS, { before: noGraphics });
+  assert.match(await firstError(graphics), /^The window 1 did not open: browser graphics are unavailable/);
+}
+
+const tests = [
+  ["counter: the clicks change the window, and the page never asks before it closes", testCounter],
+  ["counter: it also works with WebGL2 in a browser without WebGPU", testWebGl],
+  ["effects: a Future changes the window, and the browser asks while Save runs", testEffects],
+  ["IO: each result of many effects changes the window, and Korean text shows", testResults],
+  ["the browser asks before the tab closes only while marked work runs, and the app continues", testBeforeUnload],
+  ["Cmd.quit, its question and Cmd.quitNow end the app", testQuit],
+  ["each wrong call and a Rust panic give a typed error", testErrors],
+  ["a browser without graphics and a broken font give StartFailed one time", testStartFailed],
+];
+
+const servers = await Promise.all(
+  Object.entries(folders).map(async ([app, folder]) => [app, await startServer(folder)]),
+);
+try {
+  const urls = Object.fromEntries(servers.map(([app, { origin }]) => [app, `${origin}/`]));
+  const results = await Promise.allSettled(
+    tests.map(async ([, run]) => {
+      const chrome = await startChrome();
+      try {
+        await run(chrome, urls);
+      } finally {
+        await chrome.close();
+      }
+    }),
+  );
+  results.forEach(({ status, reason }, index) => {
+    console.log(`${status === "fulfilled" ? "ok" : "FAILED"} [${output}] ${tests[index][0]}`);
+    if (reason) console.log(reason.stack);
+  });
+  process.exitCode = results.every(({ status }) => status === "fulfilled") ? 0 : 1;
+} finally {
+  servers.forEach(([, server]) => server.close());
+}

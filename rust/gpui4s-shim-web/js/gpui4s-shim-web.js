@@ -20,7 +20,12 @@ const catchPanic = (call) => (...args) => {
 };
 
 export default load;
+export const protocolVersion = shim.protocolVersion;
 export const setCallbacks = catchPanic(shim.setCallbacks);
 export const start = catchPanic(shim.start);
-// It exists only in a shim with the feature `test-support`.
+export const apply = catchPanic(shim.apply);
+export const lastError = shim.lastError;
+// These exist only in a shim with the feature `test-support`.
 export const testPanic = shim.testPanic && catchPanic(shim.testPanic);
+export const testBreakFont = shim.testBreakFont;
+export const testDrawnTexts = shim.testDrawnTexts;

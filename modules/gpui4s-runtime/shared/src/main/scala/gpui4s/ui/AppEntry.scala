@@ -22,22 +22,35 @@ trait AppEntry[F[*], Model, Msg] {
   def closeQuestion: CloseQuestion = CloseQuestion.default
 
   /** Gets each problem that occurs after the start, on the User Interface (UI) thread. Most of them do not end the app.
-    * It prints one line to the standard error stream. Override it to do something different.
+    * It prints one line to the standard error stream, which is the console of a browser. Override it to do something
+    * different.
     */
   def onError(error: RuntimeError): Unit = AppEntry.printError(error.message)
 
-  /** Gets the reason when the app does not start. After it, the process ends with the exit code 1.
+  /** Gets the reason when the app does not start. After it, a process on the desktop ends with the exit code 1.
     * It prints one line to the standard error stream. Override it to do something different, for example to end the
     * process with a different exit code.
+    *
+    * In a browser, the window opens after the start. When it cannot open, or when the browser has no graphics that GPUI
+    * can use, `onError` gets `RuntimeError.StartFailed`.
     */
   def onStartError(error: StartError): Unit = AppEntry.printError(error.message)
 
   /** Runs the app with a backend. On the desktop it returns when the app ends. */
   final private[gpui4s] def runWith(backend: Backend)(using UnsafeRun[F]): Either[StartError, Unit] =
-    Runtime.start(program, window, closeQuestion, backend)(onError).leftMap { error =>
-      val _ = Either.catchNonFatal(onStartError(error))
-      error
-    }
+    runWithLoaded(backend.asRight)
+
+  /** The same for a backend that must load first, and that did not load for a `Left`. */
+  final private[gpui4s] def runWithLoaded(
+    loaded: Either[BackendError, Backend]
+  )(using UnsafeRun[F]): Either[StartError, Unit] =
+    loaded
+      .leftMap(StartError.BackendFailed(_))
+      .flatMap(Runtime.start(program, window, closeQuestion, _)(onError))
+      .leftMap { error =>
+        val _ = Either.catchNonFatal(onStartError(error))
+        error
+      }
 }
 object AppEntry {
   private def printError(message: String): Unit = System.err.println(s"[gpui4s] $message")

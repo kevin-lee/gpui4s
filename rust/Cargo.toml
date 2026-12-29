@@ -13,6 +13,7 @@ publish = false
 # GPUI's docs say to upgrade its crates together, because 2 copies give 2 different `App` types.
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+gpui_platform_web = "=0.3.0"
 gpui4s-shim-core = { path = "gpui4s-shim-core" }
 # The `wasm-bindgen` tool must have the same version as this crate, so the version is exact.
 wasm-bindgen = "=0.2.130"

@@ -11,13 +11,16 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [features]
-# Adds the function `testPanic`, which the browser test calls.
-test-support = []
+# Adds the functions that the browser test calls.
+test-support = ["gpui4s-shim-core/drawn-texts"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+gpui.workspace = true
 gpui4s-shim-core.workspace = true
 # Without the default feature `multithreaded`, the web build of GPUI is single-threaded and
 # compiles with stable Rust.
 gpui_platform = { workspace = true, default-features = false }
+# `gpui_platform` has no function that selects the fallback fonts, and it does not export the errors.
+gpui_platform_web = { workspace = true, default-features = false }
 js-sys.workspace = true
 wasm-bindgen.workspace = true

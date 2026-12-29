@@ -1,20 +1,35 @@
 //! The functions that `wasm-bindgen` exports to JavaScript.
 
-use std::borrow::Cow;
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui4s_shim_core::{self as shim_core, FrontEnd, OnClick};
+use gpui::ApplicationHandle;
+use gpui4s_shim_core::app::Shim;
+use gpui4s_shim_core::protocol::{PROTOCOL_VERSION, StartFailure, WindowId};
+use gpui4s_shim_core::{self as shim_core};
 use js_sys::{Function, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 use crate::boundary::{Boundary, Status};
+use crate::platform::{self, Font, StartProblem};
 
-/// GPUI has no font in a browser. It maps its default font to the family "IBM Plex Sans".
-/// The license of the font is in `fonts/OFL.txt`.
-static FONT: &[u8] = include_bytes!("../fonts/IBMPlexSans-Regular.ttf");
+/// The app of the page.
+struct Running {
+    shim: Rc<Shim>,
+    /// GPUI ends when nobody has it.
+    _gpui: ApplicationHandle,
+}
 
 thread_local! {
     static BOUNDARY: Boundary<Function> = const { Boundary::new() };
+    static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
+    static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+#[wasm_bindgen(module = "/js/before-unload.js")]
+extern "C" {
+    #[wasm_bindgen(js_name = askBeforeUnload)]
+    fn ask_before_unload(asks: bool);
 }
 
 /// Prepares the panic hook and the logger. The generated JavaScript calls it one time, when it
@@ -28,6 +43,8 @@ pub fn prepare() {
     std::panic::set_hook(Box::new(move |info| {
         write_to_console(info);
         BOUNDARY.with(Boundary::mark_panicked);
+        // No later call can take the question away.
+        ask_before_unload(false);
     }));
 }
 
@@ -37,19 +54,39 @@ fn guard(body: impl FnOnce(&Boundary<Function>) -> Result<(), Status>) -> i32 {
     BOUNDARY.with(|boundary| boundary.call(|| body(boundary)))
 }
 
-/// Makes the function that tells Scala about a click on the fixed element.
-fn click_sender(on_event: Function) -> OnClick {
-    Rc::new(move || {
-        shim_core::log("click on the fixed element: calling on_event");
-        // The spike has no protocol yet, so the batch is always empty.
-        match on_event.call1(&JsValue::NULL, &Uint8Array::new_with_length(0)) {
-            Ok(_) => shim_core::log("on_event returned"),
-            Err(error) => shim_core::log(&format!("on_event threw an exception: {error:?}")),
-        }
-    })
+fn apply_to(shim: &Shim, batch: &[u8]) -> Result<(), Status> {
+    shim.apply(batch).map_err(|error| {
+        LAST_ERROR.set(error.to_string());
+        Status::BatchRejected
+    })?;
+    ask_before_unload(shim.asks_before_close());
+    Ok(())
 }
 
-/// Stores the callback. Call it before `start`.
+fn new_shim(on_event: Function) -> Rc<Shim> {
+    Shim::new(
+        Rc::new(move |batch: &[u8]| {
+            // The array is a copy, because the memory of the shim can move.
+            if let Err(error) = on_event.call1(&JsValue::NULL, &Uint8Array::from(batch)) {
+                shim_core::warn(&format!("The event callback threw an exception: {error:?}"));
+            }
+        }),
+        // Scala does not wake the shim here.
+        Rc::new(|| {}),
+        // The page owns the event loop, so there is no loop to end.
+        Rc::new(|_cx| ask_before_unload(false)),
+        // No other part of a browser can ask the app to end.
+        Rc::new(|_ends| {}),
+    )
+}
+
+/// The version of the protocol.
+#[wasm_bindgen(js_name = protocolVersion)]
+pub fn protocol_version() -> u32 {
+    PROTOCOL_VERSION
+}
+
+/// Stores the callback for a batch of events. Call it before `start`.
 ///
 /// Returns the status of an invalid argument when `on_event` is not a function.
 #[wasm_bindgen(js_name = setCallbacks)]
@@ -57,35 +94,105 @@ pub fn set_callbacks(on_event: JsValue) -> i32 {
     guard(|boundary| boundary.set_on_event(on_event.dyn_into::<Function>().ok()))
 }
 
-/// Starts GPUI with one window, which is a canvas that fills the page, and returns at once.
+/// Starts GPUI with the first batch of commands, and returns at once. The window is a canvas that
+/// GPUI adds to the body of the page and that has the size of the body.
 ///
-/// The status 0 means that the start began. An error that occurs later goes to the browser
-/// console. The spike does not read `config`.
+/// The status 0 means that the start began. Then the event `WindowOpened` or `StartFailed` comes. No
+/// event comes when the browser never answers the request for its graphics.
 #[wasm_bindgen]
-pub fn start(_config: &[u8]) -> i32 {
+pub fn start(config: &[u8]) -> i32 {
     guard(|boundary| {
-        let on_event = boundary.begin_start()?;
-        shim_core::log("start: begin");
-        shim_core::start(
-            gpui_platform::single_threaded_web(),
-            FrontEnd {
-                fonts: vec![Cow::Borrowed(FONT)],
-                on_click: click_sender(on_event),
-                // The page owns the event loop, so there is no loop to end.
-                on_app_end: Rc::new(|_cx| {}),
-                // `shim_core` writes the failure to the browser console. The spike has no event
-                // that can tell Scala about it.
-                on_failure: Rc::new(|_error| {}),
+        let shim = new_shim(boundary.on_event()?);
+        apply_to(&shim, config)?;
+        boundary.mark_started();
+        let gpui = platform::start(
+            font(),
+            {
+                let shim = shim.clone();
+                move |cx| shim.launch(cx)
+            },
+            {
+                let shim = shim.clone();
+                move |problem, cx| shim.start_failed(start_failure(problem), cx)
             },
         );
-        shim_core::log("start: Application::run returned");
+        RUNNING.set(Some(Running { shim, _gpui: gpui }));
         Ok(())
     })
 }
 
-/// Panics inside the shim, so that the browser test can see what the caller gets.
+/// The protocol has no own reason for the graphics. Without them no window opens, and the first
+/// version of gpui4s has only the window 1.
+fn start_failure(problem: StartProblem) -> StartFailure {
+    match problem {
+        StartProblem::NoGraphics(message) => StartFailure::WindowNotOpened {
+            id: WindowId(1),
+            message,
+        },
+        StartProblem::FontNotLoaded(message) => StartFailure::FontNotLoaded { message },
+    }
+}
+
+fn running() -> Option<Rc<Shim>> {
+    RUNNING.with_borrow(|running| running.as_ref().map(|running| running.shim.clone()))
+}
+
+/// Applies a batch of commands to the app. A batch with an error changes nothing. The window changes
+/// soon after this call, or when the current event callback returns.
+#[wasm_bindgen]
+pub fn apply(batch: &[u8]) -> i32 {
+    guard(|_boundary| {
+        let shim = running().ok_or(Status::NotRunning)?;
+        apply_to(&shim, batch)?;
+        shim.show_soon();
+        Ok(())
+    })
+}
+
+/// The reason of the last batch that the shim rejected.
+#[wasm_bindgen(js_name = lastError)]
+pub fn last_error() -> String {
+    LAST_ERROR.with_borrow(Clone::clone)
+}
+
+#[cfg(not(feature = "test-support"))]
+fn font() -> Font {
+    Font::EMBEDDED
+}
+
 #[cfg(feature = "test-support")]
-#[wasm_bindgen(js_name = testPanic)]
-pub fn test_panic() -> i32 {
-    guard(|_boundary| panic!("testPanic: this panic is the test of the error rule"))
+use test_functions::font;
+
+/// The functions of the browser test.
+#[cfg(feature = "test-support")]
+mod test_functions {
+    use std::cell::Cell;
+
+    use super::*;
+
+    thread_local! {
+        static FONT: Cell<Font> = const { Cell::new(Font::EMBEDDED) };
+    }
+
+    pub fn font() -> Font {
+        FONT.get()
+    }
+
+    /// Panics inside the shim, so that the browser test can see what the caller gets.
+    #[wasm_bindgen(js_name = testPanic)]
+    pub fn test_panic() -> i32 {
+        guard(|_boundary| panic!("testPanic: this panic is the test of the error rule"))
+    }
+
+    /// The next `start` gets a font that is not valid.
+    #[wasm_bindgen(js_name = testBreakFont)]
+    pub fn test_break_font() {
+        FONT.set(Font::BROKEN);
+    }
+
+    /// The texts of the last frame, from the root down.
+    #[wasm_bindgen(js_name = testDrawnTexts)]
+    pub fn test_drawn_texts() -> Vec<String> {
+        running().map_or(Vec::new(), |shim| shim.drawn_texts())
+    }
 }

@@ -24,7 +24,7 @@ use gpui::{
 };
 
 use crate::OnAppEnd;
-use crate::element::{ClickHandlers, Drawn, MAX_DRAWN_LEVELS, build, click_event};
+use crate::element::{ClickHandlers, Drawn, InputLayer, MAX_DRAWN_LEVELS, build_root, click_event};
 use crate::protocol::{Event, NodeId, StartFailure, WindowId, encode_events};
 use crate::tree::{BatchError, RetainedTree, WindowTask};
 use crate::wake::WakeSignal;
@@ -74,7 +74,7 @@ struct State {
     /// Calls GPUI from [`Shim::should_terminate`], where the platform gives no context.
     gpui: Option<AsyncApp>,
     failure: Option<StartFailure>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "drawn-texts"))]
     drawn_texts: Vec<String>,
     #[cfg(any(test, feature = "test-support"))]
     wake_count: u32,
@@ -118,6 +118,45 @@ impl Shim {
         state.redraw |= changes.redraw;
         state.tasks.extend(changes.tasks);
         Ok(())
+    }
+
+    /// Shows soon what Scala changed outside a callback. The front end calls it after
+    /// [`Shim::apply`] when Scala does not wait for a callback, as in a browser.
+    ///
+    /// It does nothing before [`Shim::launch`], which shows the first tree. Inside a callback it is
+    /// not necessary, and the task then finds nothing to do.
+    pub fn show_soon(self: &Rc<Self>) {
+        let gpui = {
+            let state = self.state.borrow();
+            let changed = state.redraw || !state.tasks.is_empty();
+            state.gpui.clone().filter(|_| changed)
+        };
+        if let Some(gpui) = gpui {
+            let shim = self.clone();
+            gpui.spawn(async move |cx| cx.update(|cx| shim.after_callback(cx)))
+                .detach();
+        }
+    }
+
+    /// If a person must answer the question before the app closes.
+    pub fn asks_before_close(&self) -> bool {
+        let state = self.state.borrow();
+        !state.ended && !state.tree.has_quit() && state.tree.close_question().is_some()
+    }
+
+    /// Tells Scala that the app has nothing to show, and ends the app. The front end calls it in
+    /// place of [`Shim::launch`] when its platform cannot start the app.
+    pub fn start_failed(self: &Rc<Self>, failure: StartFailure, cx: &mut App) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.failure = Some(failure.clone());
+            if state.gpui.is_none() {
+                // The app was not launched, so the windows of the first batch must not open now.
+                state.tasks.clear();
+            }
+        }
+        self.send(Event::StartFailed { failure }, cx);
+        self.end_later(cx);
     }
 
     /// Other threads use it to wake this app. The front end must call `WakeSignal::end` before the
@@ -282,10 +321,15 @@ impl Shim {
 
     /// `answer` is the place of the button. It is `None` when the window went away with the question.
     fn answered(self: &Rc<Self>, answer: Option<usize>, cx: &mut App) {
-        self.state.borrow_mut().asking = false;
+        {
+            let mut state = self.state.borrow_mut();
+            state.asking = false;
+            // The layer behind a question that GPUI drew must go away.
+            state.redraw = true;
+        }
         let terminating = self.state.borrow().terminating;
         match answer {
-            None => {}
+            None => self.after_callback(cx),
             Some(QUIT_NOW) if terminating => self.reply_to_terminate(true, cx),
             Some(QUIT_NOW) => close(self.handles(|_| true), cx),
             // The work ended while the question was open.
@@ -410,10 +454,7 @@ impl Shim {
     }
 
     fn window_failed(self: &Rc<Self>, id: WindowId, message: String, cx: &mut App) {
-        let failure = StartFailure::WindowNotOpened { id, message };
-        self.state.borrow_mut().failure = Some(failure.clone());
-        self.send(Event::StartFailed { failure }, cx);
-        self.end_later(cx);
+        self.start_failed(StartFailure::WindowNotOpened { id, message }, cx);
     }
 
     fn window_closed(self: &Rc<Self>, id: gpui::WindowId, cx: &mut App) {
@@ -469,7 +510,7 @@ impl Shim {
     }
 
     /// The texts of the last frame. So a test sees that the window was drawn again.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "drawn-texts"))]
     pub fn drawn_texts(&self) -> Vec<String> {
         self.state.borrow().drawn_texts.clone()
     }
@@ -511,14 +552,17 @@ struct RootView {
 }
 
 impl Render for RootView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let mut drawn = Drawn::default();
+        // A dialog of the platform stops the input of the window. GPUI's own question does not.
+        let layer = window
+            .has_active_prompt()
+            .then(|| InputLayer::new(window.viewport_size()));
         let root = {
             let state = self.shim.state.borrow();
-            state
-                .tree
-                .window(self.window)
-                .and_then(|window| build(&state.tree, window.root, 1, &self.shim, &mut drawn))
+            state.tree.window(self.window).and_then(|window| {
+                build_root(&state.tree, window.root, layer, &self.shim, &mut drawn)
+            })
         };
         if drawn.too_deep && !self.too_deep {
             crate::warn(&format!(
@@ -528,7 +572,7 @@ impl Render for RootView {
             ));
         }
         self.too_deep = drawn.too_deep;
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, feature = "drawn-texts"))]
         {
             self.shim.state.borrow_mut().drawn_texts = drawn.texts;
         }

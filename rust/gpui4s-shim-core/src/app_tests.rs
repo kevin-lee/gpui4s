@@ -1002,3 +1002,146 @@ fn the_process_can_end_when_the_window_cannot_show_the_question() {
     assert!(!scala.shim.state.borrow().terminating);
     app.end();
 }
+
+#[test]
+fn a_batch_outside_a_callback_shows_after_show_soon() {
+    let scala = Scala::new(&button_app(), no_reaction);
+    // The app has no GPUI context yet, and the launch shows the change.
+    scala.shim.show_soon();
+    let app = TestApp::launch(&scala.shim);
+
+    scala
+        .shim
+        .apply(&encode_commands(&[
+            text(2, "after"),
+            Command::SetWindowTitle {
+                id: WindowId(1),
+                title: "new title".to_owned(),
+            },
+        ]))
+        .expect("the commands are valid");
+    app.update(|_cx| {});
+    assert_eq!(scala.shim.drawn_texts(), ["before"]);
+
+    scala.shim.show_soon();
+    app.update(|_cx| {});
+
+    assert_eq!(scala.shim.drawn_texts(), ["after"]);
+    assert_eq!(app.title(), Some("new title".to_owned()));
+    app.end();
+}
+
+#[test]
+fn quit_outside_a_callback_ends_the_app_after_show_soon() {
+    let scala = Scala::new(&button_app(), no_reaction);
+    let app = TestApp::launch(&scala.shim);
+
+    scala
+        .shim
+        .apply(&encode_commands(&[Command::Quit]))
+        .expect("the command is valid");
+    scala.shim.show_soon();
+    app.update(|_cx| {});
+
+    assert_eq!(scala.events(), [OPENED, CLOSED]);
+    assert_eq!(scala.ends.get(), 1);
+    app.end();
+}
+
+#[test]
+fn the_app_asks_before_a_close_only_while_a_question_is_set_and_the_app_runs() {
+    let (scala, app) = working_app(no_reaction);
+    assert!(scala.shim.asks_before_close());
+
+    send(&scala, &app, &[Command::ClearCloseQuestion]);
+    assert!(!scala.shim.asks_before_close());
+
+    send(&scala, &app, &[set_question()]);
+    assert!(scala.shim.asks_before_close());
+    // The window is still open directly after this batch.
+    scala
+        .shim
+        .apply(&encode_commands(&[Command::Quit]))
+        .expect("the command is valid");
+    assert!(!scala.shim.asks_before_close());
+    app.end();
+}
+
+#[test]
+fn an_app_does_not_ask_before_a_close_after_quit_now() {
+    let (scala, app) = working_app(no_reaction);
+
+    app.close_window();
+    assert!(app.answer("quit"));
+
+    assert_eq!(scala.ends.get(), 1);
+    assert!(!scala.shim.asks_before_close());
+    app.end();
+}
+
+/// The place of the button 3 in the window of `button_app`, with a question that GPUI draws.
+fn app_with_drawn_question() -> (Scala, TestApp, f32, f32) {
+    let (scala, app) = working_app(no_reaction);
+    app.draw_questions_in_the_window();
+    let (x, y, _, _) = app.bounds(NodeId(3)).expect("the button shows");
+    app.click_at(x + 2.0, y + 2.0);
+    assert_eq!(
+        scala.events().len(),
+        2,
+        "the button works before the question"
+    );
+    app.close_window();
+    assert!(app.draws_a_question());
+    (scala, app, x + 2.0, y + 2.0)
+}
+
+#[test]
+fn a_click_beside_a_drawn_question_does_not_reach_the_app() {
+    let (scala, app, x, y) = app_with_drawn_question();
+
+    app.click_at(x, y);
+
+    assert_eq!(scala.events().len(), 2);
+    assert!(app.draws_a_question());
+    // The app still changes behind the question.
+    send(&scala, &app, &[text(2, "behind")]);
+    assert_eq!(scala.shim.drawn_texts(), ["behind"]);
+    app.end();
+}
+
+#[test]
+fn the_layer_of_a_drawn_question_changes_no_layout_and_goes_away_with_it() {
+    let (scala, app, x, y) = app_with_drawn_question();
+    let with_question = app.bounds(NodeId(3));
+    assert_eq!(app.bounds(NodeId(1)), Some((0.0, 0.0, 300.0, 200.0)));
+
+    // The first button, "wait", is in the middle of the window.
+    app.click_at(150.0, 105.0);
+
+    assert!(!app.draws_a_question());
+    assert_eq!(scala.events().last(), Some(&Event::CloseDelayed));
+    assert_eq!(app.bounds(NodeId(3)), with_question);
+    app.click_at(x, y);
+    assert_eq!(scala.events().len(), 4, "the button works again");
+    app.end();
+}
+
+#[gpui::test]
+fn a_failed_start_sends_the_reason_and_ends_the_app(cx: &mut gpui::TestAppContext) {
+    let scala = Scala::new(&button_app(), no_reaction);
+    let failure = StartFailure::FontNotLoaded {
+        message: "not a font".to_owned(),
+    };
+
+    cx.update(|cx| scala.shim.start_failed(failure.clone(), cx));
+    cx.run_until_parked();
+
+    assert_eq!(
+        scala.events(),
+        [Event::StartFailed {
+            failure: failure.clone()
+        }]
+    );
+    assert_eq!(scala.shim.failure(), Some(failure));
+    assert_eq!(scala.ends.get(), 1);
+}

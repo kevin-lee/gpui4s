@@ -2002,8 +2002,10 @@ dependencies = [
 name = "gpui4s-shim-web"
 version = "0.1.0"
 dependencies = [
+ "gpui",
  "gpui4s-shim-core",
  "gpui_platform",
+ "gpui_platform_web",
  "js-sys",
  "wasm-bindgen",
 ]
