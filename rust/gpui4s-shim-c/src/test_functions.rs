@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use gpui::Modifiers;
+use gpui4s_shim_core::app::Terminate;
 use gpui4s_shim_core::protocol::NodeId;
 use gpui4s_shim_core::test_support::TestApp;
 
@@ -17,6 +18,8 @@ use super::*;
 thread_local! {
     static TEST_APP: RefCell<Option<TestApp>> = const { RefCell::new(None) };
     static ENDED: Cell<bool> = const { Cell::new(false) };
+    /// What the shim answered after `Terminate::Later`.
+    static TERMINATE_REPLY: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// Takes the app out of its cell, because Scala can call the shim during `body`.
@@ -47,7 +50,12 @@ pub unsafe extern "C" fn g4s_test_start(config: *const u8, len: usize) -> i32 {
         // SAFETY: the caller promises it.
         let config = unsafe { bytes_of(config, len) }?;
         ENDED.set(false);
-        let shim = new_shim(config, Rc::new(|_cx| ENDED.set(true)))?;
+        TERMINATE_REPLY.set(None);
+        let shim = new_shim(
+            config,
+            Rc::new(|_cx| ENDED.set(true)),
+            Rc::new(|ends| TERMINATE_REPLY.set(Some(ends))),
+        )?;
         set_running(&shim);
         TEST_APP.set(Some(TestApp::launch(&shim)));
         Ok(())
@@ -61,13 +69,69 @@ pub extern "C" fn g4s_test_click(node: u64) -> i32 {
     guard(|| found(with_app(|app| app.click(NodeId(node), Modifiers::none()))?))
 }
 
-/// Closes the first window, as a person does.
+/// Clicks the close button of the first window, as a person does.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when the window stays open, or when no window is open.
 #[unsafe(no_mangle)]
 pub extern "C" fn g4s_test_close_window() -> i32 {
     guard(|| found(with_app(|app| app.close_window())?))
 }
 
-/// Does what GPUI does before the process ends, for example for a quit from the Dock.
+/// Copies the message of the open question, and returns the full length. It is 0 when no question is
+/// open.
+///
+/// # Safety
+///
+/// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_question(buffer: *mut u8, capacity: usize) -> usize {
+    let message = with_app(|app| app.question())
+        .ok()
+        .flatten()
+        .map_or(String::new(), |(message, _detail)| message);
+    // SAFETY: the caller promises it.
+    unsafe { copy_out(message.as_bytes(), buffer, capacity) }
+}
+
+/// Selects the button with this label in the question. After a quit from the Dock, it then does what
+/// AppKit does with the answer.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no question is open.
+///
+/// # Safety
+///
+/// `label` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_answer(label: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let label = unsafe { bytes_of(label, len) }?;
+        let label = std::str::from_utf8(label).map_err(|_| Status::InvalidArgument)?;
+        found(with_app(|app| {
+            let answered = app.answer(label);
+            if TERMINATE_REPLY.take() == Some(true) {
+                app.quit();
+            }
+            answered
+        })?)
+    })
+}
+
+/// Does what AppKit does for a quit from the Dock: it asks the shim, and ends the app when the shim
+/// agrees. Returns `G4S_ERR_INVALID_ARGUMENT` when the shim wants to answer later.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_dock_quit() -> i32 {
+    guard(|| {
+        let shim = SHIM.with_borrow(Clone::clone).ok_or(Status::NotRunning)?;
+        found(with_app(|app| {
+            let ends = shim.should_terminate() == Terminate::Now;
+            if ends {
+                app.quit();
+            }
+            ends
+        })?)
+    })
+}
+
+/// Does what GPUI does before the process ends.
 #[unsafe(no_mangle)]
 pub extern "C" fn g4s_test_quit() -> i32 {
     guard(|| with_app(|app| app.quit()))

@@ -21,11 +21,12 @@ use std::panic::{self, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gpui4s_shim_core::app::Shim;
+use gpui4s_shim_core::app::{OnTerminateReply, Shim};
 use gpui4s_shim_core::protocol::PROTOCOL_VERSION;
 use gpui4s_shim_core::wake::WakeSignal;
 use gpui4s_shim_core::{self as shim_core, OnAppEnd};
 
+mod terminate;
 #[cfg(any(test, feature = "test-support"))]
 mod test_functions;
 #[cfg(any(test, feature = "test-support"))]
@@ -181,7 +182,11 @@ fn apply_to(shim: &Shim, batch: &[u8]) -> Result<(), Status> {
 }
 
 /// Makes the app of the calling thread from the first batch of commands.
-fn new_shim(config: &[u8], on_app_end: OnAppEnd) -> Result<Rc<Shim>, Status> {
+fn new_shim(
+    config: &[u8],
+    on_app_end: OnAppEnd,
+    on_terminate_reply: OnTerminateReply,
+) -> Result<Rc<Shim>, Status> {
     let Callbacks { on_event, on_wake } = CALLBACKS.get().ok_or(Status::CallbacksNotSet)?;
     let shim = Shim::new(
         Rc::new(move |batch: &[u8]| {
@@ -195,6 +200,7 @@ fn new_shim(config: &[u8], on_app_end: OnAppEnd) -> Result<Rc<Shim>, Status> {
             unsafe { on_wake() };
         }),
         on_app_end,
+        on_terminate_reply,
     );
     apply_to(&shim, config)?;
     Ok(shim)
@@ -271,7 +277,7 @@ pub extern "C" fn g4s_wake() {
 ///
 /// It returns after the last window closed and after the command `Quit`. For a quit from the Dock,
 /// from a menu or by a logout, macOS ends the process inside this function. The shim sends
-/// `WindowClosed` before that.
+/// `WindowClosed` before that. While a close question is set, a person gets it first.
 ///
 /// Call it on the main thread of the process. On another thread, GPUI panics on macOS, and this
 /// function returns `G4S_ERR_PANIC`.
@@ -287,9 +293,10 @@ pub unsafe extern "C" fn g4s_run(config: *const u8, len: usize) -> i32 {
         if STARTED.get() {
             return Err(Status::AlreadyStarted);
         }
-        let shim = new_shim(config, end_event_loop())?;
+        let shim = new_shim(config, end_event_loop(), terminate::reply())?;
         STARTED.set(true);
         let _running = Running::start(&shim);
+        terminate::install();
         gpui_platform::application().run({
             let shim = shim.clone();
             move |cx| shim.launch(cx)

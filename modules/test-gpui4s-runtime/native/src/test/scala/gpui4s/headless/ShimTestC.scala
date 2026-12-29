@@ -32,11 +32,26 @@ object ShimTestC {
   @blocking
   def click(node: CLongLong): CInt = extern
 
+  /** Clicks the close button. It gives an error when the window stays open. */
   @name("g4s_test_close_window")
   @blocking
   def closeWindow(): CInt = extern
 
-  /** Does what GPUI does before the process ends, for example for a quit from the Dock. */
+  /** The message of the open question. It is empty when no question is open. */
+  @name("g4s_test_question")
+  def question(buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  /** Selects the button with this label in the question. */
+  @name("g4s_test_answer")
+  @blocking
+  def answer(label: Ptr[Byte], len: CSize): CInt = extern
+
+  /** Does what AppKit does for a quit from the Dock. It gives an error when the shim wants to answer later. */
+  @name("g4s_test_dock_quit")
+  @blocking
+  def dockQuit(): CInt = extern
+
+  /** Does what GPUI does before the process ends. */
   @name("g4s_test_quit")
   @blocking
   def quit(): CInt = extern

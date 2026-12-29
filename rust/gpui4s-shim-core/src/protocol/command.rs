@@ -70,6 +70,16 @@ pub struct WindowOptions {
     pub height: Pixels,
 }
 
+/// The question that a person gets before the app closes while work is not done, with the labels of
+/// its 2 buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseQuestion {
+    pub message: String,
+    pub detail: String,
+    pub wait_label: String,
+    pub quit_label: String,
+}
+
 /// A message from Scala to the shim.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -127,7 +137,16 @@ pub enum Command {
         id: WindowId,
         title: String,
     },
+    /// Ends the app at once, also while a question is set.
     Quit,
+    /// From now on, a close shows this question. It replaces an earlier one.
+    SetCloseQuestion {
+        question: CloseQuestion,
+    },
+    /// From now on, a close shows no question.
+    ClearCloseQuestion,
+    /// Shows the question now, as a click on the close button does. It needs a question.
+    AskBeforeQuit,
 }
 
 /// The operation codes of the commands.
@@ -145,6 +164,9 @@ pub(super) mod code {
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
     pub const QUIT: u16 = 0x0030;
+    pub const SET_CLOSE_QUESTION: u16 = 0x0031;
+    pub const CLEAR_CLOSE_QUESTION: u16 = 0x0032;
+    pub const ASK_BEFORE_QUIT: u16 = 0x0033;
 }
 
 impl Command {
@@ -209,6 +231,16 @@ impl Command {
                 title: reader.string()?,
             },
             code::QUIT => Command::Quit,
+            code::SET_CLOSE_QUESTION => Command::SetCloseQuestion {
+                question: CloseQuestion {
+                    message: reader.string()?,
+                    detail: reader.string()?,
+                    wait_label: reader.string()?,
+                    quit_label: reader.string()?,
+                },
+            },
+            code::CLEAR_CLOSE_QUESTION => Command::ClearCloseQuestion,
+            code::ASK_BEFORE_QUIT => Command::AskBeforeQuit,
             _ => return Ok(None),
         };
         Ok(Some(command))

@@ -5,5 +5,5 @@ package gpui4s.ui
  */
 
 export gpui4s.core.{button, div, memo, px, rems, text}
-export gpui4s.core.{Cmd, Program, Sub, WindowOptions}
+export gpui4s.core.{CloseQuestion, Cmd, Program, Sub, WindowOptions}
 export gpui4s.core.{ClickEvent, Color, Element, Fraction, Key, Pixels, Rems, Style}

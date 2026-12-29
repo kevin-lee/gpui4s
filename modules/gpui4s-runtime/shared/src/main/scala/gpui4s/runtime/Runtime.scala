@@ -5,7 +5,7 @@ import cats.syntax.all.*
 import gpui4s.core.*
 import gpui4s.protocol.*
 
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.annotation.tailrec
 import scala.collection.immutable.Queue
 
@@ -25,8 +25,10 @@ object Runtime {
     *
     * The app handles no more messages after its window is closed, after `Cmd.quit`, after the backend rejects a batch
     * of commands, and after a failed start. It then ignores the results and the failures of the effects that still
-    * run, and it does not wait for them.
+    * run, and it does not wait for them. While an effect with `askBeforeClose` runs, a person gets `closeQuestion`
+    * before the app ends. After the answer "wait", the app ends when no such effect is left.
     *
+    * @param closeQuestion the text of that question
     * @param onError gets each problem that occurs after the start, on the User Interface (UI) thread. It gets the
     *                duplicate keys of the first view before the backend starts. A failed start that
     *                the backend reports with an event goes to `onError` too, because on the web this function can
@@ -35,6 +37,7 @@ object Runtime {
   def start[F[*]: UnsafeRun, Model, Msg](
     program: Program[F, Model, Msg],
     window: WindowOptions,
+    closeQuestion: CloseQuestion,
     backend: Backend,
   )(onError: RuntimeError => Unit): Either[StartError, Unit] =
     for {
@@ -45,7 +48,7 @@ object Runtime {
                 )
       first  <- Loop.start(program, window).leftMap(StartError.ViewFailed(_))
       result <- {
-        val runner  = new Runner(program, backend, onError, new AtomicReference(first.state))
+        val runner  = new Runner(program, closeQuestion, backend, onError, new AtomicReference(first.state))
         // On the desktop, `backend.start` returns when the app ends.
         runner.report(first.errors)
         val started =
@@ -72,6 +75,7 @@ object Runtime {
     */
   final private class Runner[F[*]: UnsafeRun, Model, Msg](
     program: Program[F, Model, Msg],
+    closeQuestion: CloseQuestion,
     backend: Backend,
     onError: RuntimeError => Unit,
     state: AtomicReference[LoopState[Model, Msg]],
@@ -99,9 +103,10 @@ object Runtime {
     /** Each thread can call it. The put comes before the wake, so the UI thread sees the result after the wake.
       * An effect that is done during a pass on the UI thread needs no wake, because `drain` reads `inbox` again.
       */
-    private def putResult(result: Inbound[Msg]): Unit = phase match {
+    private def putResult(result: Inbound[Msg], work: Option[WorkId]): Unit = phase match {
       case Phase.Starting | Phase.Running =>
-        put(result)
+        // One change of the queue, so the same pass handles both.
+        val _ = inbox.updateAndGet(_.enqueue(result).enqueueAll(work.toList.map(Inbound.WorkDone(_))))
         if (isInPass) () else backend.wake()
       case Phase.Ended(_) => ()
     }
@@ -110,22 +115,33 @@ object Runtime {
 
     @tailrec
     private def drain(): Unit =
-      if (inbox.get.nonEmpty && passThread.get.isEmpty) {
-        passThread.set(Thread.currentThread().some)
-        pass()
-        passThread.set(none)
-        drain()
+      if (passThread.get.isEmpty) {
+        if (inbox.get.nonEmpty) {
+          passThread.set(Thread.currentThread().some)
+          pass()
+          passThread.set(none)
+          drain()
+        } else {
+          settle()
+        }
       } else {
         ()
       }
 
+    private def settle(): Unit = {
+      val (next, commands) = Loop.settle(state.get, closeQuestion)
+      state.set(next)
+      send(commands)
+    }
+
     private def pass(): Unit = {
-      val inbound = inbox.getAndSet(Queue.empty)
-      val step    = Loop.pass(program, state.get, inbound.toList)
-      state.set(step.state)
+      val inbound         = inbox.getAndSet(Queue.empty)
+      val step            = Loop.pass(program, state.get, inbound.toList)
+      val (work, actions) = step.state.work.register(step.cmd)
+      state.set(step.state.copy(work = work))
       report(step.errors)
       send(step.commands)
-      step.cmd.actions.iterator.foreach(run)
+      actions.foreach { case (action, id) => run(action, id) }
     }
 
     private def send(commands: List[Command]): Unit =
@@ -143,21 +159,46 @@ object Runtime {
     private def end(reason: EndReason): Unit =
       state.set(state.get.copy(phase = Phase.Ended(reason)))
 
-    private def run(action: Cmd.Action[F, Msg]): Unit = action match {
-      case Cmd.Action.Effect(effect) =>
-        UnsafeRun[F].unsafeRunAsync(effect()) {
-          case Right(msg) => putResult(Inbound.EffectDone(() => msg))
-          case Left(cause) => putResult(Inbound.EffectFailed(cause))
+    private def run(action: Cmd.Action[F, Msg], work: Option[WorkId]): Unit = action match {
+      case Cmd.Action.Effect(effect, _) =>
+        start(effect, work) {
+          case Right(msg) => Inbound.EffectDone(() => msg)
+          case Left(cause) => Inbound.EffectFailed(cause)
         }
-      case Cmd.Action.Attempt(effect, toMsg) =>
-        UnsafeRun[F].unsafeRunAsync(effect())(result => putResult(Inbound.EffectDone(() => toMsg(result))))
+      case Cmd.Action.Attempt(effect, toMsg, _) =>
+        start(effect, work)(result => Inbound.EffectDone(() => toMsg(result)))
       case Cmd.Action.Quit() =>
-        phase match {
-          case Phase.Starting | Phase.Running =>
-            end(EndReason.Quit)
-            send(List(Command.Quit))
-          case Phase.Ended(_) => ()
+        // `settle` asks the person, or quits when the work is done at once.
+        if (state.get.work.isRunning) {
+          state.updateAndGet(state => state.copy(work = state.work.copy(quit = MarkedWork.Quit.Requested)))
+          ()
+        } else {
+          quitNow()
         }
+      case Cmd.Action.QuitNow() => quitNow()
+    }
+
+    /** Only the first result counts, also when an instance breaks its rules: when it calls `onDone` again, or throws.
+      * So each effect is done one time.
+      */
+    private def start[A](effect: () => F[A], work: Option[WorkId])(
+      toInbound: Either[Throwable, A] => Inbound[Msg]
+    ): Unit = {
+      val isDone                                     = new AtomicBoolean(false)
+      def onDone(result: Either[Throwable, A]): Unit =
+        if (isDone.compareAndSet(false, true)) putResult(toInbound(result), work) else ()
+
+      Either.catchNonFatal(UnsafeRun[F].unsafeRunAsync(effect())(onDone)) match {
+        case Right(()) => ()
+        case Left(cause) => onDone(cause.asLeft)
+      }
+    }
+
+    private def quitNow(): Unit = phase match {
+      case Phase.Starting | Phase.Running =>
+        end(EndReason.Quit)
+        send(List(Command.Quit))
+      case Phase.Ended(_) => ()
     }
 
     private def reportOne(error: RuntimeError): Unit = {

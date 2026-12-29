@@ -18,6 +18,7 @@ object CmdSpec extends Properties {
     property("Monoid[Cmd]: none is the identity on both sides", testIdentity),
     property("Monoid[Cmd]: combine is associative", testAssociativity),
     property("Monoid[Cmd]: combine keeps the order of the actions", testOrder),
+    property("askBeforeClose marks each effect, and changes nothing else", testAskBeforeClose),
     example("a command does not start its effect when it is made", testByName),
   )
 
@@ -29,6 +30,7 @@ object CmdSpec extends Properties {
           Gen.int(Range.linear(0, 100)).map(n => Cmd.effect[Id, Int](n)),
           Gen.int(Range.linear(0, 100)).map(n => Cmd.attempt[Id, Int, Int](n)(_.getOrElse(0))),
           Gen.constant(Cmd.quit[Id, Int]),
+          Gen.constant(Cmd.quitNow[Id, Int]),
         ),
         Range.linear(0, 5),
       )
@@ -52,15 +54,37 @@ object CmdSpec extends Properties {
       b <- genCmd.log("b")
     } yield (a |+| b).actions.toList ==== (a.actions.toList ++ b.actions.toList)
 
+  /** The kind of each action, and what a close does while it runs. */
+  private def kinds(cmd: Cmd[Id, Int]): List[(String, Option[Cmd.OnClose])] = cmd.actions.toList.map {
+    case Cmd.Action.Effect(_, onClose) => ("effect", onClose.some)
+    case Cmd.Action.Attempt(_, _, onClose) => ("attempt", onClose.some)
+    case Cmd.Action.Quit() => ("quit", none)
+    case Cmd.Action.QuitNow() => ("quitNow", none)
+  }
+
+  def testAskBeforeClose: Property =
+    for {
+      cmd <- genCmd.log("cmd")
+    } yield {
+      val before = kinds(cmd)
+      val marked = kinds(cmd.askBeforeClose)
+      Result.all(
+        List(
+          Result.assert(before.forall { case (_, onClose) => onClose.forall(_ === Cmd.OnClose.Ignore) }),
+          marked ==== before.map { case (kind, onClose) => (kind, onClose.as(Cmd.OnClose.Ask)) },
+        )
+      )
+    }
+
   def testByName: Result = {
     val count                       = new AtomicInteger(0)
     val cmd: Cmd[Try, Int]          = Cmd.effect(Try(count.incrementAndGet()))
     val attempted: Cmd[Try, Int]    = Cmd.attempt(Try(count.incrementAndGet()))(_.getOrElse(0))
     val before                      = count.get
     val results: Chain[Option[Int]] = (cmd |+| attempted).actions.map {
-      case Cmd.Action.Effect(run) => run().toOption
-      case Cmd.Action.Attempt(run, toMsg) => toMsg(run().toEither).some
-      case Cmd.Action.Quit() => none
+      case Cmd.Action.Effect(run, _) => run().toOption
+      case Cmd.Action.Attempt(run, toMsg, _) => toMsg(run().toEither).some
+      case Cmd.Action.Quit() | Cmd.Action.QuitNow() => none
     }
     Result.all(List(before ==== 0, results.toList ==== List(Some(1), Some(2))))
   }

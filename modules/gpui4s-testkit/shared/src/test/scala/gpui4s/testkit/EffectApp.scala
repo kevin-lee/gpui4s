@@ -68,8 +68,9 @@ object EffectApp {
   def open[F[*]: UnsafeRun](cmd: => Cmd[F, Int]): EffectApp[F] = {
     val backend = ReferenceBackend.create()
     val errors  = new AtomicReference(List.empty[RuntimeError])
-    val _       = Runtime.start(program(cmd), WindowOptions("test", 300.px, 200.px), backend) { error =>
-      val _ = errors.updateAndGet(error :: _)
+    val _       = Runtime.start(program(cmd), WindowOptions("test", 300.px, 200.px), CloseQuestion.default, backend) {
+      error =>
+        val _ = errors.updateAndGet(error :: _)
     }
     backend.send(List(Event.WindowOpened(main)))
     new EffectApp(backend, errors)

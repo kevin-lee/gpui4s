@@ -67,7 +67,7 @@ object NativeBackend {
     ShimStatus.toResult(status)(readText(ShimC.lastError(_, _)))
 
   /** Gives a copy of the bytes that is valid only during `f`. */
-  private def withBytes[A](bytes: Array[Byte])(f: (Ptr[Byte], CSize) => A): A = Zone {
+  private[gpui4s] def withBytes[A](bytes: Array[Byte])(f: (Ptr[Byte], CSize) => A): A = Zone {
     val length = bytes.length.toCSize
     val copy   = alloc[Byte](length + 1.toCSize)
     if (bytes.nonEmpty) {

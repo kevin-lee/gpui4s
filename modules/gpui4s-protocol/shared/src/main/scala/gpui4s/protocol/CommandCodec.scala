@@ -1,7 +1,7 @@
 package gpui4s.protocol
 
 import cats.syntax.all.*
-import gpui4s.core.WindowOptions
+import gpui4s.core.{CloseQuestion, WindowOptions}
 
 /** The codec of a batch of commands. In an app, Scala encodes and the Rust shim decodes.
   * Both functions are pure, and `decode` does not throw.
@@ -94,6 +94,17 @@ object CommandCodec {
       }
     case Command.Quit =>
       writer.message(CommandCode.Quit.code)(_ => ())
+    case Command.SetCloseQuestion(CloseQuestion(message, detail, waitLabel, quitLabel)) =>
+      writer.message(CommandCode.SetCloseQuestion.code) { payload =>
+        payload.string(message)
+        payload.string(detail)
+        payload.string(waitLabel)
+        payload.string(quitLabel)
+      }
+    case Command.ClearCloseQuestion =>
+      writer.message(CommandCode.ClearCloseQuestion.code)(_ => ())
+    case Command.AskBeforeQuit =>
+      writer.message(CommandCode.AskBeforeQuit.code)(_ => ())
   }
 
   private val nodeId: Decoder[NodeId]     = Decoder.u64.map(NodeId(_))
@@ -161,6 +172,15 @@ object CommandCodec {
         title <- Decoder.string
       } yield Command.SetWindowTitle(id, title)
     case CommandCode.Quit => Decoder.pure(Command.Quit)
+    case CommandCode.SetCloseQuestion =>
+      for {
+        message   <- Decoder.string
+        detail    <- Decoder.string
+        waitLabel <- Decoder.string
+        quitLabel <- Decoder.string
+      } yield Command.SetCloseQuestion(CloseQuestion(message, detail, waitLabel, quitLabel))
+    case CommandCode.ClearCloseQuestion => Decoder.pure(Command.ClearCloseQuestion)
+    case CommandCode.AskBeforeQuit => Decoder.pure(Command.AskBeforeQuit)
   }
 
 }

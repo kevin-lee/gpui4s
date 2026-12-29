@@ -4,6 +4,7 @@ use gpui4s_shim_core::protocol::{
     encode_commands,
 };
 
+use objc2_app_kit::NSApplicationTerminateReply;
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -374,7 +375,8 @@ fn g4s_wake_before_the_start_and_after_the_end_does_nothing() {
 #[test]
 fn g4s_wake_reaches_an_app_only_while_it_runs() {
     assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
-    let shim = new_shim(&button_app(), Rc::new(|_cx| {})).expect("a valid first batch");
+    let shim = new_shim(&button_app(), Rc::new(|_cx| {}), Rc::new(|_ends| {}))
+        .expect("a valid first batch");
     let is_registered = || {
         with_wake_signals(|signals| {
             signals
@@ -393,4 +395,83 @@ fn g4s_wake_reaches_an_app_only_while_it_runs() {
     let mut next = std::pin::pin!(shim.wake_signal().next());
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     assert_eq!(next.as_mut().poll(&mut cx), std::task::Poll::Ready(false));
+}
+
+fn answer(label: &str) -> i32 {
+    unsafe { g4s_test_answer(label.as_ptr(), label.len()) }
+}
+
+fn started_with_question() {
+    started();
+    let question = gpui4s_shim_core::protocol::CloseQuestion {
+        message: "working".to_owned(),
+        detail: "detail".to_owned(),
+        wait_label: "wait".to_owned(),
+        quit_label: "quit".to_owned(),
+    };
+    let batch = encode_commands(&[Command::SetCloseQuestion { question }]);
+    assert_eq!(apply(&batch), G4S_OK);
+}
+
+#[test]
+fn the_question_refuses_the_close_button_until_the_answer() {
+    started_with_question();
+    assert_eq!(read(g4s_test_question), b"");
+    assert_eq!(answer("wait"), G4S_ERR_INVALID_ARGUMENT);
+
+    assert_eq!(g4s_test_close_window(), G4S_ERR_INVALID_ARGUMENT);
+    assert_eq!(read(g4s_test_question), b"working");
+    assert_eq!(answer("wait"), G4S_OK);
+    assert_eq!(events(), [OPENED, Event::CloseDelayed]);
+    assert_eq!(g4s_test_has_ended(), 0);
+
+    assert_eq!(g4s_test_close_window(), G4S_ERR_INVALID_ARGUMENT);
+    assert_eq!(answer("quit"), G4S_OK);
+    assert_eq!(events().last(), Some(&CLOSED));
+    assert_eq!(g4s_test_has_ended(), 1);
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+/// For a quit from the Dock, the process ends and `g4s_run` does not return.
+#[test]
+fn a_quit_from_the_dock_waits_for_the_answer_only_with_a_question() {
+    started();
+    assert_eq!(g4s_test_dock_quit(), G4S_OK);
+    assert_eq!(events(), [OPENED, CLOSED]);
+
+    EVENTS.take();
+    started_with_question();
+    assert_eq!(g4s_test_dock_quit(), G4S_ERR_INVALID_ARGUMENT);
+    assert_eq!(answer("wait"), G4S_OK);
+    assert_eq!(events(), [OPENED, Event::CloseDelayed]);
+    assert_eq!(g4s_test_dock_quit(), G4S_ERR_INVALID_ARGUMENT);
+    assert_eq!(answer("quit"), G4S_OK);
+    assert_eq!(events(), [OPENED, Event::CloseDelayed, CLOSED]);
+    assert_eq!(g4s_test_has_ended(), 0);
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
+fn the_delegate_tells_appkit_to_wait_only_with_a_question() {
+    let ask_delegate = || {
+        let sender = std::ptr::null_mut();
+        let selector = objc2::sel!(applicationShouldTerminate:);
+        terminate::should_terminate(sender, selector, sender)
+    };
+    started();
+    assert_eq!(
+        ask_delegate(),
+        NSApplicationTerminateReply::TerminateNow,
+        "no work"
+    );
+    started_with_question();
+
+    assert_eq!(
+        ask_delegate(),
+        NSApplicationTerminateReply::TerminateLater,
+        "work"
+    );
+
+    assert_eq!(read(g4s_test_question), b"working");
+    assert_eq!(g4s_test_end(), G4S_OK);
 }

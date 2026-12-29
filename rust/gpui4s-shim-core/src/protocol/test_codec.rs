@@ -151,6 +151,18 @@ fn write_command(command: &Command, writer: &mut Writer) {
             });
         }
         Command::Quit => writer.message(command_code::QUIT, |_payload| ()),
+        Command::SetCloseQuestion { question } => {
+            writer.message(command_code::SET_CLOSE_QUESTION, |payload| {
+                payload.string(&question.message);
+                payload.string(&question.detail);
+                payload.string(&question.wait_label);
+                payload.string(&question.quit_label);
+            });
+        }
+        Command::ClearCloseQuestion => {
+            writer.message(command_code::CLEAR_CLOSE_QUESTION, |_payload| ());
+        }
+        Command::AskBeforeQuit => writer.message(command_code::ASK_BEFORE_QUIT, |_payload| ()),
     }
 }
 
@@ -212,6 +224,7 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         event_code::START_FAILED => Event::StartFailed {
             failure: read_start_failure(reader)?,
         },
+        event_code::CLOSE_DELAYED => Event::CloseDelayed,
         _ => return Ok(None),
     };
     Ok(Some(event))

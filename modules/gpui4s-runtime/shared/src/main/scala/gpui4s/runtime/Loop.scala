@@ -38,9 +38,17 @@ private[gpui4s] enum Inbound[Msg] {
   /** The result of an effect. The app's function can throw, so the pass calls it. */
   case EffectDone(toMsg: () => Msg)
   case EffectFailed(cause: Throwable)
+
+  /** An effect with `askBeforeClose` is done. It comes directly after the result of that effect. */
+  case WorkDone(id: WorkId)
 }
 
-final private[gpui4s] case class LoopState[Model, Msg](phase: Phase, model: Model, tree: RenderedTree[Msg])
+final private[gpui4s] case class LoopState[Model, Msg](
+  phase: Phase,
+  model: Model,
+  tree: RenderedTree[Msg],
+  work: MarkedWork,
+)
 
 /** The Model-View-Update (MVU) loop as pure functions. [[Runtime]] does the side effects that they describe.
   *
@@ -81,7 +89,7 @@ private[gpui4s] object Loop {
     // The functions of the memos are a part of `view`, and `create` calls them.
     Either.catchNonFatal(RenderedTree.create(program.view(model))).map { rendering =>
       Started(
-        LoopState(Phase.Starting, model, rendering.tree),
+        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty),
         rendering.commands ::: List(Command.OpenWindow(MainWindow, window, rendering.tree.root)),
         rendering.errors,
       )
@@ -97,9 +105,9 @@ private[gpui4s] object Loop {
     state: LoopState[Model, Msg],
     inbound: List[Inbound[Msg]],
   ): Step[F, Model, Msg] = {
-    val start    = Progress[F, Model, Msg](state.phase, state.model, Rendered.Same, Cmd.none, Chain.empty)
+    val start    = Progress[F, Model, Msg](state.phase, state.model, state.work, Rendered.Same, Cmd.none, Chain.empty)
     val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree))
-    val next     = LoopState(progress.phase, progress.model, state.tree)
+    val next     = LoopState(progress.phase, progress.model, state.tree, progress.work)
     (progress.phase, progress.rendered) match {
       case (Phase.Ended(_), _) | (_, Rendered.Same) =>
         Step(next, List.empty, progress.cmd, progress.errors.toList)
@@ -115,6 +123,36 @@ private[gpui4s] object Loop {
     }
   }
 
+  /** Tells the backend if a close needs the question, and ends the app when that is due. The runtime calls it when no
+    * message waits, so work that is done at once shows no question.
+    *
+    * @return the new state, and the commands for the backend
+    */
+  def settle[Model, Msg](
+    state: LoopState[Model, Msg],
+    closeQuestion: CloseQuestion,
+  ): (LoopState[Model, Msg], List[Command]) = state.phase match {
+    case Phase.Ended(_) => (state, List.empty)
+    case Phase.Starting | Phase.Running =>
+      val (question, change) = (state.work.question, state.work.isRunning) match {
+        case (MarkedWork.Question.NotSet, true) =>
+          (MarkedWork.Question.IsSet, List(Command.SetCloseQuestion(closeQuestion)))
+        case (MarkedWork.Question.IsSet, false) => (MarkedWork.Question.NotSet, List(Command.ClearCloseQuestion))
+        case (same @ (MarkedWork.Question.NotSet | MarkedWork.Question.IsSet), _) => (same, List.empty)
+      }
+      val next               = state.copy(
+        work = state.work.copy(question = question, quit = MarkedWork.Quit.NotRequested)
+      )
+      (state.work.isRunning, state.work.quit, state.work.mode) match {
+        case (true, MarkedWork.Quit.Requested, _) => (next, change ::: List(Command.AskBeforeQuit))
+        case (false, MarkedWork.Quit.Requested, _) | (false, _, MarkedWork.Mode.ClosesWhenDone) =>
+          (next.copy(phase = Phase.Ended(EndReason.Quit)), change ::: List(Command.Quit))
+        case (true, MarkedWork.Quit.NotRequested, _) |
+             (false, MarkedWork.Quit.NotRequested, MarkedWork.Mode.StaysOpen) =>
+          (next, change)
+      }
+  }
+
   /** If the tree still shows the model. */
   private enum Rendered {
     case Same
@@ -124,6 +162,7 @@ private[gpui4s] object Loop {
   final private case class Progress[F[*], Model, Msg](
     phase: Phase,
     model: Model,
+    work: MarkedWork,
     rendered: Rendered,
     cmd: Cmd[F, Msg],
     errors: Chain[RuntimeError],
@@ -133,6 +172,7 @@ private[gpui4s] object Loop {
     case OfEvent(event: Event)
     case OfEffect(toMsg: () => Msg)
     case OfEffectFailure(cause: Throwable)
+    case OfWorkDone(id: WorkId)
     case OfError(error: RuntimeError)
   }
 
@@ -144,6 +184,7 @@ private[gpui4s] object Loop {
         .toList ::: events.map(Signal.OfEvent(_))
     case Inbound.EffectDone(toMsg) => List(Signal.OfEffect(toMsg))
     case Inbound.EffectFailed(cause) => List(Signal.OfEffectFailure(cause))
+    case Inbound.WorkDone(id) => List(Signal.OfWorkDone(id))
   }
 
   private def handle[F[*], Model, Msg](program: Program[F, Model, Msg], tree: RenderedTree[Msg])(
@@ -151,6 +192,7 @@ private[gpui4s] object Loop {
     signal: Signal[Msg],
   ): Progress[F, Model, Msg] = (progress.phase, signal) match {
     case (_, Signal.OfError(error)) => fail(progress, error)
+    case (_, Signal.OfWorkDone(id)) => progress.copy(work = progress.work.done(id))
     case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_) | Signal.OfEffectFailure(_)) => progress
     case (Phase.Starting | Phase.Running, Signal.OfEvent(event)) => handleEvent(program, tree, progress, event)
     case (Phase.Starting | Phase.Running, Signal.OfEffect(toMsg)) =>
@@ -185,6 +227,7 @@ private[gpui4s] object Loop {
         case Phase.Running | Phase.Ended(_) => progress
       }
     case Event.WindowClosed(MainWindow) => progress.copy(phase = Phase.Ended(EndReason.WindowClosed))
+    case Event.CloseDelayed => progress.copy(work = progress.work.copy(mode = MarkedWork.Mode.ClosesWhenDone))
     case Event.WindowOpened(id) => fail(progress, RuntimeError.UnknownWindow(id))
     case Event.WindowClosed(id) => fail(progress, RuntimeError.UnknownWindow(id))
     case Event.StartFailed(failure) =>

@@ -15,11 +15,13 @@ object UiImportSpec extends Properties {
   override def tests: List[Test] = List(
     example("one import is enough for an app", testApp),
     example("a titled window has 900 x 750 pixels", testTitled),
+    example("a command and the text of the close question need no other import", testClose),
     example("the import does not bring the packages of gpui4s", testPackages),
   )
 
   private object App extends AppEntry[Id, Int, Int] {
     override def window: WindowOptions          = WindowOptions.titled("app")
+    override def closeQuestion: CloseQuestion   = CloseQuestion.default.copy(message = "Saving")
     override def program: Program[Id, Int, Int] =
       Program(
         init = (0, Cmd.none),
@@ -56,6 +58,18 @@ object UiImportSpec extends Properties {
   }
 
   def testTitled: Result = App.window ==== WindowOptions("app", 900.px, 750.px)
+
+  def testClose: Result = {
+    val save = Cmd.attempt[Id, Int, Int](1)(_.getOrElse(0)).askBeforeClose
+    Result.all(
+      List(
+        save.actions.length ==== 1L,
+        Cmd.quitNow[Id, Int].actions.length ==== 1L,
+        App.closeQuestion.message ==== "Saving",
+        App.closeQuestion.waitLabel ==== CloseQuestion.default.waitLabel,
+      )
+    )
+  }
 
   def testPackages: Result =
     Result.assert(!scala.compiletime.testing.typeChecks("core.Display.Flex")).log("`core` is visible")

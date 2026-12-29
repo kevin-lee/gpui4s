@@ -6,6 +6,7 @@ import gpui4s.runtime.{BackendError, NativeBackend, StartError, UnsafeRun}
 import gpui4s.testkit.ReferenceNode
 import gpui4s.ui.AppEntry
 
+import java.nio.charset.StandardCharsets
 import scala.annotation.tailrec
 import scala.scalanative.unsigned.*
 
@@ -54,9 +55,27 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   def title: String = NativeBackend.readText(ShimTestC.title(_, _))
 
+  /** Clicks the close button. It gives an error when the window stays open. */
   def closeWindow(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.closeWindow())
 
-  /** Quits as a person does from the Dock. */
+  /** The message of the question that is open. */
+  def question: Option[String] = Option(NativeBackend.readText(ShimTestC.question(_, _))).filter(_.nonEmpty)
+
+  /** Selects a button of the question. */
+  def answer(label: String): Either[BackendError, Unit] =
+    HeadlessBackend.result(NativeBackend.withBytes(label.getBytes(StandardCharsets.UTF_8))(ShimTestC.answer(_, _)))
+
+  /** Quits as a person does from the Dock. It gives an error when the app stays open. */
+  def dockQuit(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.dockQuit())
+
+  /** Waits inside the shim until the app ended. It gives `false` when no wake ends it in 10 seconds. */
+  @tailrec
+  final def awaitEnd(): Boolean =
+    if (hasEnded) true
+    else if (ShimTestC.waitForWakes((wakeCount + 1).toUInt, 10000.toUInt) === 0) awaitEnd()
+    else hasEnded
+
+  /** Ends the app as GPUI does before the process ends. */
   def quitProcess(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.quit())
 
   /** If the shim asked the front end to end the event loop. */

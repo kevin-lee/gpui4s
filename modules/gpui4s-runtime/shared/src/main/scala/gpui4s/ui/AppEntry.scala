@@ -1,7 +1,7 @@
 package gpui4s.ui
 
 import cats.syntax.all.*
-import gpui4s.core.{Program, WindowOptions}
+import gpui4s.core.{CloseQuestion, Program, WindowOptions}
 import gpui4s.runtime.*
 
 /** What an app gives to gpui4s. `Gpui4sApp` adds the `main` of the platform.
@@ -16,6 +16,11 @@ trait AppEntry[F[*], Model, Msg] {
 
   def program: Program[F, Model, Msg]
 
+  /** What a person gets when the app must close while work with `askBeforeClose` runs. The default is in English.
+    * Override it to change or translate the text. An app that marks no work never shows it.
+    */
+  def closeQuestion: CloseQuestion = CloseQuestion.default
+
   /** Gets each problem that occurs after the start, on the User Interface (UI) thread. Most of them do not end the app.
     * It prints one line to the standard error stream. Override it to do something different.
     */
@@ -29,7 +34,7 @@ trait AppEntry[F[*], Model, Msg] {
 
   /** Runs the app with a backend. On the desktop it returns when the app ends. */
   final private[gpui4s] def runWith(backend: Backend)(using UnsafeRun[F]): Either[StartError, Unit] =
-    Runtime.start(program, window, backend)(onError).leftMap { error =>
+    Runtime.start(program, window, closeQuestion, backend)(onError).leftMap { error =>
       val _ = Either.catchNonFatal(onStartError(error))
       error
     }

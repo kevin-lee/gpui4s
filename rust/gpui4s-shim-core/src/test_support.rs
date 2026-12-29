@@ -119,23 +119,52 @@ impl TestApp {
         ))
     }
 
-    /// Closes the first window, as a person does. `false` means that no window is open.
+    /// Clicks the close button of the first window, as a person does. `false` means that the window
+    /// stays open, or that no window is open.
     pub fn close_window(&self) -> bool {
-        let closed = self.cx.windows().first().is_some_and(|window| {
-            window
-                .update(&mut self.cx.clone(), |_view, window, _cx| {
-                    window.remove_window();
-                })
-                .is_ok()
+        let closed = self.window().is_some_and(|mut window| {
+            // It asks the app, and it does not close the window.
+            window.simulate_close() && {
+                window.update(|window, _cx| window.remove_window());
+                true
+            }
         });
         self.cx.run_until_parked();
         closed
+    }
+
+    /// The message and the detail of the question that waits for an answer.
+    pub fn question(&self) -> Option<(String, String)> {
+        self.cx.pending_prompt()
+    }
+
+    /// Selects the button with this label in the question. `false` means that no question is open.
+    pub fn answer(&self, label: &str) -> bool {
+        let is_open = self.cx.has_pending_prompt();
+        if is_open {
+            self.cx.simulate_prompt_answer(label);
+            self.cx.run_until_parked();
+        }
+        is_open
     }
 
     /// Ends the app as GPUI does before the process ends, for example for a quit from the Dock.
     pub fn quit(&self) {
         self.cx.update(|cx| cx.shutdown());
         self.cx.run_until_parked();
+    }
+
+    /// Makes another app active, as a person does with a click on it.
+    pub fn deactivate(&self) {
+        if let Some(mut window) = self.window() {
+            window.deactivate_window();
+        }
+    }
+
+    /// If the first window has the focus of the keyboard.
+    pub fn is_active(&self) -> bool {
+        self.window()
+            .is_some_and(|mut window| window.update(|window, _cx| window.is_window_active()))
     }
 
     pub fn window_count(&self) -> usize {

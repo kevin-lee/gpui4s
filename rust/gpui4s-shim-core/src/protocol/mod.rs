@@ -23,7 +23,7 @@ pub(crate) mod property_tests;
 mod test_codec;
 
 pub use codec::{Batch, decode_commands, encode_events};
-pub use command::{Command, EventKind, Listeners, NodeKind, WindowOptions};
+pub use command::{CloseQuestion, Command, EventKind, Listeners, NodeKind, WindowOptions};
 pub use error::{CodeKind, NumberKind, ProtocolError};
 pub use event::{ClickSource, Event, Modifiers, Position, StartFailure};
 pub use number::{ChildIndex, ClickCount, FlexFactor, Fraction, NodeId, Pixels, Rems, WindowId};

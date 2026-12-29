@@ -16,6 +16,9 @@ import gpui4s.runtime.{NativeBackend, UnsafeRun}
   * `main` returns after the last window closed and after `Cmd.quit`. When a person quits the app from the Dock or logs
   * out, macOS ends the process, and the code after `main` does not run. The runtime gets `WindowClosed` before that.
   *
+  * While work with `askBeforeClose` runs, each of these ways shows the close question first. The answer "wait" and no
+  * answer in some time both stop a logout.
+  *
   * @author Kevin Lee
   * @since 2026-12-29
   */

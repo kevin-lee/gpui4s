@@ -112,14 +112,18 @@ struct Scala {
     shim: Rc<Shim>,
     events: Rc<RefCell<Vec<Event>>>,
     ends: Rc<Cell<usize>>,
+    /// The answers to the platform after `Terminate::Later`.
+    replies: Rc<RefCell<Vec<bool>>>,
 }
 
 impl Scala {
     fn new(config: &[Command], react: Reaction) -> Self {
         let events: Rc<RefCell<Vec<Event>>> = Rc::default();
         let ends: Rc<Cell<usize>> = Rc::default();
+        let replies: Rc<RefCell<Vec<bool>>> = Rc::default();
         let shim = Rc::new_cyclic(|weak: &std::rc::Weak<Shim>| {
             let (weak, events, ends) = (weak.clone(), events.clone(), ends.clone());
+            let replies = replies.clone();
             Shim {
                 state: RefCell::default(),
                 on_event: Rc::new(move |bytes| {
@@ -137,12 +141,18 @@ impl Scala {
                 }),
                 on_wake: Rc::new(|| {}),
                 on_app_end: Rc::new(move |_cx| ends.set(ends.get() + 1)),
+                on_terminate_reply: Rc::new(move |ends| replies.borrow_mut().push(ends)),
                 wake_signal: Arc::default(),
             }
         });
         shim.apply(&encode_commands(config))
             .expect("the first batch is valid");
-        Self { shim, events, ends }
+        Self {
+            shim,
+            events,
+            ends,
+            replies,
+        }
     }
 
     fn events(&self) -> Vec<Event> {
@@ -601,6 +611,7 @@ impl WakeApp {
                     shim.apply(&batch).expect("the batch is valid");
                 }),
                 on_app_end: Rc::new(|_cx| {}),
+                on_terminate_reply: Rc::new(|_ends| {}),
                 wake_signal: Arc::default(),
             }
         });
@@ -718,4 +729,276 @@ fn run_until_stops_at_the_timeout() {
     assert!(!test.app.run_until(|| false, Duration::from_millis(5)));
 
     test.app.end();
+}
+
+const WORKING: &str = "work in progress";
+
+fn set_question() -> Command {
+    Command::SetCloseQuestion {
+        question: crate::protocol::CloseQuestion {
+            message: WORKING.to_owned(),
+            detail: "detail".to_owned(),
+            wait_label: "wait".to_owned(),
+            quit_label: "quit".to_owned(),
+        },
+    }
+}
+
+/// The button app while work runs that a close must not lose.
+fn working_app(react: Reaction) -> (Scala, TestApp) {
+    let mut config = button_app();
+    config.push(set_question());
+    let scala = Scala::new(&config, react);
+    let app = TestApp::launch(&scala.shim);
+    (scala, app)
+}
+
+/// Changes the tree with no event, and shows it, as after a wake.
+fn send(scala: &Scala, app: &TestApp, commands: &[Command]) {
+    scala
+        .shim
+        .apply(&encode_commands(commands))
+        .expect("the commands are valid");
+    app.update(|cx| scala.shim.after_callback(cx));
+}
+
+fn open_question(app: &TestApp) -> Option<String> {
+    app.question().map(|(message, _detail)| message)
+}
+
+#[test]
+fn the_close_button_shows_the_question_one_time_and_the_window_stays_open() {
+    let (scala, mut app) = working_app(no_reaction);
+
+    assert!(!app.close_window());
+    assert_eq!(
+        app.question(),
+        Some((WORKING.to_owned(), "detail".to_owned()))
+    );
+    assert!(!app.close_window());
+
+    assert_eq!(app.window_count(), 1);
+    assert_eq!(scala.events(), [OPENED]);
+    // The app continues behind the question.
+    send(&scala, &app, &[text(2, "behind")]);
+    assert_eq!(scala.shim.drawn_texts(), ["behind"]);
+    assert!(app.click(NodeId(3), Modifiers::none()));
+    assert_eq!(scala.events().len(), 2);
+    // Only one question was open.
+    assert!(app.answer("wait"));
+    assert_eq!(open_question(&app), None);
+    app.end();
+}
+
+#[test]
+fn quit_now_closes_the_window_and_ends_the_app() {
+    let (scala, app) = working_app(no_reaction);
+    app.close_window();
+
+    assert!(app.answer("quit"));
+
+    assert_eq!(scala.events(), [OPENED, CLOSED]);
+    assert_eq!(scala.ends.get(), 1);
+    assert!(scala.replies.borrow().is_empty());
+    app.end();
+}
+
+#[test]
+fn wait_sends_close_delayed_and_the_next_click_asks_again() {
+    let (scala, app) = working_app(no_reaction);
+    app.close_window();
+
+    assert!(app.answer("wait"));
+
+    assert_eq!(scala.events(), [OPENED, Event::CloseDelayed]);
+    assert_eq!(app.window_count(), 1);
+    assert!(!app.close_window());
+    assert_eq!(open_question(&app), Some(WORKING.to_owned()));
+    app.end();
+}
+
+#[test]
+fn the_question_stays_open_when_the_work_ends_and_both_answers_still_work() {
+    for (label, expected) in [("wait", Event::CloseDelayed), ("quit", CLOSED)] {
+        let (scala, app) = working_app(no_reaction);
+        app.close_window();
+
+        send(&scala, &app, &[Command::ClearCloseQuestion]);
+
+        assert_eq!(open_question(&app), Some(WORKING.to_owned()));
+        assert!(app.answer(label));
+        assert_eq!(scala.events(), [OPENED, expected]);
+        app.end();
+    }
+}
+
+#[test]
+fn after_the_work_the_close_button_closes_with_no_question() {
+    let (scala, app) = working_app(no_reaction);
+    send(&scala, &app, &[Command::ClearCloseQuestion]);
+
+    assert!(app.close_window());
+
+    assert_eq!(open_question(&app), None);
+    assert_eq!(scala.events(), [OPENED, CLOSED]);
+    assert_eq!(scala.ends.get(), 1);
+    app.end();
+}
+
+#[test]
+fn ask_before_quit_from_inside_a_click_shows_the_question_one_time() {
+    let (scala, mut app) = working_app(|event| match event {
+        Event::Click { .. } => vec![Command::AskBeforeQuit],
+        _ => vec![],
+    });
+
+    app.click(NodeId(3), Modifiers::none());
+    app.click(NodeId(3), Modifiers::none());
+
+    assert_eq!(open_question(&app), Some(WORKING.to_owned()));
+    assert_eq!(app.window_count(), 1);
+    assert!(app.answer("quit"));
+    assert_eq!(open_question(&app), None);
+    assert_eq!(scala.ends.get(), 1);
+    app.end();
+}
+
+#[test]
+fn quit_ends_the_app_at_once_also_while_the_question_is_open() {
+    let (scala, app) = working_app(no_reaction);
+    app.close_window();
+
+    send(&scala, &app, &[Command::Quit]);
+
+    assert_eq!(scala.events(), [OPENED, CLOSED]);
+    assert_eq!(scala.ends.get(), 1);
+    app.end();
+}
+
+#[test]
+fn the_process_can_end_at_once_with_no_question() {
+    let scala = Scala::new(&button_app(), no_reaction);
+    // Before the launch, no window can show a question.
+    assert_eq!(scala.shim.should_terminate(), Terminate::Now);
+    let app = TestApp::launch(&scala.shim);
+
+    assert_eq!(scala.shim.should_terminate(), Terminate::Now);
+
+    assert_eq!(open_question(&app), None);
+    app.end();
+}
+
+/// After "quit now", the platform ends the process, and GPUI then calls `app_quits`.
+#[test]
+fn the_end_of_the_process_waits_for_the_answer() {
+    for (label, reply, events) in [
+        ("quit", true, vec![OPENED]),
+        ("wait", false, vec![OPENED, Event::CloseDelayed]),
+    ] {
+        let (scala, app) = working_app(no_reaction);
+
+        assert_eq!(scala.shim.should_terminate(), Terminate::Later);
+        assert_eq!(scala.shim.should_terminate(), Terminate::Later);
+        assert!(scala.replies.borrow().is_empty());
+        assert!(app.answer(label));
+
+        assert_eq!(*scala.replies.borrow(), [reply]);
+        assert_eq!(scala.events(), events);
+        assert_eq!(app.window_count(), 1);
+        assert_eq!(open_question(&app), None);
+        assert_eq!(scala.ends.get(), 0);
+        app.end();
+    }
+}
+
+#[test]
+fn a_quit_from_the_dock_uses_the_question_that_the_close_button_opened() {
+    let (scala, app) = working_app(no_reaction);
+    app.close_window();
+
+    assert_eq!(scala.shim.should_terminate(), Terminate::Later);
+
+    assert!(app.answer("quit"));
+    assert_eq!(open_question(&app), None);
+    assert_eq!(*scala.replies.borrow(), [true]);
+    app.end();
+}
+
+/// The logout continues, because nothing can be lost any more.
+#[test]
+fn the_process_ends_after_wait_when_the_work_ended_before_the_answer() {
+    let (scala, app) = working_app(no_reaction);
+    assert_eq!(scala.shim.should_terminate(), Terminate::Later);
+    send(&scala, &app, &[Command::ClearCloseQuestion]);
+
+    assert!(app.answer("wait"));
+
+    assert_eq!(*scala.replies.borrow(), [true]);
+    assert_eq!(scala.events(), [OPENED]);
+    app.end();
+}
+
+/// The platform waits in its own loop, so the reply must end it, and not `on_app_end`.
+#[test]
+fn an_app_that_ends_while_the_platform_waits_answers_the_platform() {
+    let (scala, app) = working_app(no_reaction);
+    assert_eq!(scala.shim.should_terminate(), Terminate::Later);
+
+    send(&scala, &app, &[Command::Quit]);
+
+    assert_eq!(*scala.replies.borrow(), [true]);
+    assert_eq!(scala.ends.get(), 0);
+    assert_eq!(scala.events(), [OPENED, CLOSED]);
+    app.end();
+}
+
+#[test]
+fn a_wake_from_another_thread_works_while_the_question_is_open() {
+    let test = WakeApp::launch();
+    test.shim
+        .apply(&encode_commands(&[set_question()]))
+        .expect("the command is valid");
+    assert!(!test.app.close_window());
+
+    let worker = std::thread::spawn(test.worker(1));
+    assert!(test.app.run_until(|| test.handled.get() == 1, WAIT));
+
+    worker.join().expect("the worker does not panic");
+    assert_eq!(test.shim.drawn_texts(), ["1"]);
+    assert_eq!(open_question(&test.app), Some(WORKING.to_owned()));
+    test.app.end();
+}
+
+#[test]
+fn the_question_brings_the_window_to_the_front() {
+    let (scala, app) = working_app(no_reaction);
+    app.deactivate();
+    assert!(!app.is_active());
+
+    assert_eq!(scala.shim.should_terminate(), Terminate::Later);
+    app.update(|_cx| {});
+
+    assert!(app.is_active());
+    app.end();
+}
+
+/// For example a window that closes at this moment. A platform that waits for no answer would hang.
+#[test]
+fn the_process_can_end_when_the_window_cannot_show_the_question() {
+    let (scala, app) = working_app(no_reaction);
+    let handle = scala.shim.handles(|_| true)[0];
+
+    app.update(|cx| {
+        let _ = handle.update(cx, |_view, _window, _cx| {
+            // GPUI takes the window out of the app during this function.
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scala.shim.should_terminate()
+            }));
+            assert_ne!(answer.ok(), Some(Terminate::Later));
+        });
+    });
+
+    assert_eq!(open_question(&app), None);
+    assert!(!scala.shim.state.borrow().terminating);
+    app.end();
 }
