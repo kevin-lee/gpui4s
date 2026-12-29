@@ -1,7 +1,8 @@
 package gpui4s.core
 
-import cats.Monoid
+import cats.derived.*
 import cats.data.Chain
+import cats.{Eq, Monoid, Show}
 
 /** Work that the runtime starts after an update. It is data, so `update` stays a pure function.
   *
@@ -11,16 +12,30 @@ import cats.data.Chain
 final case class Cmd[F[*], Msg](actions: Chain[Cmd.Action[F, Msg]])
 object Cmd {
 
+  /** What a close does while an effect runs. */
+  enum OnClose derives Eq, Show {
+
+    /** The app closes, and the result of the effect is ignored. */
+    case Ignore
+
+    /** A person gets the question of the app first: quit now, or wait. */
+    case Ask
+  }
+
   enum Action[F[*], Msg] {
 
     /** The runtime gives a failure to the error function of the app. */
-    case Effect[F[*], Msg](run: () => F[Msg]) extends Action[F, Msg]
+    case Effect[F[*], Msg](run: () => F[Msg], onClose: OnClose) extends Action[F, Msg]
 
     /** `toMsg` makes a message from the result and from a failure. */
-    case Attempt[F[*], A, Msg](run: () => F[A], toMsg: Either[Throwable, A] => Msg) extends Action[F, Msg]
+    case Attempt[F[*], A, Msg](run: () => F[A], toMsg: Either[Throwable, A] => Msg, onClose: OnClose)
+        extends Action[F, Msg]
 
-    /** Ends the app. */
+    /** Ends the app. While work with [[OnClose.Ask]] runs, a person gets the question first. */
     case Quit[F[*], Msg]() extends Action[F, Msg]
+
+    /** Ends the app at once. */
+    case QuitNow[F[*], Msg]() extends Action[F, Msg]
   }
 
   def none[F[*], Msg]: Cmd[F, Msg] = Cmd(Chain.empty)
@@ -29,13 +44,38 @@ object Cmd {
     * The parameter is by name, because `Id`, `Try` and `Future` start their work when the value is made.
     * So the work starts when the runtime runs the command, not when `update` makes it.
     */
-  def effect[F[*], Msg](fa: => F[Msg]): Cmd[F, Msg] = Cmd(Chain.one(Action.Effect(() => fa)))
+  def effect[F[*], Msg](fa: => F[Msg]): Cmd[F, Msg] = Cmd(Chain.one(Action.Effect(() => fa, OnClose.Ignore)))
 
   /** Runs an effect, and makes a message from its result or its failure. */
   def attempt[F[*], A, Msg](fa: => F[A])(toMsg: Either[Throwable, A] => Msg): Cmd[F, Msg] =
-    Cmd(Chain.one(Action.Attempt(() => fa, toMsg)))
+    Cmd(Chain.one(Action.Attempt(() => fa, toMsg, OnClose.Ignore)))
 
+  /** Ends the app, as a click on the close button does. While work with `askBeforeClose` runs, a person gets the
+    * question first, also for work of the same command.
+    */
   def quit[F[*], Msg]: Cmd[F, Msg] = Cmd(Chain.one(Action.Quit()))
+
+  /** Ends the app at once, with no question. The results of the work that still runs are ignored. */
+  def quitNow[F[*], Msg]: Cmd[F, Msg] = Cmd(Chain.one(Action.QuitNow()))
+
+  extension [F[*], Msg](cmd: Cmd[F, Msg]) {
+
+    /** Marks all effects of this command as important. While one of them runs, a close asks the person: quit now, or
+      * wait. After "wait", the app closes when no marked effect is left.
+      *
+      * An effect is done when it has a result or a failure, and `update` got its message.
+      *
+      * {{{
+      * Cmd.attempt(save(document))(Msg.Saved(_)).askBeforeClose
+      * }}}
+      */
+    def askBeforeClose: Cmd[F, Msg] = Cmd(cmd.actions.map {
+      case Action.Effect(run, _) => Action.Effect(run, OnClose.Ask)
+      case Action.Attempt(run, toMsg, _) => Action.Attempt(run, toMsg, OnClose.Ask)
+      case Action.Quit() => Action.Quit()
+      case Action.QuitNow() => Action.QuitNow()
+    })
+  }
 
   /** The actions of the left command start first. */
   given cmdMonoid[F[*], Msg]: Monoid[Cmd[F, Msg]] with {

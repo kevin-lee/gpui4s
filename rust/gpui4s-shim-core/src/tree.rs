@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::protocol::{
-    ChildIndex, Command, Listeners, NodeId, NodeKind, ProtocolError, StyleProperty, StyleState,
-    WindowId, WindowOptions, decode_commands,
+    ChildIndex, CloseQuestion, Command, Listeners, NodeId, NodeKind, ProtocolError, StyleProperty,
+    StyleState, WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -54,6 +54,8 @@ pub enum TreeError {
     DuplicateWindow {
         id: WindowId,
     },
+    /// `AskBeforeQuit` needs a question.
+    NoCloseQuestion,
 }
 
 /// Why a batch changed nothing.
@@ -116,6 +118,7 @@ impl fmt::Display for TreeError {
             TreeError::DuplicateWindow { id } => {
                 write!(formatter, "The window {} exists already", signed(id.0))
             }
+            TreeError::NoCloseQuestion => write!(formatter, "No close question is set"),
         }
     }
 }
@@ -166,10 +169,19 @@ pub struct WindowNode {
 /// Something that only GPUI can do, so the tree gives it to the caller.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WindowTask {
-    Open { id: WindowId },
-    Close { id: WindowId },
-    SetTitle { id: WindowId, title: String },
+    Open {
+        id: WindowId,
+    },
+    Close {
+        id: WindowId,
+    },
+    SetTitle {
+        id: WindowId,
+        title: String,
+    },
     Quit,
+    /// Show the question before a close now.
+    Ask,
 }
 
 /// What a batch changed.
@@ -187,6 +199,7 @@ pub struct RetainedTree {
     /// The parent of each node that has one.
     parents: HashMap<NodeId, NodeId>,
     windows: HashMap<WindowId, WindowNode>,
+    close_question: Option<CloseQuestion>,
     quit: bool,
 }
 
@@ -217,6 +230,11 @@ impl RetainedTree {
         self.windows.get(&id)
     }
 
+    /// What a person gets before a close. `None` means that a close needs no question.
+    pub fn close_question(&self) -> Option<&CloseQuestion> {
+        self.close_question.as_ref()
+    }
+
     /// The app got the command `Quit`.
     pub fn has_quit(&self) -> bool {
         self.quit
@@ -235,6 +253,7 @@ impl RetainedTree {
     pub fn apply_all(&mut self, commands: Vec<Command>) -> Result<Changes> {
         let mut saved = Saved::default();
         let had_quit = self.quit;
+        let old_question = self.close_question.clone();
         let mut changes = Changes::default();
         for command in commands {
             if let Err(error) = self.apply(command, &mut saved, &mut changes) {
@@ -242,6 +261,7 @@ impl RetainedTree {
                 restore(&mut self.parents, saved.parents);
                 restore(&mut self.windows, saved.windows);
                 self.quit = had_quit;
+                self.close_question = old_question;
                 return Err(error);
             }
         }
@@ -390,6 +410,14 @@ impl RetainedTree {
                 self.quit = true;
                 changes.tasks.push(WindowTask::Quit);
             }
+            Command::SetCloseQuestion { question } => self.close_question = Some(question),
+            Command::ClearCloseQuestion => self.close_question = None,
+            Command::AskBeforeQuit => {
+                if self.close_question.is_none() {
+                    return Err(TreeError::NoCloseQuestion);
+                }
+                changes.tasks.push(WindowTask::Ask);
+            }
         }
         Ok(())
     }
@@ -524,6 +552,11 @@ impl RetainedTree {
         content
             .chain(children)
             .chain(windows)
+            .chain(
+                self.close_question
+                    .clone()
+                    .map(|question| Command::SetCloseQuestion { question }),
+            )
             .chain(self.quit.then_some(Command::Quit))
             .collect()
     }

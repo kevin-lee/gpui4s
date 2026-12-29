@@ -3,7 +3,7 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{Pixels, WindowOptions}
+import gpui4s.core.{CloseQuestion, Pixels, WindowOptions}
 import gpui4s.protocol.*
 
 import scala.annotation.tailrec
@@ -33,6 +33,9 @@ enum ReferenceError derives Eq, Show {
   case Cycle(parent: NodeId, child: NodeId)
   case UnknownWindow(id: WindowId)
   case DuplicateWindow(id: WindowId)
+
+  /** `AskBeforeQuit` needs a question. */
+  case NoCloseQuestion
 }
 object ReferenceError {
 
@@ -56,6 +59,7 @@ object ReferenceError {
           "which is the same node or is below it"
       case ReferenceError.UnknownWindow(id) => s"The window ${id.value.show} does not exist"
       case ReferenceError.DuplicateWindow(id) => s"The window ${id.value.show} exists already"
+      case ReferenceError.NoCloseQuestion => "No close question is set"
     }
   }
 }
@@ -77,19 +81,21 @@ enum AppState derives Eq, Show {
 /** The retained tree of a backend as immutable data. It shows what each command means, and the tree of the Rust shim
   * must do the same.
   *
-  * @param parents the parent of each node that has one
+  * @param parents       the parent of each node that has one
+  * @param closeQuestion what a person gets before a close. `None` means that a close needs no question
   */
 final case class ReferenceTree(
   nodes: Map[NodeId, ReferenceNode],
   parents: Map[NodeId, NodeId],
   windows: Map[WindowId, ReferenceWindow],
+  closeQuestion: Option[CloseQuestion],
   app: AppState,
 )
 object ReferenceTree {
 
   type Applied[A] = Either[ReferenceError, A]
 
-  val empty: ReferenceTree = ReferenceTree(Map.empty, Map.empty, Map.empty, AppState.Open)
+  val empty: ReferenceTree = ReferenceTree(Map.empty, Map.empty, Map.empty, none[CloseQuestion], AppState.Open)
 
   extension (tree: ReferenceTree) {
 
@@ -181,6 +187,12 @@ object ReferenceTree {
         tree.window(id).map(window => tree.copy(windows = tree.windows.updated(id, window.copy(title = title))))
 
       case Command.Quit => tree.copy(app = AppState.Quit).asRight
+
+      case Command.SetCloseQuestion(question) => tree.copy(closeQuestion = question.some).asRight
+
+      case Command.ClearCloseQuestion => tree.copy(closeQuestion = none[CloseQuestion]).asRight
+
+      case Command.AskBeforeQuit => Either.cond(tree.closeQuestion.isDefined, tree, ReferenceError.NoCloseQuestion)
     }
 
     /** The commands that make this tree from an empty one, in one fixed order. The retained tree of the Rust shim has
@@ -207,11 +219,12 @@ object ReferenceTree {
         case (id, ReferenceWindow(title, width, height, root)) =>
           Command.OpenWindow(id, WindowOptions(title, width, height), root)
       }
+      val question = tree.closeQuestion.map(Command.SetCloseQuestion(_)).toList
       val quit     = tree.app match {
         case AppState.Open => List.empty
         case AppState.Quit => List(Command.Quit)
       }
-      content ::: children ::: windows ::: quit
+      content ::: children ::: windows ::: question ::: quit
     }
 
     private def put(id: NodeId, node: ReferenceNode): ReferenceTree = tree.copy(nodes = tree.nodes.updated(id, node))

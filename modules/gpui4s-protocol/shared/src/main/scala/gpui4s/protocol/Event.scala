@@ -28,4 +28,7 @@ enum Event derives Eq, Show {
 
   /** The start of the app failed. It answers no command, and the app has nothing to show. */
   case StartFailed(failure: StartFailure)
+
+  /** A person selected "wait" in the question before a close. */
+  case CloseDelayed
 }

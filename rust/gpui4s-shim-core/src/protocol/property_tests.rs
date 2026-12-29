@@ -98,6 +98,13 @@ arbitrary! {
         any::<(WindowId, String)>()
             .prop_map(|(id, title)| Command::SetWindowTitle { id, title }),
         Just(Command::Quit),
+        any::<[String; 4]>().prop_map(|[message, detail, wait_label, quit_label]| {
+            Command::SetCloseQuestion {
+                question: CloseQuestion { message, detail, wait_label, quit_label },
+            }
+        }),
+        Just(Command::ClearCloseQuestion),
+        Just(Command::AskBeforeQuit),
     ];
     Event => prop_oneof![
         (
@@ -122,6 +129,7 @@ arbitrary! {
         any::<String>().prop_map(|message| Event::StartFailed {
             failure: StartFailure::FontNotLoaded { message },
         }),
+        Just(Event::CloseDelayed),
     ];
 }
 

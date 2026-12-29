@@ -112,6 +112,14 @@ object ProtocolGens {
         title <- genText
       } yield Command.SetWindowTitle(id, title),
       Gen.constant(Command.Quit),
+      for {
+        message   <- genText
+        detail    <- genText
+        waitLabel <- genText
+        quitLabel <- genText
+      } yield Command.SetCloseQuestion(CloseQuestion(message, detail, waitLabel, quitLabel)),
+      Gen.constant(Command.ClearCloseQuestion),
+      Gen.constant(Command.AskBeforeQuit),
     )
 
   def genCommands: Gen[List[Command]] = Gen.list(genCommand, Range.linear(0, 20))
@@ -124,6 +132,7 @@ object ProtocolGens {
       } yield Event.Click(node, click.source, click.position, click.modifiers, click.count),
       genWindowId.map(Event.WindowOpened(_)),
       genWindowId.map(Event.WindowClosed(_)),
+      Gen.constant(Event.CloseDelayed),
       for {
         id      <- genWindowId
         message <- genText

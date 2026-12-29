@@ -87,7 +87,7 @@ object RuntimeSpec extends Properties {
   )(backendOf: ReferenceBackend => Backend): App = {
     val reference = ReferenceBackend.create()
     val errors    = new Errors
-    App(reference, errors, Runtime.start(program, options, backendOf(reference))(errors.add))
+    App(reference, errors, Runtime.start(program, options, CloseQuestion.default, backendOf(reference))(errors.add))
   }
 
   /** Starts an app and opens its window. */
@@ -455,7 +455,8 @@ object RuntimeSpec extends Properties {
 
   def testOnErrorFails: Result = {
     val backend = ReferenceBackend.create()
-    val started = Runtime.start(Counter.program, options, backend)(error => sys.error(error.message))
+    val started =
+      Runtime.start(Counter.program, options, CloseQuestion.default, backend)(error => sys.error(error.message))
     backend.sendBytes(Array.empty)
     clickButton(backend, "+")
     Result.all(List(started ==== Right(()), texts(backend).take(1) ==== List("Count: 1")))

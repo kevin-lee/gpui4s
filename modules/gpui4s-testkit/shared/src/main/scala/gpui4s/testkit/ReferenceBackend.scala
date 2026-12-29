@@ -1,11 +1,20 @@
 package gpui4s.testkit
 
+import cats.derived.*
 import cats.syntax.all.*
+import cats.{Eq, Show}
+import gpui4s.core.CloseQuestion
 import gpui4s.protocol.*
 import gpui4s.runtime.{Backend, BackendError}
 
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.{Future, Promise}
+
+/** The buttons of the question before a close. */
+enum CloseAnswer derives Eq, Show {
+  case Wait
+  case QuitNow
+}
 
 /** A backend that keeps a [[ReferenceTree]] in place of a window. A test sends events to it and reads the tree.
   * The commands and the events go through the codecs, as in a real backend.
@@ -14,6 +23,8 @@ import scala.concurrent.{Future, Promise}
   * It also does not call `onWake` by itself. A test waits for [[nextWake]] and then calls [[runWake]], so the test selects
   * the thread and the time. The calls of `send` and `runWake` must not overlap, because they take the place of the User
   * Interface (UI) thread.
+  *
+  * [[clickClose]] and [[answer]] do what a person does to close the app. They follow the rules of the Rust shim.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -37,7 +48,13 @@ final class ReferenceBackend private (
   override def apply(batch: Array[Byte]): Either[BackendError, Unit] =
     state.get.tree.applyBatch(batch) match {
       case Right(tree) =>
-        state.updateAndGet(current => current.copy(tree = tree, batches = current.batches + 1))
+        state.updateAndGet { current =>
+          current.copy(
+            tree = tree,
+            batches = current.batches + 1,
+            openQuestion = ReferenceBackend.questionAfter(batch, tree, current.openQuestion),
+          )
+        }
         ().asRight
       case Left(error) => BackendError.BatchRejected(error.message).asLeft
     }
@@ -62,6 +79,29 @@ final class ReferenceBackend private (
       false
     }
 
+  /** Clicks the close button. With no question, it closes the windows and sends `WindowClosed`. Else the windows stay
+    * open and the question shows, one time only.
+    */
+  def clickClose(): Unit = state.get.tree.closeQuestion match {
+    case Some(question) =>
+      val _ = state.updateAndGet(current => current.copy(openQuestion = current.openQuestion.orElse(question.some)))
+    case None => closeWindows()
+  }
+
+  /** The question that waits for an answer. It stays open when the work ends before the answer. */
+  def openQuestion: Option[CloseQuestion] = state.get.openQuestion
+
+  /** Selects a button of the open question. It does nothing when no question is open. */
+  def answer(answer: CloseAnswer): Unit = state.getAndUpdate(_.copy(openQuestion = none)).openQuestion.foreach { _ =>
+    answer match {
+      case CloseAnswer.Wait => send(List(Event.CloseDelayed))
+      case CloseAnswer.QuitNow => closeWindows()
+    }
+  }
+
+  private def closeWindows(): Unit =
+    send(state.get.tree.windows.keys.toList.sortBy(_.value).map(Event.WindowClosed(_)))
+
   def tree: ReferenceTree = state.get.tree
 
   /** The number of batches that the backend accepted, with the one of `start`. */
@@ -85,11 +125,28 @@ final class ReferenceBackend private (
 }
 object ReferenceBackend {
 
-  final private case class State(tree: ReferenceTree, callbacks: Option[Backend.Callbacks], batches: Int)
+  final private case class State(
+    tree: ReferenceTree,
+    callbacks: Option[Backend.Callbacks],
+    batches: Int,
+    openQuestion: Option[CloseQuestion],
+  )
+
+  /** `AskBeforeQuit` opens the question, and `Quit` ends the app with its question. */
+  private def questionAfter(
+    batch: Array[Byte],
+    tree: ReferenceTree,
+    before: Option[CloseQuestion],
+  ): Option[CloseQuestion] = tree.app match {
+    case AppState.Quit => none
+    case AppState.Open =>
+      val asks = CommandCodec.decode(batch).exists(_.messages.contains(Command.AskBeforeQuit))
+      before.orElse(if (asks) tree.closeQuestion else none)
+  }
 
   def create(): ReferenceBackend =
     new ReferenceBackend(
-      new AtomicReference(State(ReferenceTree.empty, none, 0)),
+      new AtomicReference(State(ReferenceTree.empty, none, 0, none)),
       new AtomicReference(Promise[Unit]()),
     )
 }

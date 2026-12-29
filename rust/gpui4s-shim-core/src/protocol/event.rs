@@ -67,6 +67,8 @@ pub enum Event {
     StartFailed {
         failure: StartFailure,
     },
+    /// A person selected "wait" in the question before a close.
+    CloseDelayed,
 }
 
 /// The operation codes of the events.
@@ -75,6 +77,7 @@ pub(super) mod code {
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
+    pub const CLOSE_DELAYED: u16 = 0x0031;
 }
 
 /// The first byte of the payload of [`Event::StartFailed`].
@@ -119,6 +122,7 @@ impl Event {
                     }
                 });
             }
+            Event::CloseDelayed => writer.message(code::CLOSE_DELAYED, |_payload| ()),
         }
     }
 }

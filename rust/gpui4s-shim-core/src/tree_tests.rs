@@ -208,6 +208,7 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         (open(2, 99), unknown_node),
         (close(2), unknown_window),
         (title(2, "a"), unknown_window),
+        (Command::AskBeforeQuit, TreeError::NoCloseQuestion),
         (
             remove(u64::MAX),
             TreeError::UnknownNode { id: node(u64::MAX) },
@@ -231,8 +232,43 @@ fn commands_to_undo() -> Vec<Command> {
         title(1, "changed"),
         open(9, 5),
         close(1),
+        ask("undo"),
+        Command::AskBeforeQuit,
         Command::Quit,
     ]
+}
+
+fn ask(message: &str) -> Command {
+    Command::SetCloseQuestion {
+        question: CloseQuestion {
+            message: message.to_owned(),
+            detail: "detail".to_owned(),
+            wait_label: "wait".to_owned(),
+            quit_label: "quit".to_owned(),
+        },
+    }
+}
+
+#[test]
+fn the_close_question_is_the_last_one_and_an_error_gives_the_earlier_one_back() {
+    let mut tree = tree_after(vec![ask("a"), ask("b")]);
+    let message = |tree: &RetainedTree| tree.close_question().map(|all| all.message.clone());
+    assert_eq!(message(&tree), Some("b".to_owned()));
+
+    let changes = tree.apply_all(vec![Command::AskBeforeQuit]);
+    assert_eq!(changes.map(|all| all.tasks), Ok(vec![WindowTask::Ask]));
+    for command in [ask("c"), Command::ClearCloseQuestion] {
+        assert!(tree.apply_all(vec![command, remove(99)]).is_err());
+        assert_eq!(message(&tree), Some("b".to_owned()));
+    }
+
+    let cleared = tree.apply_all(vec![Command::ClearCloseQuestion]);
+    assert_eq!(cleared, Ok(Changes::default()));
+    assert_eq!(message(&tree), None);
+    assert_eq!(
+        tree.apply_all(vec![Command::AskBeforeQuit]),
+        Err(TreeError::NoCloseQuestion)
+    );
 }
 
 #[test]
@@ -404,6 +440,9 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
         (id(), vec(any_style_property(), 0..4)).prop_map(|(id, all)| style(id, all)),
         (1_u64..3, id()).prop_map(|(window, root)| open(window, root)),
         (1_u64..3).prop_map(close),
+        Just(ask("random")),
+        Just(Command::ClearCloseQuestion),
+        Just(Command::AskBeforeQuit),
     ]
 }
 
@@ -524,6 +563,16 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![create(u64::MAX, NodeKind::Div), open(u64::MAX, u64::MAX)],
                 vec![Command::Quit],
                 vec![Command::Quit, text(5, "a")],
+            ]),
+        ),
+        (
+            "close-question",
+            encoded(vec![
+                vec![ask("a")],
+                vec![Command::AskBeforeQuit, ask("b")],
+                vec![Command::ClearCloseQuestion, remove(99)],
+                vec![Command::ClearCloseQuestion],
+                vec![Command::ClearCloseQuestion, Command::AskBeforeQuit],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

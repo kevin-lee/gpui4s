@@ -197,6 +197,12 @@ object FixtureSpec extends Properties {
     "close-window"              -> List(Command.CloseWindow(window(1))),
     "set-window-title"          -> List(Command.SetWindowTitle(window(1), "New title")),
     "quit"                      -> List(Command.Quit),
+    "set-close-question"        -> List(
+      Command.SetCloseQuestion(CloseQuestion("Work is still in progress", "저장 중", "Wait", "Quit Now")),
+      Command.SetCloseQuestion(CloseQuestion("", "", "", "")),
+    ),
+    "clear-close-question"      -> List(Command.ClearCloseQuestion),
+    "ask-before-quit"           -> List(Command.AskBeforeQuit),
     "id-and-index-limits"       -> List(
       Command.RemoveNode(node(0L)),
       Command.RemoveNode(node(-1L)),
@@ -245,6 +251,7 @@ object FixtureSpec extends Properties {
       Event.StartFailed(StartFailure.WindowNotOpened(window(1), "no display")),
       Event.StartFailed(StartFailure.FontNotLoaded("not a font: 글꼴")),
     ),
+    "close-delayed"    -> List(Event.CloseDelayed),
     "several-messages" -> List(
       Event.WindowOpened(window(1)),
       click(ClickSource.Mouse, 3f, 4f, 1),

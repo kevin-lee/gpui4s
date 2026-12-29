@@ -325,6 +325,29 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
         ),
         ("quit", vec![Command::Quit]),
         (
+            "set-close-question",
+            vec![
+                Command::SetCloseQuestion {
+                    question: CloseQuestion {
+                        message: "Work is still in progress".to_owned(),
+                        detail: "저장 중".to_owned(),
+                        wait_label: "Wait".to_owned(),
+                        quit_label: "Quit Now".to_owned(),
+                    },
+                },
+                Command::SetCloseQuestion {
+                    question: CloseQuestion {
+                        message: String::new(),
+                        detail: String::new(),
+                        wait_label: String::new(),
+                        quit_label: String::new(),
+                    },
+                },
+            ],
+        ),
+        ("clear-close-question", vec![Command::ClearCloseQuestion]),
+        ("ask-before-quit", vec![Command::AskBeforeQuit]),
+        (
             "id-and-index-limits",
             vec![
                 Command::RemoveNode { id: node(0) },
@@ -453,6 +476,7 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
                 },
             ],
         ),
+        ("close-delayed", vec![Event::CloseDelayed]),
         (
             "several-messages",
             vec![

@@ -2,7 +2,7 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.WindowOptions
+import gpui4s.core.{CloseQuestion, WindowOptions}
 
 /** What a node of the retained tree is. */
 enum NodeKind derives Eq, Show {
@@ -39,5 +39,16 @@ enum Command derives Eq, Show {
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)
+
+  /** Ends the app at once, also while a question is set. */
   case Quit
+
+  /** From now on, a close shows this question. It replaces an earlier one. */
+  case SetCloseQuestion(question: CloseQuestion)
+
+  /** From now on, a close shows no question. */
+  case ClearCloseQuestion
+
+  /** Shows the question now, as a click on the close button does. It needs a question. */
+  case AskBeforeQuit
 }

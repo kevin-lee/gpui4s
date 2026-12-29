@@ -65,6 +65,8 @@ object EventCodec {
         payload.u8(StartFailureCode.FontNotLoaded)
         payload.string(message)
       }
+    case Event.CloseDelayed =>
+      writer.message(EventCode.CloseDelayed.code)(_ => ())
   }
 
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
@@ -99,6 +101,7 @@ object EventCodec {
     case EventCode.WindowOpened => windowId.map(Event.WindowOpened(_))
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))
+    case EventCode.CloseDelayed => Decoder.pure(Event.CloseDelayed)
   }
 
 }

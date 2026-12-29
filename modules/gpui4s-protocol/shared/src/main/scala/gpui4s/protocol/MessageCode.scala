@@ -19,6 +19,9 @@ private[protocol] enum CommandCode(val code: Int) {
   case CloseWindow extends CommandCode(0x0021)
   case SetWindowTitle extends CommandCode(0x0022)
   case Quit extends CommandCode(0x0030)
+  case SetCloseQuestion extends CommandCode(0x0031)
+  case ClearCloseQuestion extends CommandCode(0x0032)
+  case AskBeforeQuit extends CommandCode(0x0033)
 }
 
 /** The operation codes of the events, in the order of the cases of [[Event]]. */
@@ -27,4 +30,5 @@ private[protocol] enum EventCode(val code: Int) {
   case WindowOpened extends EventCode(0x0020)
   case WindowClosed extends EventCode(0x0021)
   case StartFailed extends EventCode(0x0030)
+  case CloseDelayed extends EventCode(0x0031)
 }

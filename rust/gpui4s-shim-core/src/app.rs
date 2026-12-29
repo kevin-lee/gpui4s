@@ -7,14 +7,20 @@
 //! - After each event, the shim draws the changed windows again and does the window tasks, because
 //!   it has the GPUI context there.
 //! - The shim holds no borrow of its state while it calls Scala.
+//!
+//! The question before a close: Scala sets it while work runs that must not be lost. So the shim can
+//! answer the close button at once, with no call to Scala. The question is a dialog of the platform
+//! that does not block, so the app continues behind it. GPUI cannot close the dialog from code, so it
+//! stays open until a person answers, also when the work ends before that.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, EntityId, IntoElement, Render, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Context, EntityId, IntoElement, PromptButton,
+    PromptLevel, Render, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div,
+    prelude::*, px, size,
 };
 
 use crate::OnAppEnd;
@@ -28,6 +34,21 @@ pub type OnEvent = Rc<dyn Fn(&[u8])>;
 
 /// The function that the shim calls after another thread finished work. It must not panic.
 pub type OnWake = Rc<dyn Fn()>;
+
+/// The function that tells the platform if the process can end, after [`Terminate::Later`]. The shim
+/// calls it with no GPUI context, because the platform can call GPUI from inside it.
+pub type OnTerminateReply = Rc<dyn Fn(bool)>;
+
+/// The answer to a platform that wants to end the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Terminate {
+    Now,
+    /// A person must answer first. The shim then calls [`OnTerminateReply`] one time.
+    Later,
+}
+
+/// The place of the button "quit now" in the question. The other button is "wait".
+const QUIT_NOW: usize = 1;
 
 struct OpenWindow {
     id: WindowId,
@@ -46,6 +67,12 @@ struct State {
     /// The number of windows that GPUI opens now.
     opening: usize,
     ended: bool,
+    /// The question before a close is open.
+    asking: bool,
+    /// The platform waits for the answer to [`Terminate::Later`].
+    terminating: bool,
+    /// Calls GPUI from [`Shim::should_terminate`], where the platform gives no context.
+    gpui: Option<AsyncApp>,
     failure: Option<StartFailure>,
     #[cfg(any(test, feature = "test-support"))]
     drawn_texts: Vec<String>,
@@ -59,18 +86,25 @@ pub struct Shim {
     on_event: OnEvent,
     on_wake: OnWake,
     on_app_end: OnAppEnd,
+    on_terminate_reply: OnTerminateReply,
     wake_signal: Arc<WakeSignal>,
 }
 
 impl Shim {
     /// `on_app_end` gets the GPUI context one time, when the app has no window left. The front end
     /// must end the event loop there, in the way of its platform.
-    pub fn new(on_event: OnEvent, on_wake: OnWake, on_app_end: OnAppEnd) -> Rc<Self> {
+    pub fn new(
+        on_event: OnEvent,
+        on_wake: OnWake,
+        on_app_end: OnAppEnd,
+        on_terminate_reply: OnTerminateReply,
+    ) -> Rc<Self> {
         Rc::new(Self {
             state: RefCell::default(),
             on_event,
             on_wake,
             on_app_end,
+            on_terminate_reply,
             wake_signal: Arc::new(WakeSignal::new()),
         })
     }
@@ -99,6 +133,7 @@ impl Shim {
 
     /// Opens the windows of the first batch. GPUI calls it when the app is ready.
     pub fn launch(self: &Rc<Self>, cx: &mut App) {
+        self.state.borrow_mut().gpui = Some(cx.to_async());
         cx.on_window_closed({
             let shim = self.clone();
             move |cx, id| shim.window_closed(id, cx)
@@ -192,7 +227,105 @@ impl Shim {
                 set_title(self.handles(|window| window.id == id), &title, cx);
             }
             WindowTask::Quit => close(self.handles(|_| true), cx),
+            WindowTask::Ask => {
+                if let Some(window) = self.handles(|_| true).first() {
+                    let _ = window.update(cx, |_view, window, cx| self.ask(window, cx));
+                }
+            }
         }
+    }
+
+    fn has_question(&self) -> bool {
+        self.state.borrow().tree.close_question().is_some()
+    }
+
+    /// The answer to the close button.
+    fn should_close(self: &Rc<Self>, window: &mut Window, cx: &mut App) -> bool {
+        let closes = !self.has_question();
+        if !closes {
+            self.ask(window, cx);
+        }
+        closes
+    }
+
+    /// Shows the question. It does nothing while the question is open, or when no question is set.
+    fn ask(self: &Rc<Self>, window: &mut Window, cx: &mut App) {
+        let question = {
+            let mut state = self.state.borrow_mut();
+            let question = state.tree.close_question().filter(|_| !state.asking);
+            let question = question.cloned();
+            state.asking |= question.is_some();
+            question
+        };
+        let Some(question) = question else { return };
+        // After a quit from the Dock, other windows can cover this one, or it can be minimized.
+        cx.activate(true);
+        window.activate_window();
+        // The first button gets the Return key on macOS, so it is the one that loses nothing.
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &question.message,
+            Some(&question.detail),
+            &[
+                PromptButton::ok(question.wait_label),
+                PromptButton::new(question.quit_label),
+            ],
+            cx,
+        );
+        let shim = self.clone();
+        cx.spawn(async move |cx| {
+            let answer = answer.await;
+            cx.update(|cx| shim.answered(answer.ok(), cx));
+        })
+        .detach();
+    }
+
+    /// `answer` is the place of the button. It is `None` when the window went away with the question.
+    fn answered(self: &Rc<Self>, answer: Option<usize>, cx: &mut App) {
+        self.state.borrow_mut().asking = false;
+        let terminating = self.state.borrow().terminating;
+        match answer {
+            None => {}
+            Some(QUIT_NOW) if terminating => self.reply_to_terminate(true, cx),
+            Some(QUIT_NOW) => close(self.handles(|_| true), cx),
+            // The work ended while the question was open.
+            Some(_) if terminating && !self.has_question() => self.reply_to_terminate(true, cx),
+            Some(_) => {
+                if terminating {
+                    self.reply_to_terminate(false, cx);
+                }
+                self.send(Event::CloseDelayed, cx);
+            }
+        }
+    }
+
+    /// The platform wants to end the process, for example for a quit from the Dock or a logout. The
+    /// front end calls it outside a GPUI context.
+    pub fn should_terminate(self: &Rc<Self>) -> Terminate {
+        let gpui = self.state.borrow().gpui.clone();
+        let window = self.handles(|_| true).first().copied();
+        match (gpui, window) {
+            (Some(mut gpui), Some(window)) if self.has_question() => {
+                let _ = window.update(&mut gpui, |_view, window, cx| self.ask(window, cx));
+                let mut state = self.state.borrow_mut();
+                // Without an open question, nobody would answer the platform.
+                state.terminating = state.asking;
+                if state.asking {
+                    Terminate::Later
+                } else {
+                    Terminate::Now
+                }
+            }
+            _ => Terminate::Now,
+        }
+    }
+
+    /// A task of the event loop has no GPUI context while it does not call `update`.
+    fn reply_to_terminate(self: &Rc<Self>, ends: bool, cx: &mut App) {
+        self.state.borrow_mut().terminating = false;
+        let shim = self.clone();
+        cx.spawn(async move |_cx| (shim.on_terminate_reply)(ends))
+            .detach();
     }
 
     fn open(self: &Rc<Self>, id: WindowId, cx: &mut App) {
@@ -215,7 +348,11 @@ impl Shim {
         self.state.borrow_mut().opening += 1;
         let window = cx.open_window(options, {
             let shim = self.clone();
-            move |_window, cx| {
+            move |window, cx| {
+                window.on_window_should_close(cx, {
+                    let shim = shim.clone();
+                    move |window, cx| shim.should_close(window, cx)
+                });
                 cx.new(|_cx| RootView {
                     shim,
                     window: id,
@@ -313,16 +450,21 @@ impl Shim {
         cx.defer(move |cx| shim.end_without_windows(cx));
     }
 
-    fn end_without_windows(&self, cx: &mut App) {
-        let ends = {
+    fn end_without_windows(self: &Rc<Self>, cx: &mut App) {
+        let (ends, terminating) = {
             let mut state = self.state.borrow_mut();
             let ends = !state.ended && state.opening == 0 && cx.windows().is_empty();
             state.ended |= ends;
-            ends
+            (ends, state.terminating)
         };
         if ends {
             self.wake_signal.end();
-            (self.on_app_end)(cx);
+            if terminating {
+                // The platform waits in its own loop, and it ends the process after the reply.
+                self.reply_to_terminate(true, cx);
+            } else {
+                (self.on_app_end)(cx);
+            }
         }
     }
 
