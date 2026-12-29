@@ -15,6 +15,7 @@ object TodoAppSpec extends Properties {
   override def tests: List[Test] = List(
     example("the list keeps its scroll offset when a task goes away and a new one comes", testScroll),
     example("the window shows the task below the mouse and the position of the mouse", testMouse),
+    example("the app works with the keyboard only", testKeyboard),
   )
 
   def testScroll: Result = HeadlessApp.run(TodoApp) { app =>
@@ -36,6 +37,39 @@ object TodoAppSpec extends Properties {
         Result.assert((top("Task 5"), before).mapN(_ > _).contains(true)).log("the rows below the new one move down"),
         Result.assert(app.drawnTexts.contains("Scroll events: 1")).log(app.drawnTexts.toString),
         Result.assert(app.drawnTexts.contains("13 of 13 open")).log(app.drawnTexts.toString),
+      )
+    )
+  }
+
+  /** No step uses the mouse. */
+  def testKeyboard: Result = HeadlessApp.run(TodoApp) { app =>
+    def after(keys: String*): Either[gpui4s.runtime.BackendError, Option[String]] =
+      keys.toList.traverse_(app.key(_)).map(_ => app.focusedLabel)
+    def isVisible(label: String): Result                                          = {
+      val list = app.nodeOf(label).flatMap(app.parentOf).flatMap(app.parentOf)
+      Result
+        .assert(list.isDefined && app.bounds(label).exists(row => row.y >= 50f && row.y + row.height <= 370f))
+        .log(label)
+    }
+    Result.all(
+      List(
+        after("tab", "enter") ==== Right(Some("Add")),
+        Result.assert(app.drawnTexts.contains("13 of 13 open")).log(app.drawnTexts.toString),
+        after("tab") ==== Right(Some("Task 13")),
+        after("down", "down") ==== Right(Some("Task 2")),
+        // "Done", "Up" and "Remove" are the buttons of the task.
+        after("tab", "space") ==== Right(Some("Open")),
+        Result.assert(app.drawnTexts.contains("12 of 13 open")).log(app.drawnTexts.toString),
+        after("tab", "enter") ==== Right(Some("Up")),
+        after("tab", "enter") ==== Right(Some("Task 1")),
+        after("delete") ==== Right(Some("Task 3")),
+        Result.assert(app.drawnTexts.contains("11 of 11 open")).log(app.drawnTexts.toString),
+        after(List.fill(8)("down")*) ==== Right(Some("Task 11")),
+        isVisible("Task 11"),
+        after("down", "down", "backspace") ==== Right(Some("Task 11")),
+        after(List.fill(12)("up")*) ==== Right(Some("Task 13")),
+        isVisible("Task 13"),
+        app.treesAgree ==== true,
       )
     )
   }

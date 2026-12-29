@@ -23,10 +23,13 @@ pub(crate) mod property_tests;
 mod test_codec;
 
 pub use codec::{Batch, decode_commands, encode_events};
-pub use command::{CloseQuestion, Command, EventKind, Listeners, NodeKind, WindowOptions};
+pub use command::{
+    CloseQuestion, Command, EventKind, Focusability, Listeners, NodeKind, WindowOptions,
+};
 pub use error::{CodeKind, NumberKind, ProtocolError};
 pub use event::{
-    ClickSource, Event, HoverEvent, Modifiers, MouseButton, Position, ScrollDelta, StartFailure,
+    ClickSource, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton, Position,
+    ScrollDelta, StartFailure,
 };
 pub use number::{
     ChildIndex, ClickCount, FlexFactor, Fraction, Lines, NodeId, Opacity, Pixels, Rems, WindowId,

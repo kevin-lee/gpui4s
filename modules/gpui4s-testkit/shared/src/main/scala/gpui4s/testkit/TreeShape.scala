@@ -1,7 +1,7 @@
 package gpui4s.testkit
 
 import cats.syntax.all.*
-import gpui4s.core.{Element, StateStyles}
+import gpui4s.core.{Element, Focusability, StateStyles}
 import gpui4s.protocol.*
 import gpui4s.runtime.{RenderedTree, StyleProperties}
 
@@ -21,7 +21,11 @@ object TreeShape {
   final case class Node(depth: Int, content: Content)
 
   enum Content {
-    case Div(styles: Map[StyleState, Map[StylePropertyName, StyleProperty]], listeners: Set[EventKind])
+    case Div(
+      styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+      listeners: Set[EventKind],
+      focusability: Focusability,
+    )
     case Text(content: String)
   }
 
@@ -31,9 +35,11 @@ object TreeShape {
     shape.nodes match {
       case Node(_, Content.Text(_)) :: _ =>
         TreeShape(
-          Node(0, Content.Div(Map.empty, Set.empty)) :: shape.nodes.map(node => node.copy(depth = node.depth + 1))
+          Node(0, Content.Div(Map.empty, Set.empty, Focusability.NotFocusable)) :: shape
+            .nodes
+            .map(node => node.copy(depth = node.depth + 1))
         )
-      case Node(_, Content.Div(_, _)) :: _ | Nil => shape
+      case Node(_, Content.Div(_, _, _)) :: _ | Nil => shape
     }
   }
 
@@ -45,8 +51,8 @@ object TreeShape {
       case (depth, Element.Keyed(_, inner)) :: rest => go((depth, inner) :: rest, done)
       case (depth, Element.Memo(_, dependency, _, render)) :: rest => go((depth, render(dependency)) :: rest, done)
       case (depth, Element.Text(content)) :: rest => go(rest, Node(depth, Content.Text(content)) :: done)
-      case (depth, Element.Div(styles, handlers, children)) :: rest =>
-        val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers))
+      case (depth, Element.Div(styles, handlers, focus, children)) :: rest =>
+        val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers), focus.focusability)
         go(children.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)
     }
     TreeShape(go(List((0, element)), List.empty))
@@ -60,8 +66,9 @@ object TreeShape {
       case (depth, id) :: rest =>
         tree.nodes.get(id) match {
           case Some(ReferenceNode.Text(content)) => go(rest, Node(depth, Content.Text(content)) :: done)
-          case Some(ReferenceNode.Div(styles, listeners, children)) =>
-            go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, Content.Div(styles, listeners)) :: done)
+          case Some(ReferenceNode.Div(styles, listeners, focusability, children)) =>
+            val content = Content.Div(styles, listeners, focusability)
+            go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)
           case None => none
         }
     }
@@ -70,7 +77,14 @@ object TreeShape {
 
   /** A state with no property is not in the result, as in [[ReferenceNode.Div]]. */
   private def stylesOf(styles: StateStyles): Map[StyleState, Map[StylePropertyName, StyleProperty]] =
-    List(StyleState.Base -> styles.base, StyleState.Hover -> styles.hover, StyleState.Active -> styles.active)
+    List(
+      StyleState.Base         -> styles.base,
+      StyleState.Hover        -> styles.hover,
+      StyleState.Active       -> styles.active,
+      StyleState.InFocus      -> styles.inFocus,
+      StyleState.Focus        -> styles.focus,
+      StyleState.FocusVisible -> styles.focusVisible,
+    )
       .map {
         case (state, style) => state -> StyleProperties.of(style).map(property => property.name -> property).toMap
       }

@@ -31,6 +31,9 @@ object Cmd {
     case Attempt[F[*], A, Msg](run: () => F[A], toMsg: Either[Throwable, A] => Msg, onClose: OnClose)
         extends Action[F, Msg]
 
+    /** Gives the focus of the keyboard to the element with this handle. */
+    case Focus[F[*], Msg](handle: FocusHandle) extends Action[F, Msg]
+
     /** Ends the app. While work with [[OnClose.Ask]] runs, a person gets the question first. */
     case Quit[F[*], Msg]() extends Action[F, Msg]
 
@@ -49,6 +52,11 @@ object Cmd {
   /** Runs an effect, and makes a message from its result or its failure. */
   def attempt[F[*], A, Msg](fa: => F[A])(toMsg: Either[Throwable, A] => Msg): Cmd[F, Msg] =
     Cmd(Chain.one(Action.Attempt(() => fa, toMsg, OnClose.Ignore)))
+
+  /** Gives the focus of the keyboard to the element that has this handle after the update, and scrolls it into view.
+    * When no element has it, `onError` gets the problem, and the focus stays where it is.
+    */
+  def focus[F[*], Msg](handle: FocusHandle): Cmd[F, Msg] = Cmd(Chain.one(Action.Focus(handle)))
 
   /** Ends the app, as a click on the close button does. While work with `askBeforeClose` runs, a person gets the
     * question first, also for work of the same command.
@@ -72,6 +80,7 @@ object Cmd {
     def askBeforeClose: Cmd[F, Msg] = Cmd(cmd.actions.map {
       case Action.Effect(run, _) => Action.Effect(run, OnClose.Ask)
       case Action.Attempt(run, toMsg, _) => Action.Attempt(run, toMsg, OnClose.Ask)
+      case Action.Focus(handle) => Action.Focus(handle)
       case Action.Quit() => Action.Quit()
       case Action.QuitNow() => Action.QuitNow()
     })

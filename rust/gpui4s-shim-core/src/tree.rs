@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::protocol::{
-    ChildIndex, CloseQuestion, Command, EventKind, Listeners, NodeId, NodeKind, Overflow,
-    ProtocolError, StyleProperty, StyleState, WindowId, WindowOptions, decode_commands,
+    ChildIndex, CloseQuestion, Command, EventKind, Focusability, Listeners, NodeId, NodeKind,
+    Overflow, ProtocolError, StyleProperty, StyleState, WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -53,6 +53,10 @@ pub enum TreeError {
     },
     DuplicateWindow {
         id: WindowId,
+    },
+    /// `FocusNode` needs a node that can have the focus.
+    NotFocusable {
+        id: NodeId,
     },
     /// `AskBeforeQuit` needs a question.
     NoCloseQuestion,
@@ -118,6 +122,9 @@ impl fmt::Display for TreeError {
             TreeError::DuplicateWindow { id } => {
                 write!(formatter, "The window {} exists already", signed(id.0))
             }
+            TreeError::NotFocusable { id } => {
+                write!(formatter, "The node {} cannot have the focus", signed(id.0))
+            }
             TreeError::NoCloseQuestion => write!(formatter, "No close question is set"),
         }
     }
@@ -155,6 +162,9 @@ pub struct StateStyles {
     pub base: StyleTable,
     pub hover: StyleTable,
     pub active: StyleTable,
+    pub in_focus: StyleTable,
+    pub focus: StyleTable,
+    pub focus_visible: StyleTable,
 }
 
 impl StateStyles {
@@ -163,6 +173,9 @@ impl StateStyles {
             StyleState::Base => &mut self.base,
             StyleState::Hover => &mut self.hover,
             StyleState::Active => &mut self.active,
+            StyleState::InFocus => &mut self.in_focus,
+            StyleState::Focus => &mut self.focus,
+            StyleState::FocusVisible => &mut self.focus_visible,
         }
     }
 
@@ -172,19 +185,33 @@ impl StateStyles {
             StyleState::Base => &self.base,
             StyleState::Hover => &self.hover,
             StyleState::Active => &self.active,
+            StyleState::InFocus => &self.in_focus,
+            StyleState::Focus => &self.focus,
+            StyleState::FocusVisible => &self.focus_visible,
         }
     }
 
     /// A person can scroll the content.
-    fn scrolls(&self) -> bool {
-        self.base.values().any(|property| {
-            matches!(
-                property,
-                StyleProperty::OverflowX(Overflow::Scroll)
-                    | StyleProperty::OverflowY(Overflow::Scroll)
-            )
-        })
+    pub fn scrolls(&self) -> bool {
+        self.scroll_axes() != ScrollAxes::default()
     }
+
+    pub fn scroll_axes(&self) -> ScrollAxes {
+        self.base
+            .values()
+            .fold(ScrollAxes::default(), |axes, property| match property {
+                StyleProperty::OverflowX(Overflow::Scroll) => ScrollAxes { x: true, ..axes },
+                StyleProperty::OverflowY(Overflow::Scroll) => ScrollAxes { y: true, ..axes },
+                _ => axes,
+            })
+    }
+}
+
+/// The directions in which a person can scroll the content of a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScrollAxes {
+    pub x: bool,
+    pub y: bool,
 }
 
 /// A container.
@@ -192,24 +219,30 @@ impl StateStyles {
 pub struct DivNode {
     pub styles: StateStyles,
     pub listeners: Listeners,
+    pub focusability: Focusability,
     /// The node has a click listener, or had one before. It stays `true`, because GPUI ends a press
     /// only on an element that tracks clicks.
     pub tracks_clicks: bool,
-    /// GPUI keeps state for the node, or did so before: a press, the mouse over it, or a scroll
-    /// offset. It stays `true`, so the state is still there when the node needs it again.
+    /// GPUI keeps state for the node, or did so before: a press, the mouse over it, a scroll offset,
+    /// or the focus. It stays `true`, so the state is still there when the node needs it again.
     pub has_state: bool,
     pub children: Vec<NodeId>,
 }
 
 impl DivNode {
-    /// Call it after each change of the styles or of the listeners.
+    pub fn is_focusable(&self) -> bool {
+        self.focusability != Focusability::NotFocusable
+    }
+
+    /// Call it after each change of the styles, the listeners or the focusability.
     fn update_state(&mut self) {
         self.tracks_clicks |= self.listeners.contains(EventKind::Click);
         self.has_state |= self.tracks_clicks
             || self.listeners.contains(EventKind::Hover)
             || !self.styles.hover.is_empty()
             || !self.styles.active.is_empty()
-            || self.styles.scrolls();
+            || self.styles.scrolls()
+            || self.is_focusable();
     }
 }
 
@@ -237,6 +270,10 @@ pub enum WindowTask {
     SetTitle {
         id: WindowId,
         title: String,
+    },
+    /// Give the focus of the keyboard to a node.
+    Focus {
+        id: NodeId,
     },
     Quit,
     /// Show the question before a close now.
@@ -292,6 +329,25 @@ impl RetainedTree {
     /// If the node exists and listens to this kind of event.
     pub fn listens(&self, id: NodeId, event: EventKind) -> bool {
         matches!(self.node(id), Some(Node::Div(div)) if div.listeners.contains(event))
+    }
+
+    /// If the node exists and can have the focus of the keyboard.
+    pub fn is_focusable(&self, id: NodeId) -> bool {
+        matches!(self.node(id), Some(Node::Div(div)) if div.is_focusable())
+    }
+
+    /// The nodes around a node, from its parent to the root.
+    pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
+        std::iter::successors(self.parents.get(&id), |id| self.parents.get(id)).copied()
+    }
+
+    /// The window that shows the node.
+    pub fn window_of(&self, id: NodeId) -> Option<WindowId> {
+        let root = self.ancestors(id).last().unwrap_or(id);
+        self.windows
+            .iter()
+            .find(|(_, window)| window.root == root)
+            .map(|(id, _)| *id)
     }
 
     /// What a person gets before a close. `None` means that a close needs no question.
@@ -440,6 +496,18 @@ impl RetainedTree {
                 div.update_state();
                 changes.redraw = true;
             }
+            Command::SetFocusability { id, focusability } => {
+                let div = self.div_mut(id, saved)?;
+                div.focusability = focusability;
+                div.update_state();
+                changes.redraw = true;
+            }
+            Command::FocusNode { id } => {
+                if !self.div(id)?.is_focusable() {
+                    return Err(TreeError::NotFocusable { id });
+                }
+                changes.tasks.push(WindowTask::Focus { id });
+            }
             Command::OpenWindow {
                 id,
                 options,
@@ -555,17 +623,15 @@ impl RetainedTree {
             self.nodes.get(&ancestor),
             Some(Node::Div(div)) if !div.children.is_empty()
         );
-        id == ancestor
-            || (has_children
-                && std::iter::successors(self.parents.get(&id), |id| self.parents.get(id))
-                    .any(|parent| *parent == ancestor))
+        id == ancestor || (has_children && self.ancestors(id).any(|parent| parent == ancestor))
     }
 
     /// The commands that make this tree from an empty one, in one fixed order. Two trees are equal
     /// for Scala when their commands are equal. `ReferenceTree` has the same function.
     ///
     /// They do not show [`DivNode::tracks_clicks`] and [`DivNode::has_state`]. A node has a command
-    /// for the hover and the active style only when that style has a property.
+    /// for the style of a state, except for the base, only when that style has a property. It has a
+    /// command for the focusability only when it can have the focus.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -603,6 +669,10 @@ impl RetainedTree {
                     id,
                     events: div.listeners,
                 }])
+                .chain(div.is_focusable().then_some(Command::SetFocusability {
+                    id,
+                    focusability: div.focusability,
+                }))
                 .collect()
             }
         });

@@ -12,6 +12,8 @@ use crate::protocol::{
 };
 use crate::test_support::TestApp;
 
+#[path = "focus_tests.rs"]
+mod focus;
 #[path = "mouse_tests.rs"]
 mod mouse;
 

@@ -19,7 +19,11 @@ object WebTestMain {
       WebTestApp.finishSaves,
       () => WebTestApp.countSaves,
       () => MouseTestApp.countViews,
-      () => MouseTestApp.ask(),
+      () => {
+        // Only one of the 2 runs.
+        MouseTestApp.ask()
+        KeyTestApp.ask()
+      },
     )
     TestPage.search match {
       case "?checks" => WebBackend.load().foreach(_.foreach(runChecks))(JSExecutionContext.queue)
@@ -32,6 +36,7 @@ object WebTestMain {
             WebTestApp.main(args)
           }(JSExecutionContext.queue)
       case "?mouse" => MouseTestApp.main(args)
+      case "?keys" => KeyTestApp.main(args)
       case _ => WebTestApp.main(args)
     }
   }

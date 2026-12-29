@@ -14,10 +14,10 @@ object TestPage {
 
   private val log: js.Array[String] = js.Array()
 
-  private val mouse: js.Array[String] = js.Array()
+  private val events: js.Array[String] = js.Array()
 
-  def addMouse(line: String): Unit = {
-    val _ = mouse.push(line)
+  def addEvent(line: String): Unit = {
+    val _ = events.push(line)
   }
 
   def addError(error: String): Unit = {
@@ -31,7 +31,7 @@ object TestPage {
   /** @param finishSaves ends the work of each "Save" that runs now, as a success for `true`
     * @param countSaves  gives the number of them
     * @param countViews  gives the number of calls of `view` of [[MouseTestApp]]
-    * @param ask         shows the question of [[MouseTestApp]]
+    * @param ask         shows the question of [[MouseTestApp]] or of [[KeyTestApp]]
     */
   def install(finishSaves: Boolean => Unit, countSaves: () => Int, countViews: () => Int, ask: () => Unit): Unit =
     js.Dynamic.global.globalThis.gpui4sTest = js
@@ -41,7 +41,7 @@ object TestPage {
         log = log,
         finishSaves = finishSaves: js.Function1[Boolean, Unit],
         countSaves = countSaves: js.Function0[Int],
-        mouse = mouse,
+        events = events,
         countViews = countViews: js.Function0[Int],
         ask = ask: js.Function0[Unit],
       )

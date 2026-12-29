@@ -44,6 +44,8 @@ object RuntimeSpec extends Properties {
     example("an exception of onError is ignored", testOnErrorFails),
     example("the first command starts when the window is open", testInitCommand),
     example("Cmd.attempt gives the result and the failure to its function", testAttempt),
+    example("Cmd.focus uses the tree after the update, and a handle with no element is reported", testFocus),
+    example("Cmd.focus after Cmd.quitNow in the same command sends nothing", testFocusAfterQuit),
     example("Cmd.quit sends Quit one time, and ends the app", testQuit),
     example("Cmd.quit after WindowClosed in the same batch sends nothing", testQuitAfterClose),
     example("50000 effects that finish at once do not overflow the stack", testEffectChain),
@@ -114,7 +116,7 @@ object RuntimeSpec extends Properties {
   /** The nodes that listen to clicks and have a text with this label as a child. */
   private def buttons(backend: ReferenceBackend, label: String): List[NodeId] =
     backend.tree.nodes.toList.collect {
-      case (id, ReferenceNode.Div(_, listeners, children))
+      case (id, ReferenceNode.Div(_, listeners, _, children))
            if listeners.contains(EventKind.Click) &&
              children.exists(backend.tree.nodes.get(_).contains(ReferenceNode.Text(label))) =>
         id
@@ -344,6 +346,10 @@ object RuntimeSpec extends Properties {
       Event.MouseMove(node, events.mouseMove.position, events.mouseMove.pressedButton, events.mouseMove.modifiers),
       Event.Hover(node, events.hover),
       Event.Scroll(node, events.scroll.position, events.scroll.delta, events.scroll.modifiers),
+      Event.KeyDown(node, events.keyDown.keystroke, events.keyDown.press),
+      Event.KeyUp(node, events.keyUp.keystroke),
+      Event.Focus(node),
+      Event.Blur(node),
     )
   }
 
@@ -358,10 +364,58 @@ object RuntimeSpec extends Properties {
           .onMouseMoveWith(event => Option.when(event === events.mouseMove)("move"))
           .onHoverWith(event => Option.when(event === events.hover)("hover"))
           .onScrollWith(event => Option.when(event === events.scroll)("scroll"))
+          .onKeyDownWith(event => Option.when(event === events.keyDown)("keyDown"))
+          .onKeyUpWith(event => Option.when(event === events.keyUp)("keyUp"))
+          .onFocus("focus")
+          .onBlur("blur")
       }
     )
     app.backend.send(eventsOf(NodeId(1L)))
-    Result.all(List(noErrors(app), texts(app.backend) ==== List("click,down,up,move,hover,scroll")))
+    Result.all(
+      List(noErrors(app), texts(app.backend) ==== List("click,down,up,move,hover,scroll,keyDown,keyUp,focus,blur"))
+    )
+  }
+
+  /** The message n adds the row n, and gives it the focus. A negative one gives the focus to a row and adds none. */
+  def testFocus: Result = {
+    val app                                  = open(
+      Program[Id, List[Int], Int](
+        init = (List(1), Cmd.focus(FocusHandle.of(1))),
+        update = (msg, model) =>
+          if (msg < 0) (model, Cmd.focus(FocusHandle.of(-msg)))
+          else (msg :: model, Cmd.focus(FocusHandle.of(msg))),
+        view = model =>
+          div(model.map(n => div(text(n.show)).trackFocus(FocusHandle.of(n)).key(n)) ::: buttonsFor(List(2, -1, -9))*),
+        subscriptions = _ => Sub.none,
+      )
+    )
+    def rowOf(label: String): Option[NodeId] = app.backend.tree.nodes.collectFirst {
+      case (id, ReferenceNode.Div(_, listeners, _, children))
+           if listeners.isEmpty &&
+             children.exists(app.backend.tree.nodes.get(_).contains(ReferenceNode.Text(label))) =>
+        id
+    }
+    List("add 2", "add -1", "add -9").foreach(clickButton(app.backend, _))
+    Result.all(
+      List(
+        app.backend.focused.map(_.some) ==== List(rowOf("1"), rowOf("2"), rowOf("1")),
+        app.errors.toList ==== List(RuntimeError.FocusTargetNotFound(FocusHandle.of(9))),
+      )
+    )
+  }
+
+  private def buttonsFor(messages: List[Int]): List[Element[Int]] =
+    messages.map(n => button(s"add ${n.show}").onClick(n).key(Key.Number(100L + n)))
+
+  def testFocusAfterQuit: Result = {
+    val handle = FocusHandle.of(1)
+    val app    = open(
+      simple[Int, Int](0)((_, model) => (model, Cmd.quitNow |+| Cmd.focus(handle)))(_ =>
+        div(button("+").trackFocus(handle).onClick(1))
+      )
+    )
+    clickButton(app.backend, "+")
+    Result.all(List(noErrors(app), app.backend.tree.app ==== AppState.Quit, app.backend.focused ==== List.empty))
   }
 
   def testNoHandler: Result = {
@@ -376,8 +430,8 @@ object RuntimeSpec extends Properties {
     clickButton(app.backend, "+")
     Result.all(
       List(
-        app.errors.toList ==== List.fill(6)(RuntimeError.HandlerNotFound(removed)) :::
-          List.fill(6)(RuntimeError.HandlerNotFound(silent)),
+        app.errors.toList ==== List.fill(10)(RuntimeError.HandlerNotFound(removed)) :::
+          List.fill(10)(RuntimeError.HandlerNotFound(silent)),
         texts(app.backend).take(1) ==== List("1"),
       )
     )
@@ -410,7 +464,7 @@ object RuntimeSpec extends Properties {
         .tree
         .nodes
         .collect {
-          case (id, ReferenceNode.Div(_, listeners, _)) if listeners.contains(EventKind.MouseMove) => id
+          case (id, ReferenceNode.Div(_, listeners, _, _)) if listeners.contains(EventKind.MouseMove) => id
         }
         .toList
         .sortBy(_.value)

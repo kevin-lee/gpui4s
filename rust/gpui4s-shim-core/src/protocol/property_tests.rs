@@ -76,6 +76,13 @@ arbitrary! {
         any::<(Pixels, Pixels)>().prop_map(|(x, y)| ScrollDelta::InPixels { x, y }),
         any::<(Lines, Lines)>().prop_map(|(x, y)| ScrollDelta::InLines { x, y }),
     ];
+    Focusability => prop_oneof![
+        Just(Focusability::NotFocusable),
+        Just(Focusability::Focusable),
+        any::<i32>().prop_map(|index| Focusability::TabStop { index }),
+    ];
+    Keystroke => any::<(String, Option<String>, Modifiers)>()
+        .prop_map(|(key, key_char, modifiers)| Keystroke { key, key_char, modifiers });
     Modifiers => any::<[bool; 5]>().prop_map(|[control, alt, shift, platform, function]| {
         Modifiers { control, alt, shift, platform, function }
     });
@@ -96,6 +103,9 @@ arbitrary! {
             .prop_map(|(id, state, properties)| Command::ClearStyle { id, state, properties }),
         any::<(NodeId, Listeners)>()
             .prop_map(|(id, events)| Command::SetListeners { id, events }),
+        any::<(NodeId, Focusability)>()
+            .prop_map(|(id, focusability)| Command::SetFocusability { id, focusability }),
+        any::<NodeId>().prop_map(|id| Command::FocusNode { id }),
         any::<(WindowId, String, Pixels, Pixels, NodeId)>().prop_map(
             |(id, title, width, height, root_node)| Command::OpenWindow {
                 id,
@@ -160,6 +170,12 @@ arbitrary! {
         any::<(NodeId, Position, ScrollDelta, Modifiers)>().prop_map(
             |(node, position, delta, modifiers)| Event::Scroll { node, position, delta, modifiers }
         ),
+        (any::<NodeId>(), any::<Keystroke>(), one_of(KeyPress::ALL))
+            .prop_map(|(node, keystroke, press)| Event::KeyDown { node, keystroke, press }),
+        any::<(NodeId, Keystroke)>()
+            .prop_map(|(node, keystroke)| Event::KeyUp { node, keystroke }),
+        any::<NodeId>().prop_map(|node| Event::Focus { node }),
+        any::<NodeId>().prop_map(|node| Event::Blur { node }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
         any::<WindowId>().prop_map(|id| Event::WindowClosed { id }),
         any::<(WindowId, String)>().prop_map(|(id, message)| Event::StartFailed {

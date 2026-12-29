@@ -55,6 +55,19 @@ object ShimTestC {
   @blocking
   def scroll(node: CLongLong, y: CFloat): CInt = extern
 
+  /** Presses a key, for example `enter` or `shift-tab`. `isHeld` is 1 when the keyboard repeats it. */
+  @name("g4s_test_key_down")
+  @blocking
+  def keyDown(key: Ptr[Byte], len: CSize, isHeld: CInt): CInt = extern
+
+  @name("g4s_test_key_up")
+  @blocking
+  def keyUp(key: Ptr[Byte], len: CSize): CInt = extern
+
+  /** The node that had the focus in the last frame, or 0. */
+  @name("g4s_test_focus")
+  def focus(): CLongLong = extern
+
   /** The waiting mouse moves and scroll events go to Scala, as before each frame of a real window. */
   @name("g4s_test_next_frame")
   @blocking

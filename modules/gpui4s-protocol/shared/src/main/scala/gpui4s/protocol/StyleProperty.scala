@@ -4,7 +4,8 @@ import cats.derived.*
 import cats.{Eq, Show}
 import gpui4s.core
 
-/** The state of a node that a style applies to. The style of a later state wins.
+/** The state of a node that a style applies to. When more than one is true, the later one of this order wins, as in
+  * GPUI: `Base`, `InFocus`, `Focus`, `FocusVisible`, `Hover`, `Active`.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -17,6 +18,15 @@ enum StyleState derives Eq, Show {
 
   /** While a mouse button is down that went down over the node. */
   case Active
+
+  /** While the node has the focus, or is inside a node that has it. */
+  case InFocus
+
+  /** While the node has the focus. */
+  case Focus
+
+  /** While the node has the focus and the last input came from the keyboard. */
+  case FocusVisible
 }
 
 /** One property of a style with its value. */

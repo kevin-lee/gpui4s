@@ -3,7 +3,7 @@ package gpui4s.runtime
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.Key
+import gpui4s.core.{FocusHandle, Key}
 import gpui4s.protocol.*
 
 /** The function of an app that threw an exception. */
@@ -87,6 +87,9 @@ enum RuntimeError {
     */
   case DuplicateKey(parent: NodeId, key: Key)
 
+  /** `Cmd.focus` got a handle that no element has, for example because `view` does not show the element now. */
+  case FocusTargetNotFound(handle: FocusHandle)
+
   /** An effect of `Cmd.effect` failed. */
   case EffectFailed(cause: Throwable)
 }
@@ -108,6 +111,8 @@ object RuntimeError {
       case RuntimeError.AppFailed(function, cause) => s"${function.show} of the app failed: ${cause.toString}"
       case RuntimeError.DuplicateKey(parent, key) =>
         s"2 or more children of the node ${parent.show} have the key ${key.show}. Only the first one keeps it"
+      case RuntimeError.FocusTargetNotFound(handle) =>
+        s"No element has the focus handle ${handle.key.show}, so the focus does not change"
       case RuntimeError.EffectFailed(cause) => s"An effect failed: ${cause.toString}"
     }
   }

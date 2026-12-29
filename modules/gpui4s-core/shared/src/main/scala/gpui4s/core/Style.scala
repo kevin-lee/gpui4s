@@ -162,13 +162,26 @@ object Style {
 
 }
 
-/** The styles of an element for its states. When more than one state is true, a later style wins for each property.
+/** The styles of an element for its states. When more than one state is true, the later one of this order wins for each
+  * property, as in GPUI: `base`, `inFocus`, `focus`, `focusVisible`, `hover`, `active`.
   *
   * @param base   always
   * @param hover  while the mouse is over the element
   * @param active from a press of a mouse button over the element until its release
+  * @param inFocus while the element has the focus, or is inside an element that has it
+  * @param focus while the element has the focus
+  * @param focusVisible while the element has the focus and the last input came from the keyboard
   */
-final case class StateStyles(base: Style, hover: Style, active: Style) derives Eq, Show
+final case class StateStyles(
+  base: Style,
+  hover: Style,
+  active: Style,
+  inFocus: Style,
+  focus: Style,
+  focusVisible: Style,
+) derives Eq,
+      Show
 object StateStyles {
-  val empty: StateStyles = StateStyles(Style.empty, Style.empty, Style.empty)
+  val empty: StateStyles =
+    StateStyles(Style.empty, Style.empty, Style.empty, Style.empty, Style.empty, Style.empty)
 }

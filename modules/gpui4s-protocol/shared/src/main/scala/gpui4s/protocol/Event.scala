@@ -40,6 +40,14 @@ enum Event derives Eq, Show {
   case MouseMove(node: NodeId, position: Position, pressed: Option[MouseButton], modifiers: Set[ModifierKey])
   case Hover(node: NodeId, event: HoverEvent)
   case Scroll(node: NodeId, position: Position, delta: ScrollDelta, modifiers: Set[ModifierKey])
+  case KeyDown(node: NodeId, keystroke: Keystroke, press: KeyPress)
+  case KeyUp(node: NodeId, keystroke: Keystroke)
+
+  /** The node has the focus of the keyboard now. */
+  case Focus(node: NodeId)
+
+  /** The node had the focus of the keyboard before. */
+  case Blur(node: NodeId)
   case WindowOpened(id: WindowId)
   case WindowClosed(id: WindowId)
 

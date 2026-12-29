@@ -20,7 +20,7 @@ object Styled {
 
   given styledDiv[Msg]: Styled[Element.Div[Msg]] with {
     override def modifyStyle(a: Element.Div[Msg])(f: Style => Style): Element.Div[Msg] =
-      new Element.Div(a.styles.copy(base = f(a.styles.base)), a.handlers, a.children)
+      new Element.Div(a.styles.copy(base = f(a.styles.base)), a.handlers, a.focusOptions, a.children)
   }
 
 }

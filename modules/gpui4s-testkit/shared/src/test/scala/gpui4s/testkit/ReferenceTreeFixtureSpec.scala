@@ -84,7 +84,7 @@ object ReferenceTreeFixtureSpec extends Properties {
         }
     }
     // `NotDecoded` is the first case, and `NoCloseQuestion` is the last one.
-    errors.distinct.sorted ==== (0 to 11).toList
+    errors.distinct.sorted ==== (0 to 12).toList
   }
 
 }

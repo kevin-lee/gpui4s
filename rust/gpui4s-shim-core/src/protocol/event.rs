@@ -49,7 +49,7 @@ pub(super) mod scroll_unit {
     pub const LINES: u8 = 1;
 }
 
-/// The keys that a person held during a click or another mouse event.
+/// The keys that a person held during another event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {
     pub control: bool,
@@ -69,6 +69,31 @@ impl Modifiers {
             | u8::from(self.platform) << 3
             | u8::from(self.function) << 4
     }
+}
+
+coded_enum! {
+    /// If a key went down now, or was down before.
+    KeyPress (KeyPress) {
+        New = 0,
+        /// The keyboard repeats a key that a person holds down.
+        Held = 1,
+    }
+}
+
+/// A key of the keyboard, with the keys that a person held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keystroke {
+    /// The name that GPUI gives to the key, for example `a`, `enter` or `up`.
+    pub key: String,
+    /// The text that the key types, if it types one.
+    pub key_char: Option<String>,
+    pub modifiers: Modifiers,
+}
+
+/// The byte before an optional text.
+pub(super) mod key_char {
+    pub const ABSENT: u8 = 0;
+    pub const PRESENT: u8 = 1;
 }
 
 /// A point in a window, from the top left corner of the window content.
@@ -126,6 +151,23 @@ pub enum Event {
         delta: ScrollDelta,
         modifiers: Modifiers,
     },
+    KeyDown {
+        node: NodeId,
+        keystroke: Keystroke,
+        press: KeyPress,
+    },
+    KeyUp {
+        node: NodeId,
+        keystroke: Keystroke,
+    },
+    /// The node has the focus of the keyboard now.
+    Focus {
+        node: NodeId,
+    },
+    /// The node had the focus of the keyboard before.
+    Blur {
+        node: NodeId,
+    },
     WindowOpened {
         id: WindowId,
     },
@@ -148,6 +190,10 @@ pub(super) mod code {
     pub const MOUSE_MOVE: u16 = 0x0004;
     pub const HOVER: u16 = 0x0005;
     pub const SCROLL: u16 = 0x0006;
+    pub const KEY_DOWN: u16 = 0x0007;
+    pub const KEY_UP: u16 = 0x0008;
+    pub const FOCUS: u16 = 0x0009;
+    pub const BLUR: u16 = 0x000a;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
@@ -164,6 +210,20 @@ impl Write for Position {
     fn write(&self, writer: &mut Writer) {
         self.x.write(writer);
         self.y.write(writer);
+    }
+}
+
+impl Write for Keystroke {
+    fn write(&self, writer: &mut Writer) {
+        writer.string(&self.key);
+        match &self.key_char {
+            None => writer.u8(key_char::ABSENT),
+            Some(text) => {
+                writer.u8(key_char::PRESENT);
+                writer.string(text);
+            }
+        }
+        writer.u8(self.modifiers.mask());
     }
 }
 
@@ -195,6 +255,10 @@ impl Event {
             Event::MouseMove { node, .. } => Some((*node, EventKind::MouseMove)),
             Event::Hover { node, .. } => Some((*node, EventKind::Hover)),
             Event::Scroll { node, .. } => Some((*node, EventKind::Scroll)),
+            Event::KeyDown { node, .. } => Some((*node, EventKind::KeyDown)),
+            Event::KeyUp { node, .. } => Some((*node, EventKind::KeyUp)),
+            Event::Focus { node } => Some((*node, EventKind::Focus)),
+            Event::Blur { node } => Some((*node, EventKind::Blur)),
             Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
@@ -269,6 +333,21 @@ impl Event {
                 delta.write(payload);
                 payload.u8(modifiers.mask());
             }),
+            Event::KeyDown {
+                node,
+                keystroke,
+                press,
+            } => writer.message(code::KEY_DOWN, |payload| {
+                node.write(payload);
+                keystroke.write(payload);
+                press.write(payload);
+            }),
+            Event::KeyUp { node, keystroke } => writer.message(code::KEY_UP, |payload| {
+                node.write(payload);
+                keystroke.write(payload);
+            }),
+            Event::Focus { node } => writer.message(code::FOCUS, |payload| node.write(payload)),
+            Event::Blur { node } => writer.message(code::BLUR, |payload| node.write(payload)),
             Event::WindowOpened { id } => {
                 writer.message(code::WINDOW_OPENED, |payload| id.write(payload));
             }

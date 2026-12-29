@@ -19,6 +19,7 @@ object TodoSpec extends Properties {
     property("random messages keep the IDs different, and the pointed task exists", testRandom),
     example("the pointed task changes with the mouse, in each order of the 2 events", testPoint),
     example("the pointer shows its position until the mouse leaves", testPointer),
+    example("Up, Down and Remove give the focus to the task next to it", testFocus),
   )
 
   private def after(messages: Todo.Msg*): Todo.Model =
@@ -53,6 +54,31 @@ object TodoSpec extends Properties {
       ids(after(Todo.Msg.Remove(5))) ==== (1 to 12).toList.filterNot(_ === 5),
     )
   )
+
+  /** The handles that `update` gives the focus to. */
+  private def focused(model: Todo.Model, msg: Todo.Msg): List[FocusHandle] = {
+    val (_, cmd) = Todo.update[Id](msg, model)
+    cmd.actions.toList.collect { case Cmd.Action.Focus(handle) => handle }
+  }
+
+  def testFocus: Result = {
+    val task                                    = FocusHandle.of[Int](_)
+    val one                                     = Todo.initial.copy(tasks = Todo.initial.tasks.take(1))
+    def first(msg: Todo.Msg): List[FocusHandle] = focused(Todo.initial, msg)
+    Result.all(
+      List(
+        first(Todo.Msg.FocusBelow(1)) ==== List(task(2)),
+        first(Todo.Msg.FocusBelow(12)) ==== List.empty,
+        first(Todo.Msg.FocusAbove(2)) ==== List(task(1)),
+        first(Todo.Msg.FocusAbove(1)) ==== List.empty,
+        first(Todo.Msg.Remove(5)) ==== List(task(6)),
+        first(Todo.Msg.Remove(12)) ==== List(task(11)),
+        focused(one, Todo.Msg.Remove(1)) ==== List(Todo.addHandle),
+        first(Todo.Msg.MoveUp(5)) ==== List.empty,
+        first(Todo.Msg.Add) ==== List.empty,
+      )
+    )
+  }
 
   private def genMsg: Gen[Todo.Msg] =
     for {

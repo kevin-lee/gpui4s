@@ -44,6 +44,7 @@ private[gpui4s] enum Rendered[+Msg] {
     nodeId: NodeId,
     styles: StateStyles,
     handlers: Handlers[Msg],
+    focus: FocusOptions,
     keys: List[ChildKey],
     children: List[Rendered[Msg]],
   ) extends Rendered[Msg]
@@ -70,7 +71,7 @@ private[gpui4s] object Rendered {
   extension [Msg](rendered: Rendered[Msg]) {
 
     def id: NodeId = rendered match {
-      case Rendered.Div(id, _, _, _, _) => id
+      case Rendered.Div(id, _, _, _, _, _) => id
       case Rendered.Text(id, _) => id
       case Rendered.Memo(id, _, _, _, _) => id
     }
@@ -82,6 +83,18 @@ private[gpui4s] object Rendered {
       * other events of a pass, so the many moves of the mouse in one frame need one search for each node.
       */
     def handlers(id: NodeId): Option[Handlers[Msg]] = find(List(Siblings.Of(List(rendered), identityOf)), id)
+
+    /** The first node with this handle, from the root down and from the first child to the last. */
+    def focusTarget(handle: FocusHandle): Option[NodeId] = findFocus(List(rendered), handle)
+  }
+
+  @tailrec
+  private def findFocus(waiting: List[Rendered[Any]], handle: FocusHandle): Option[NodeId] = waiting match {
+    case Nil => none
+    case Rendered.Div(id, _, _, focus, _, children) :: rest =>
+      if (focus.handle.contains(handle)) id.some else findFocus(children ::: rest, handle)
+    case Rendered.Text(_, _) :: rest => findFocus(rest, handle)
+    case Rendered.Memo(_, _, _, inner, _) :: rest => findFocus(inner :: rest, handle)
   }
 
   private def identityOf[A]: AndThen[A, A] = AndThen(identity[A])
@@ -98,7 +111,7 @@ private[gpui4s] object Rendered {
     case Siblings.Of(node :: nodes, toMsg) :: rest =>
       val others = if (nodes.isEmpty) rest else Siblings.Of(nodes, toMsg) :: rest
       node match {
-        case Rendered.Div(nodeId, _, handlers, _, children) =>
+        case Rendered.Div(nodeId, _, handlers, _, _, children) =>
           if (nodeId === id)
             handlers.map(toMsg).some
           else

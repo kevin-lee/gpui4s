@@ -18,7 +18,7 @@ object ReferenceTreeSpec extends Properties {
     example("RemoveChild keeps the node, and RemoveNode removes everything below it", testRemove),
     example("SetStyle keeps the other properties, and ClearStyle removes the named ones", testStyle),
     example("each state of a node has its own style", testStates),
-    example("SetText and SetListeners replace the earlier value", testReplace),
+    example("SetText, SetListeners and SetFocusability replace the earlier value", testReplace),
     example("the window commands and Quit change the state", testWindows),
     example("a batch that does not decode, or has an unknown message, gives an error", testBatch),
     property("random commands give a tree or an error, and no exception", testRandom),
@@ -48,7 +48,7 @@ object ReferenceTreeSpec extends Properties {
     ReferenceTree.empty.applyAll(setup ::: commands.toList)
 
   private def children(tree: ReferenceTree, id: NodeId): Vector[Long] = tree.nodes.get(id) match {
-    case Some(ReferenceNode.Div(_, _, children)) => children.map(_.value)
+    case Some(ReferenceNode.Div(_, _, _, children)) => children.map(_.value)
     case Some(ReferenceNode.Text(_)) | None => Vector.empty
   }
 
@@ -79,6 +79,11 @@ object ReferenceTreeSpec extends Properties {
       Command.SetStyle(id(3L), StyleState.Base, List.empty) -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
       Command.ClearStyle(unknown, StyleState.Base, List.empty) -> ReferenceError.UnknownNode(unknown),
       Command.SetListeners(id(3L), Set.empty)                  -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.SetFocusability(id(3L), Focusability.Focusable)  -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.SetFocusability(unknown, Focusability.Focusable) -> ReferenceError.UnknownNode(unknown),
+      Command.FocusNode(id(1L))                                -> ReferenceError.NotFocusable(id(1L)),
+      Command.FocusNode(id(3L))                                -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.FocusNode(unknown)                               -> ReferenceError.UnknownNode(unknown),
       Command.OpenWindow(window, options, id(5L))              -> ReferenceError.DuplicateWindow(window),
       Command.OpenWindow(WindowId(2L), options, id(4L))        -> ReferenceError.NodeInUse(id(4L)),
       Command.OpenWindow(WindowId(2L), options, id(1L))        -> ReferenceError.NodeInUse(id(1L)),
@@ -143,7 +148,7 @@ object ReferenceTreeSpec extends Properties {
   }
 
   private def style(tree: ReferenceTree): Set[StyleProperty] = tree.nodes.get(id(1L)) match {
-    case Some(ReferenceNode.Div(styles, _, _)) => styles.getOrElse(StyleState.Base, Map.empty).values.toSet
+    case Some(ReferenceNode.Div(styles, _, _, _)) => styles.getOrElse(StyleState.Base, Map.empty).values.toSet
     case Some(ReferenceNode.Text(_)) | None => Set.empty
   }
 
@@ -171,7 +176,7 @@ object ReferenceTreeSpec extends Properties {
       Command.ClearStyle(id(1L), state, List(StylePropertyName.Display))
     def styles(commands: Command*): Map[StyleState, Set[StyleProperty]] =
       after(commands*).toOption.flatMap(_.nodes.get(id(1L))) match {
-        case Some(ReferenceNode.Div(styles, _, _)) =>
+        case Some(ReferenceNode.Div(styles, _, _, _)) =>
           styles.map { case (state, style) => state -> style.values.toSet }
         case Some(ReferenceNode.Text(_)) | None => Map.empty
       }
@@ -187,14 +192,20 @@ object ReferenceTreeSpec extends Properties {
 
   def testReplace: Result = {
     val listening = Command.SetListeners(id(1L), Set(EventKind.Click))
+    val focusable = Command.SetFocusability(id(1L), Focusability.Focusable)
     Result.all(
       List(
         after(Command.SetText(id(3L), "a"), Command.SetText(id(3L), "b")).map(_.nodes.get(id(3L))) ====
           Right(Some(ReferenceNode.Text("b"))),
         after(listening).map(_.nodes.get(id(1L))) ====
-          Right(Some(ReferenceNode.Div(Map.empty, Set(EventKind.Click), Vector(id(2L), id(3L))))),
+          Right(
+            Some(ReferenceNode.Div(Map.empty, Set(EventKind.Click), Focusability.NotFocusable, Vector(id(2L), id(3L))))
+          ),
         after(listening, Command.SetListeners(id(1L), Set.empty)).map(_.nodes.get(id(1L))) ====
-          Right(Some(ReferenceNode.Div(Map.empty, Set.empty, Vector(id(2L), id(3L))))),
+          Right(Some(ReferenceNode.Div(Map.empty, Set.empty, Focusability.NotFocusable, Vector(id(2L), id(3L))))),
+        after(focusable, Command.SetFocusability(id(1L), Focusability.TabStop(3)), Command.FocusNode(id(1L)))
+          .map(_.nodes.get(id(1L))) ====
+          Right(Some(ReferenceNode.Div(Map.empty, Set.empty, Focusability.TabStop(3), Vector(id(2L), id(3L))))),
       )
     )
   }
@@ -246,8 +257,13 @@ object ReferenceTreeSpec extends Properties {
       } yield Command.ClearStyle(id, state, properties),
       for {
         id     <- genId
-        events <- Gen.list(CoreGens.genOf(EventKind.values), Range.linear(0, 6))
+        events <- Gen.list(CoreGens.genOf(EventKind.values), Range.linear(0, 10))
       } yield Command.SetListeners(id, events.toSet),
+      for {
+        id           <- genId
+        focusability <- CoreGens.genFocusability
+      } yield Command.SetFocusability(id, focusability),
+      genId.map(Command.FocusNode(_)),
     )
 
   /** The IDs are from a small range, so that many commands are valid. */

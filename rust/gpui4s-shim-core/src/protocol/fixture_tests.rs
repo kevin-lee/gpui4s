@@ -284,8 +284,9 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
         ),
         (
             "set-style-states",
-            [StyleState::Hover, StyleState::Active]
-                .into_iter()
+            StyleState::ALL[1..]
+                .iter()
+                .copied()
                 .flat_map(|state| {
                     [
                         Command::SetStyle {
@@ -334,6 +335,23 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                 })
                 .collect(),
         ),
+        (
+            "set-focusability",
+            [
+                Focusability::NotFocusable,
+                Focusability::Focusable,
+                Focusability::TabStop { index: 0 },
+                Focusability::TabStop { index: -1 },
+                Focusability::TabStop { index: i32::MAX },
+                Focusability::TabStop { index: i32::MIN },
+            ]
+            .map(|focusability| Command::SetFocusability {
+                id: node(1),
+                focusability,
+            })
+            .to_vec(),
+        ),
+        ("focus-node", vec![Command::FocusNode { id: node(1) }]),
         (
             "open-window",
             vec![Command::OpenWindow {
@@ -452,6 +470,11 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
         shift: true,
         ..none
     };
+    let keystroke = |key: &str, key_char: Option<&str>, modifiers| Keystroke {
+        key: key.to_owned(),
+        key_char: key_char.map(str::to_owned),
+        modifiers,
+    };
 
     vec![
         ("empty-batch", vec![]),
@@ -565,6 +588,46 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
                 },
             ],
         ),
+        (
+            "key-down",
+            vec![
+                Event::KeyDown {
+                    node: node(1),
+                    keystroke: keystroke("a", Some("A"), shift),
+                    press: KeyPress::New,
+                },
+                Event::KeyDown {
+                    node: node(1),
+                    keystroke: keystroke("ㅎ", Some("한"), none),
+                    press: KeyPress::Held,
+                },
+                Event::KeyDown {
+                    node: node(1),
+                    keystroke: keystroke("enter", None, none),
+                    press: KeyPress::New,
+                },
+                Event::KeyDown {
+                    node: node(1),
+                    keystroke: keystroke("", Some(""), none),
+                    press: KeyPress::New,
+                },
+            ],
+        ),
+        (
+            "key-up",
+            vec![
+                Event::KeyUp {
+                    node: node(2),
+                    keystroke: keystroke("a", Some("A"), shift),
+                },
+                Event::KeyUp {
+                    node: node(2),
+                    keystroke: keystroke("up", None, none),
+                },
+            ],
+        ),
+        ("focus", vec![Event::Focus { node: node(1) }]),
+        ("blur", vec![Event::Blur { node: node(1) }]),
         ("window-opened", vec![Event::WindowOpened { id: window(1) }]),
         (
             "window-closed",
@@ -746,8 +809,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-style-state",
-            one(COMMANDS, 0x11, &[&ID, &[3], &[0, 0, 0, 0]]),
-            unknown_code(CodeKind::StyleState, 3, 26),
+            one(COMMANDS, 0x11, &[&ID, &[6], &[0, 0, 0, 0]]),
+            unknown_code(CodeKind::StyleState, 6, 26),
         ),
         (
             "style-count-too-large",
@@ -849,6 +912,16 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             one(COMMANDS, 0x13, &[&ID, &0x8000_0001_u32.to_le_bytes()]),
             unknown_code(CodeKind::Listeners, 0x8000_0000, 26),
         ),
+        (
+            "unknown-focusability",
+            one(COMMANDS, 0x14, &[&ID, &[3]]),
+            unknown_code(CodeKind::Focusability, 3, 26),
+        ),
+        (
+            "cut-off-tab-index",
+            one(COMMANDS, 0x14, &[&ID, &[2, 0, 0]]),
+            cut_off(4, 2, 27),
+        ),
     ]
 }
 
@@ -926,6 +999,16 @@ fn broken_event_cases() -> Vec<BrokenCase> {
                 &[&ID, &one_px, &one_px, &[1], &one_px, &nan, &[0]],
             ),
             out_of_range(NumberKind::Lines, 39),
+        ),
+        (
+            "unknown-key-press",
+            one(EVENTS, 0x07, &[&ID, &[1, 0, 0, 0, b'a'], &[0], &[0], &[2]]),
+            unknown_code(CodeKind::KeyPress, 2, 33),
+        ),
+        (
+            "unknown-key-char",
+            one(EVENTS, 0x08, &[&ID, &[1, 0, 0, 0, b'a'], &[2], &[0]]),
+            unknown_code(CodeKind::KeyChar, 2, 31),
         ),
         (
             "unknown-start-failure",

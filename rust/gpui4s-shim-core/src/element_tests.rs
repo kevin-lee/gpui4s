@@ -5,7 +5,8 @@ use gpui::{Div, div, px, relative, rems, rgba};
 
 use super::*;
 use crate::protocol::{
-    Command, FlexFactor, Fraction, NodeKind, Opacity, Rems, StylePropertyName, StyleState,
+    Command, FlexFactor, Focusability, Fraction, NodeKind, Opacity, Rems, StylePropertyName,
+    StyleState,
 };
 
 fn in_px(value: f32) -> AbsoluteLength {
@@ -227,8 +228,8 @@ impl EventSink for NoSink {
 }
 
 /// An ID costs time in each frame, so an element gets one only for a state in it.
-#[test]
-fn an_element_has_an_id_when_it_or_an_element_below_it_has_state() {
+#[gpui::test]
+fn an_element_has_an_id_when_it_or_an_element_below_it_has_state(cx: &mut gpui::TestAppContext) {
     use crate::protocol::{ChildIndex, Listeners};
 
     let create = |id| Command::CreateNode {
@@ -259,9 +260,10 @@ fn an_element_has_an_id_when_it_or_an_element_below_it_has_state() {
     let with_id = |tree: &RetainedTree| -> Vec<u64> {
         (1..=4)
             .filter(|&id| {
-                let mut element =
-                    build_root(tree, NodeId(id), None, &NoSink, &mut Drawn::default())
-                        .expect("the node exists");
+                let mut handles = Handles::default();
+                let (element, _) =
+                    cx.update(|cx| build_root(tree, NodeId(id), None, &NoSink, &mut handles, cx));
+                let mut element = element.expect("the node exists");
                 let has_id = element.downcast_mut::<gpui::Stateful<Div>>().is_some();
                 assert_ne!(has_id, element.downcast_mut::<Div>().is_some());
                 has_id
@@ -278,6 +280,10 @@ fn an_element_has_an_id_when_it_or_an_element_below_it_has_state() {
         id: NodeId(3),
         state,
         properties: vec![name],
+    };
+    let can_have_focus = |focusability| Command::SetFocusability {
+        id: NodeId(3),
+        focusability,
     };
     let flex = StyleProperty::Display(Display::Flex);
 
@@ -301,6 +307,14 @@ fn an_element_has_an_id_when_it_or_an_element_below_it_has_state() {
             set(StyleState::Base, StyleProperty::OverflowY(Overflow::Scroll)),
             set(StyleState::Base, StyleProperty::OverflowY(Overflow::Hidden)),
         ),
+        (
+            can_have_focus(Focusability::Focusable),
+            can_have_focus(Focusability::NotFocusable),
+        ),
+        (
+            can_have_focus(Focusability::TabStop { index: 1 }),
+            can_have_focus(Focusability::NotFocusable),
+        ),
     ];
     for (needs, needs_not) in with_state {
         let mut tree = empty.clone();
@@ -318,6 +332,10 @@ fn an_element_has_an_id_when_it_or_an_element_below_it_has_state() {
                 EventKind::MouseUp,
                 EventKind::MouseMove,
                 EventKind::Scroll,
+                EventKind::KeyDown,
+                EventKind::KeyUp,
+                EventKind::Focus,
+                EventKind::Blur,
             ],
         ),
         set(StyleState::Base, flex),

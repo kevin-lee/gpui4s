@@ -30,6 +30,15 @@ fn with_app<A>(body: impl FnOnce(&mut TestApp) -> A) -> Result<A, Status> {
     Ok(result)
 }
 
+/// # Safety
+///
+/// `text` must point to `len` bytes that nobody changes while the caller uses the result.
+unsafe fn text_of<'a>(text: *const u8, len: usize) -> Result<&'a str, Status> {
+    // SAFETY: the caller promises it.
+    let bytes = unsafe { bytes_of(text, len) }?;
+    std::str::from_utf8(bytes).map_err(|_| Status::InvalidArgument)
+}
+
 fn found(found: bool) -> Result<(), Status> {
     if found {
         Ok(())
@@ -106,6 +115,46 @@ pub extern "C" fn g4s_test_scroll(node: u64, y: f32) -> i32 {
     })
 }
 
+/// Presses a key, for example `enter` or `shift-tab`. `is_held` is 1 when the keyboard repeats it.
+/// It returns `G4S_ERR_PANIC` for a name that GPUI cannot read.
+///
+/// # Safety
+///
+/// `key` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_key_down(key: *const u8, len: usize, is_held: i32) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let key = unsafe { text_of(key, len) }?;
+        with_app(|app| app.key_down(key, is_held == 1))
+    })
+}
+
+/// Releases a key.
+///
+/// # Safety
+///
+/// `key` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_key_up(key: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let key = unsafe { text_of(key, len) }?;
+        with_app(|app| app.key_up(key))
+    })
+}
+
+/// The node that had the focus in the last frame. It is 0 when no node had it, because Scala gives
+/// no node this ID.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_focus() -> u64 {
+    SHIM.with_borrow(|shim| {
+        shim.as_ref()
+            .and_then(|shim| shim.drawn_focus())
+            .map_or(0, |node| node.0)
+    })
+}
+
 /// Does what GPUI does directly before it draws a frame: the waiting mouse moves and scroll events go
 /// to Scala.
 #[unsafe(no_mangle)]
@@ -164,8 +213,7 @@ pub unsafe extern "C" fn g4s_test_question(buffer: *mut u8, capacity: usize) -> 
 pub unsafe extern "C" fn g4s_test_answer(label: *const u8, len: usize) -> i32 {
     guard(|| {
         // SAFETY: the caller promises it.
-        let label = unsafe { bytes_of(label, len) }?;
-        let label = std::str::from_utf8(label).map_err(|_| Status::InvalidArgument)?;
+        let label = unsafe { text_of(label, len) }?;
         found(with_app(|app| {
             let answered = app.answer(label);
             if TERMINATE_REPLY.take() == Some(true) {

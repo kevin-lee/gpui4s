@@ -123,6 +123,36 @@ object CoreGens {
       modifiers <- genModifiers
     } yield ScrollEvent(position, delta, modifiers)
 
+  /** Half of the keys are the ones that a test looks for. */
+  def genKeystroke: Gen[Keystroke] =
+    for {
+      key       <- Gen.choice1(Gen.element1(KeyName.Enter, KeyName.Up), genText.map(KeyName(_)))
+      char      <- genText.option
+      modifiers <- Gen.choice1(Gen.constant(Set.empty[ModifierKey]), genModifiers)
+    } yield Keystroke(key, char, modifiers)
+
+  def genKeyDownEvent: Gen[KeyDownEvent] =
+    for {
+      keystroke <- genKeystroke
+      press     <- genOf(KeyPress.values)
+    } yield KeyDownEvent(keystroke, press)
+
+  def genFocusability: Gen[Focusability] =
+    Gen.choice1(
+      Gen.constant(Focusability.NotFocusable),
+      Gen.constant(Focusability.Focusable),
+      Gen.int(Range.linearFrom(0, Int.MinValue, Int.MaxValue)).map(Focusability.TabStop(_)),
+    )
+
+  def genFocusOptions: Gen[FocusOptions] =
+    for {
+      focusability <- genFocusability
+      handle       <- genKey.map(FocusHandle(_)).option
+    } yield {
+      val options = FocusOptions(focusability, none)
+      handle.fold(options)(options.tracked)
+    }
+
   /** One event of each kind. Functions cannot be compared, so a test compares what handlers give for these events. */
   final case class NodeEvents(
     click: ClickEvent,
@@ -131,6 +161,8 @@ object CoreGens {
     mouseMove: MouseMoveEvent,
     hover: HoverEvent,
     scroll: ScrollEvent,
+    keyDown: KeyDownEvent,
+    keyUp: KeyUpEvent,
   ) {
 
     /** The result of each handler, in the order of the fields. The outer `None` means that there is no handler. */
@@ -141,6 +173,10 @@ object CoreGens {
       handlers.mouseMove.map(_(mouseMove)),
       handlers.hover.map(_(hover)),
       handlers.scroll.map(_(scroll)),
+      handlers.keyDown.map(_(keyDown)),
+      handlers.keyUp.map(_(keyUp)),
+      handlers.focus.map(_.some),
+      handlers.blur.map(_.some),
     )
   }
   object NodeEvents {
@@ -153,6 +189,8 @@ object CoreGens {
       MouseMoveEvent(at, none, Set.empty),
       HoverEvent.Entered,
       ScrollEvent(at, ScrollDelta.InPixels(Pixels(0f), Pixels(-1f)), Set.empty),
+      KeyDownEvent(Keystroke(KeyName("a"), "A".some, Set(ModifierKey.Shift)), KeyPress.New),
+      KeyUpEvent(Keystroke(KeyName.Enter, none, Set.empty)),
     )
   }
 
@@ -164,7 +202,18 @@ object CoreGens {
       move   <- genMouseMoveEvent
       hover  <- genOf(HoverEvent.values)
       scroll <- genScrollEvent
-    } yield NodeEvents(click, down, MouseUpEvent(up.button, up.position, up.modifiers, up.count), move, hover, scroll)
+      key    <- genKeyDownEvent
+      keyUp  <- genKeystroke.map(KeyUpEvent(_))
+    } yield NodeEvents(
+      click,
+      down,
+      MouseUpEvent(up.button, up.position, up.modifiers, up.count),
+      move,
+      hover,
+      scroll,
+      key,
+      keyUp,
+    )
 
   /** Sets one property to a random value. There is one generator for each field of [[Style]]. */
   val genSetters: List[Gen[Style => Style]] = List(
@@ -235,7 +284,10 @@ object CoreGens {
       base   <- genStyle
       hover  <- genOther
       active <- genOther
-    } yield StateStyles(base, hover, active)
+      in     <- genOther
+      focus  <- genOther
+      seen   <- genOther
+    } yield StateStyles(base, hover, active, in, focus, seen)
   }
 
   /** A handler that always gives a message, that uses the event, or that gives no message for some events. */
@@ -259,7 +311,11 @@ object CoreGens {
       mouseMove <- some[MouseMoveEvent](_.modifiers.size, _.pressedButton.isEmpty)
       hover     <- some[HoverEvent](_.ordinal, _ === HoverEvent.Entered)
       scroll    <- some[ScrollEvent](_.modifiers.size, _.modifiers.isEmpty)
-    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll)
+      keyDown   <- some[KeyDownEvent](_.keystroke.modifiers.size, _.press === KeyPress.New)
+      keyUp     <- some[KeyUpEvent](_.keystroke.modifiers.size, _.keystroke.modifiers.isEmpty)
+      focus     <- Gen.int(Range.linear(0, 100)).option
+      blur      <- Gen.int(Range.linear(0, 100)).option
+    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll, keyDown, keyUp, focus, blur)
   }
 
   /** If 2 children of one random parent can have the same key. */
@@ -319,6 +375,7 @@ object CoreGens {
     for {
       styles   <- genStateStyles
       handlers <- genHandlers
+      focus    <- genFocusOptions
       elements <- Gen.list(genElementWith(depth - 1, siblingKeys), Range.linear(0, 5))
       keys     <- Gen.list(genKey.option, Range.singleton(elements.length))
     } yield {
@@ -327,7 +384,7 @@ object CoreGens {
           (used + key, element.key(key))
         case (used, (element, _)) => (used, element)
       }
-      Element.Div(styles, handlers, children)
+      Element.Div(styles, handlers, focus, children)
     }
 
 }
