@@ -81,12 +81,12 @@ impl Handles {
         let id = self.reveal.take()?;
         let scrollers = tree
             .ancestors(id)
-            .filter_map(|ancestor| match tree.node(ancestor) {
-                Some(Node::Div(div)) if div.styles.scrolls() => Some(Scroller {
+            .filter_map(|ancestor| {
+                let styles = &tree.node(ancestor).and_then(Node::frame)?.styles;
+                styles.scrolls().then(|| Scroller {
                     handle: self.scroll(ancestor),
-                    axes: div.styles.scroll_axes(),
-                }),
-                Some(Node::Div(_) | Node::Text(_)) | None => None,
+                    axes: styles.scroll_axes(),
+                })
             })
             .collect();
         Some((id, scrollers))

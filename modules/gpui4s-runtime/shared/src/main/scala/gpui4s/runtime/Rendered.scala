@@ -29,6 +29,30 @@ private[gpui4s] object ChildKey {
   }
 }
 
+/** What an `img` or an `svg` shows. */
+private[gpui4s] enum Picture {
+  case Img(imageSource: ImageSource, style: ImageStyle)
+  case Svg(data: ImageBytes)
+}
+private[gpui4s] object Picture {
+  extension (picture: Picture) {
+    def kind: NodeKind = picture match {
+      case Picture.Img(_, _) => NodeKind.Img
+      case Picture.Svg(_) => NodeKind.Svg
+    }
+
+    def source: ImageSource = picture match {
+      case Picture.Img(source, _) => source
+      case Picture.Svg(data) => ImageSource.bytes(ImageFormat.Svg, data)
+    }
+
+    def imageStyle: ImageStyle = picture match {
+      case Picture.Img(_, style) => style
+      case Picture.Svg(_) => ImageStyle.default
+    }
+  }
+}
+
 /** What the backend shows for one node, with everything below it.
   *
   * The tree can have a great depth, so each function that goes through it must be a loop. No code calls `==`,
@@ -50,6 +74,15 @@ private[gpui4s] enum Rendered[+Msg] {
   ) extends Rendered[Msg]
 
   case Text(nodeId: NodeId, content: String)
+
+  /** An `img` or an `svg`. */
+  case Image[+Msg](
+    nodeId: NodeId,
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focus: FocusOptions,
+    picture: Picture,
+  ) extends Rendered[Msg]
 
   /** The result of a memo. It has the same node as `inner`.
     *
@@ -73,6 +106,7 @@ private[gpui4s] object Rendered {
     def id: NodeId = rendered match {
       case Rendered.Div(id, _, _, _, _, _) => id
       case Rendered.Text(id, _) => id
+      case Rendered.Image(id, _, _, _, _) => id
       case Rendered.Memo(id, _, _, _, _) => id
     }
 
@@ -94,6 +128,8 @@ private[gpui4s] object Rendered {
     case Rendered.Div(id, _, _, focus, _, children) :: rest =>
       if (focus.handle.contains(handle)) id.some else findFocus(children ::: rest, handle)
     case Rendered.Text(_, _) :: rest => findFocus(rest, handle)
+    case Rendered.Image(id, _, _, focus, _) :: rest =>
+      if (focus.handle.contains(handle)) id.some else findFocus(rest, handle)
     case Rendered.Memo(_, _, _, inner, _) :: rest => findFocus(inner :: rest, handle)
   }
 
@@ -117,6 +153,8 @@ private[gpui4s] object Rendered {
           else
             find(if (children.isEmpty) others else Siblings.Of(children, toMsg) :: others, id)
         case Rendered.Text(_, _) => find(others, id)
+        case Rendered.Image(nodeId, _, handlers, _, _) =>
+          if (nodeId === id) handlers.map(toMsg).some else find(others, id)
         case Rendered.Memo(_, _, _, inner, innerToMsg) =>
           find(Siblings.Of(List(inner), innerToMsg.andThen(toMsg)) :: others, id)
       }

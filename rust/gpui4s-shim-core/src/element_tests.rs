@@ -224,6 +224,8 @@ fn the_id_of_an_element_is_the_id_of_its_node() {
 struct NoSink;
 
 impl EventSink for NoSink {
+    fn image_drawn(&self, _id: ImageId, _result: Result<(), &str>, _cx: &mut App) {}
+
     fn emit(&self, _event: Event, _window: &Window, _cx: &mut App) {}
 }
 

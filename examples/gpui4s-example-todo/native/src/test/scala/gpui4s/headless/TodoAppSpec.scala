@@ -3,7 +3,8 @@ package gpui4s.headless
 import cats.syntax.all.*
 import hedgehog.*
 import hedgehog.runner.*
-import todo.TodoApp
+import gpui4s.core.{ImageFormat, ImageSource}
+import todo.{Pictures, TodoApp}
 
 /** Runs the example end to end with the Rust shim, in a GPUI test window that needs no display.
   *
@@ -16,6 +17,7 @@ object TodoAppSpec extends Properties {
     example("the list keeps its scroll offset when a task goes away and a new one comes", testScroll),
     example("the window shows the task below the mouse and the position of the mouse", testMouse),
     example("the app works with the keyboard only", testKeyboard),
+    example("the window shows the picture and the icons, and each image is there one time", testImages),
   )
 
   def testScroll: Result = HeadlessApp.run(TodoApp) { app =>
@@ -72,6 +74,30 @@ object TodoAppSpec extends Properties {
         app.treesAgree ==== true,
       )
     )
+  }
+
+  def testImages: Result = {
+    def icon(bytes: gpui4s.core.ImageBytes): ImageSource = ImageSource.bytes(ImageFormat.Svg, bytes)
+    val always = Set(Pictures.logo, icon(Pictures.check), icon(Pictures.up), icon(Pictures.cross))
+    HeadlessApp.run(TodoApp) { app =>
+      val before = app.drawnImages
+      val done   = app.click("Done")
+      val after  = app.drawnImages
+      val open   = app.click("Open")
+      Result.all(
+        List(
+          List(done, open).sequence_ ==== Right(()),
+          before ==== always,
+          after ==== always + icon(Pictures.circle),
+          // The circle has no element any more.
+          app.images.values.toSet ==== always,
+          app.images.size ==== 4,
+          // The picture, and 3 icons for each of the 12 tasks.
+          app.imageNodes.length ==== 37,
+          app.treesAgree ==== true,
+        )
+      )
+    }
   }
 
   def testMouse: Result = HeadlessApp.run(TodoApp) { app =>

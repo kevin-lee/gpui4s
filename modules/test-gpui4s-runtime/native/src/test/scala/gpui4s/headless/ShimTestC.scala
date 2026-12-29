@@ -107,6 +107,14 @@ object ShimTestC {
   @name("g4s_test_drawn_texts")
   def drawnTexts(buffer: Ptr[Byte], capacity: CSize): CSize = extern
 
+  /** The IDs of the images that the last frame drew, with a line feed between them. */
+  @name("g4s_test_drawn_images")
+  def drawnImages(buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  /** 1 when GPUI has the decoded pixels of the image. */
+  @name("g4s_test_has_image")
+  def hasImage(image: CLongLong): CInt = extern
+
   @name("g4s_test_title")
   def title(buffer: Ptr[Byte], capacity: CSize): CSize = extern
 

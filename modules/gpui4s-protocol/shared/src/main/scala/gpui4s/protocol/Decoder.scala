@@ -4,6 +4,7 @@ import cats.syntax.all.*
 
 import java.nio.charset.{CodingErrorAction, StandardCharsets}
 import java.nio.{ByteBuffer, ByteOrder, CharBuffer}
+import java.util.Arrays
 
 /** A place in a batch. A decoder can read the bytes from `position` to `limit`.
   * `buffer` is little-endian. The decoders read it only at absolute places, so they do not change it.
@@ -87,6 +88,14 @@ private[protocol] object Decoder {
       rest   <- remaining
       result <- if (rest <= 0) pure(()) else fail(ProtocolError.TrailingBytes(rest, at))
     } yield result
+
+  /** Reads a length, and copies that many bytes. */
+  val bytes: Decoder[Array[Byte]] = section(
+    Decoder { cursor =>
+      val copy = Arrays.copyOfRange(cursor.buffer.array, cursor.position, cursor.limit)
+      (cursor.advance(cursor.remaining), copy).asRight
+    }
+  )
 
   val string: Decoder[String] = section(
     Decoder { cursor =>

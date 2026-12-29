@@ -2,7 +2,7 @@ package gpui4s.core
 
 import cats.syntax.all.*
 
-/** A value that has a style: a `div`, or a style itself.
+/** A value that has a style: a `div`, an `img`, an `svg`, or a style itself.
   *
   * The methods that use it are in [[HasStyle]].
   *
@@ -18,10 +18,23 @@ object Styled {
     override def modifyStyle(a: Style)(f: Style => Style): Style = f(a)
   }
 
-  given styledDiv[Msg]: Styled[Element.Div[Msg]] with {
-    override def modifyStyle(a: Element.Div[Msg])(f: Style => Style): Element.Div[Msg] =
-      new Element.Div(a.styles.copy(base = f(a.styles.base)), a.handlers, a.focusOptions, a.children)
-  }
+  given styledDiv[Msg]: Styled[Element.Div[Msg]] = ofInteractive
+
+  given styledImg[Msg]: Styled[Element.Img[Msg]] = ofInteractive
+
+  given styledSvg[Msg]: Styled[Element.Svg[Msg]] = ofInteractive
+
+  private def ofInteractive[E[+_], Msg](using interactive: Interactive[E]): Styled[E[Msg]] =
+    new Styled[E[Msg]] {
+      override def modifyStyle(a: E[Msg])(f: Style => Style): E[Msg] = {
+        val styles = interactive.styles(a)
+        interactive.withParts(a)(
+          styles.copy(base = f(styles.base)),
+          interactive.handlers(a),
+          interactive.focusOptions(a),
+        )
+      }
+    }
 
 }
 

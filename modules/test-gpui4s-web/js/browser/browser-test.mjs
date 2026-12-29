@@ -17,14 +17,14 @@ const white = [0xff, 0xff, 0xff];
 const red = [0xd5, 0x00, 0x00];
 
 /** Finds the rectangles with this color in a screenshot, in the order in which a person reads. */
-const findBoxes = (page, png, color) =>
+const findBoxes = (page, png, color, tolerance = 4) =>
   page.evaluate(`(async () => {
     const image = await createImageBitmap(await (await fetch("data:image/png;base64,${png}")).blob());
     const { width, height } = image;
     const context = new OffscreenCanvas(width, height).getContext("2d");
     context.drawImage(image, 0, 0);
     const data = context.getImageData(0, 0, width, height).data;
-    const is = (at) => ${JSON.stringify(color)}.every((value, i) => Math.abs(data[at * 4 + i] - value) <= 4);
+    const is = (at) => ${JSON.stringify(color)}.every((value, i) => Math.abs(data[at * 4 + i] - value) <= ${tolerance});
     const seen = new Uint8Array(width * height);
     const boxes = [];
     for (let first = 0; first < seen.length; first++) {
@@ -537,6 +537,86 @@ async function testTodoKeyboard(chrome, { todoJS }) {
   assertNoProblem(chrome);
 }
 
+/** 30 x 20 pixels in one color (0x00bfa5). */
+const picture = "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAUCAIAAAAVyRqTAAAAHklEQVR42mNg2L+UVmjU6FGjR40eNXrU6FGjh6LRACNfQo6g8LeKAAAAAElFTkSuQmCC";
+
+/** The page `?images`. Each image has its own colors. */
+async function testImages(chrome, { webTestJS }) {
+  await writeFile(path.join(folders.webTestJS, "picture.png"), Buffer.from(picture, "base64"));
+  const app = await openApp(chrome, `${webTestJS}?images`);
+  await app.waitForTexts("Image test", "Clicks: 0");
+  const sizesOf = async (color) =>
+    (await findBoxes(chrome, await chrome.screenshot(), color)).map(({ left, right, top, bottom }) => [
+      right - left + 1,
+      bottom - top + 1,
+    ]);
+  // The pixels at the edge of a scaled image are a mix of 2 colors, so a size can be 1 pixel smaller.
+  const isLike = (size, expected) => size.every((value, i) => expected[i] - value === 0 || expected[i] - value === 1);
+  const waitForSizes = async (what, color, expected) => {
+    let sizes = [];
+    await waitFor(
+      what,
+      async () => {
+        sizes = await sizesOf(color);
+        return sizes.length === expected.length && sizes.every((size, i) => isLike(size, expected[i]));
+      },
+      async () => JSON.stringify({ sizes, expected, errors: await app.errors() }),
+    );
+  };
+  // From the top down: the own size, `Fill`, `Cover` (which cuts off the red part), `None` (which starts at the left),
+  // `Contain` and `ScaleDown`. The gray one has no color.
+  await waitForSizes("the PNG shows its red part", red, [[10, 20], [10, 40], [10, 20], [10, 20], [10, 20]]);
+  const blue = [[30, 20], [30, 40], [40, 40], [10, 20], [30, 20], [30, 20]];
+  await waitForSizes("the PNG shows its blue part", [0x29, 0x62, 0xff], blue);
+  await waitForSizes("img shows an SVG with its own colors", [0xff, 0x6d, 0x00], [[30, 20]]);
+  await waitForSizes("svg has the text color of the element", [0x00, 0xc8, 0x53], [[30, 30]]);
+  await waitForSizes("svg has the text color of the element around it", [0xc5, 0x11, 0x62], [[26, 26]]);
+  await waitForSizes("img loads an address", [0x00, 0xbf, 0xa5], [[30, 20]]);
+
+  // The 2 images that cannot show each give 1 error, also after more frames.
+  await waitFor("onError gets the 2 images", async () => (await app.errors()).length >= 2);
+  const [icon] = await findBoxes(chrome, await chrome.screenshot(), [0x00, 0xc8, 0x53]);
+  await chrome.click(middleOf(icon));
+  await app.waitForTexts("Clicks: 1");
+  await waitForSizes("svg has the hover color", [0xaa, 0x00, 0xff], [[30, 30]]);
+  const errors = (await app.errors()).sort();
+  assert.equal(errors.length, 2, errors.join("\n"));
+  assert.match(errors[0], /^The Jpeg image with 3 bytes cannot show: /);
+  assert.match(errors[1], /^The image http:.*\/absent.png cannot show: .*404/);
+  await app.saveScreenshot("images");
+  assertNoProblem(chrome);
+}
+
+/** The picture and the icons of the to-do list, in the pixels. */
+async function testTodoImages(chrome, { todoJS }) {
+  const app = await openApp(chrome, todoJS);
+  await app.waitForTexts("12 of 12 open");
+  // The first and the last band of the picture. They are 32 pixels wide, except for the round corners.
+  for (const color of [[0x43, 0xa0, 0x47], [0x1b, 0x5e, 0x20]]) {
+    await waitFor("the picture shows", async () =>
+      (await findBoxes(chrome, await chrome.screenshot(), color)).some(({ left, right }) => right - left > 15 && right - left < 32),
+    );
+  }
+  // The icon is at the left side of its button, after the border and the padding. It is thin, so many of its pixels are a
+  // mix of the text color and the background.
+  const button = await waitFor("the page shows the buttons of a task", async () =>
+    (await findBoxes(chrome, await chrome.screenshot(), [0xe0, 0xe0, 0xe0])).find(({ left, right }) => right - left > 40),
+  );
+  const inIcon = async (color) =>
+    (await findBoxes(chrome, await chrome.screenshot(), color, 70))
+      .filter(({ left, right, top, bottom }) => left >= button.left + 8 && right < button.left + 24 && top > button.top && bottom < button.bottom)
+      .reduce((sum, { pixels }) => sum + pixels, 0);
+  const ink = [0x21, 0x21, 0x21];
+  const hoverInk = [0x15, 0x65, 0xc0];
+  await waitFor("the icon has the text color", async () => (await inIcon(ink)) > 10);
+  assert.equal(await inIcon(hoverInk), 0);
+  await chrome.mouse("mouseMoved", middleOf(button));
+  await waitFor("the icon gets the hover color", async () => (await inIcon(hoverInk)) > 10);
+  await app.saveScreenshot("todo-images");
+  assert.equal((await chrome.evaluate(`import("gpui4s-shim-web").then((shim) => shim.testDrawnImages().length)`)), 4);
+  assertNoProblem(chrome);
+}
+
 async function testErrors(chrome, { webTestJS }) {
   await openApp(chrome, `${webTestJS}?checks`);
   const log = await waitFor("the page has the results", async () => {
@@ -595,6 +675,8 @@ const tests = [
   ["each mouse event arrives, all moves of a frame give one view, and a question stops them", testMouse],
   ["each key event and each change of the focus arrives, and Tab stays in the app", testKeys],
   ["to-do list: it works with the keyboard only", testTodoKeyboard],
+  ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
+  ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],
   ["a browser without graphics and a broken font give StartFailed one time", testStartFailed],
 ];

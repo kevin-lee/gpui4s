@@ -20,6 +20,7 @@ object RenderedTreeSpec extends Properties {
     example("a handler that comes or goes changes the listeners", testListeners),
     example("the focusability changes with 1 command, and the handle needs none", testFocusability),
     example("a focus handle finds the first node that has it, also in a memo", testFocusTarget),
+    example("a focus handle finds an img and an svg", testFocusTargetOfImage),
     example("a child of a different kind gets a new ID, and its neighbours keep theirs", testDifferentKind),
     example("children at the end come and go, and the others keep their IDs", testLength),
     example("a removed subtree leaves no node and no handler", testRemovedSubtree),
@@ -39,6 +40,7 @@ object RenderedTreeSpec extends Properties {
   enum Shown {
     case Div(styles: StateStyles, listeners: Set[EventKind], focus: FocusOptions, children: Vector[NodeId])
     case Text(content: String)
+    case Image(styles: StateStyles, listeners: Set[EventKind], focus: FocusOptions, picture: Picture)
   }
 
   private def nodes(tree: RenderedTree[Int]): Map[NodeId, Shown] = {
@@ -47,6 +49,8 @@ object RenderedTreeSpec extends Properties {
       case Nil => done
       case Rendered.Memo(_, _, _, inner, _) :: rest => go(inner :: rest, done)
       case Rendered.Text(id, content) :: rest => go(rest, done.updated(id, Shown.Text(content)))
+      case Rendered.Image(id, styles, handlers, focus, picture) :: rest =>
+        go(rest, done.updated(id, Shown.Image(styles, RenderedTree.listeners(handlers), focus, picture)))
       case Rendered.Div(id, styles, handlers, focus, _, children) :: rest =>
         val shown = Shown.Div(styles, RenderedTree.listeners(handlers), focus, children.map(_.id).toVector)
         go(children ::: rest, done.updated(id, shown))
@@ -56,7 +60,7 @@ object RenderedTreeSpec extends Properties {
 
   private def children(tree: RenderedTree[Int], id: NodeId): Vector[NodeId] = nodes(tree).get(id) match {
     case Some(Shown.Div(_, _, _, children)) => children
-    case Some(Shown.Text(_)) | None => Vector.empty
+    case Some(Shown.Text(_) | Shown.Image(_, _, _, _)) | None => Vector.empty
   }
 
   private def click(tree: RenderedTree[Int], id: NodeId): Option[ClickEvent => Option[Int]] =
@@ -148,6 +152,21 @@ object RenderedTreeSpec extends Properties {
         // The nodes stay, and their handles are different.
         changed.focusTarget(first) ==== Some(id(7L)),
         changed.focusTarget(second) ==== Some(id(6L)),
+      )
+    )
+  }
+
+  def testFocusTargetOfImage: Result = {
+    val first  = FocusHandle.of(1)
+    val second = FocusHandle.of(2)
+    val icon   = ImageBytes("<svg/>".getBytes("UTF-8"))
+    val logo   = ImageSource.uri("https://example.com/a.png")
+    val tree   = RenderedTree.create(div(text("a"), img(logo).trackFocus(first), svg(icon).trackFocus(second))).tree
+    Result.all(
+      List(
+        tree.focusTarget(first) ==== Some(id(3L)),
+        tree.focusTarget(second) ==== Some(id(4L)),
+        tree.focusTarget(FocusHandle.of(3)) ==== None,
       )
     )
   }

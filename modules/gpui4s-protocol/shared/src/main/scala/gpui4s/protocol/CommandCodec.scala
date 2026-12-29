@@ -1,7 +1,7 @@
 package gpui4s.protocol
 
 import cats.syntax.all.*
-import gpui4s.core.{CloseQuestion, Focusability, WindowOptions}
+import gpui4s.core.{CloseQuestion, Focusability, ImageBytes, ImageSource, ImageStyle, WindowOptions}
 
 /** The codec of a batch of commands. In an app, Scala encodes and the Rust shim decodes.
   * Both functions are pure, and `decode` does not throw.
@@ -68,6 +68,38 @@ object CommandCodec {
                 }
     } yield result
 
+  /** The first byte of an [[gpui4s.core.ImageSource]]. */
+  private object ImageSourceCode {
+    val Bytes: Int = 0
+    val Uri: Int   = 1
+  }
+
+  private def writeImageSource(writer: ByteWriter, source: ImageSource): Unit = source match {
+    case ImageSource.Bytes(format, bytes) =>
+      writer.u8(ImageSourceCode.Bytes)
+      CodeTable.imageFormat.write(writer, format)
+      writer.section(bytes.unsafeArray)
+    case ImageSource.Uri(address) =>
+      writer.u8(ImageSourceCode.Uri)
+      writer.string(address)
+  }
+
+  private val imageSource: Decoder[ImageSource] =
+    for {
+      at     <- Decoder.position
+      code   <- Decoder.u8
+      result <- code match {
+                  case ImageSourceCode.Bytes =>
+                    for {
+                      format <- CodeTable.imageFormat.decoder
+                      bytes  <- Decoder.bytes
+                    } yield ImageSource.bytes(format, ImageBytes(bytes))
+                  case ImageSourceCode.Uri => Decoder.string.map(ImageSource.uri(_))
+                  case unknown =>
+                    Decoder.fail(ProtocolError.UnknownCode(CodeKind.ImageSource, unknown.toLong, at))
+                }
+    } yield result
+
   private def write(writer: ByteWriter, command: Command): Unit = command match {
     case Command.CreateNode(id, kind) =>
       writer.message(CommandCode.CreateNode.code) { payload =>
@@ -122,6 +154,17 @@ object CommandCodec {
       }
     case Command.FocusNode(id) =>
       writer.message(CommandCode.FocusNode.code)(_.u64(id.value))
+    case Command.SetImage(id, image) =>
+      writer.message(CommandCode.SetImage.code) { payload =>
+        payload.u64(id.value)
+        payload.u64(image.value)
+      }
+    case Command.SetImageStyle(id, ImageStyle(objectFit, colors)) =>
+      writer.message(CommandCode.SetImageStyle.code) { payload =>
+        payload.u64(id.value)
+        CodeTable.objectFit.write(payload, objectFit)
+        CodeTable.imageColors.write(payload, colors)
+      }
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -150,10 +193,18 @@ object CommandCodec {
       writer.message(CommandCode.ClearCloseQuestion.code)(_ => ())
     case Command.AskBeforeQuit =>
       writer.message(CommandCode.AskBeforeQuit.code)(_ => ())
+    case Command.AddImage(id, source) =>
+      writer.message(CommandCode.AddImage.code) { payload =>
+        payload.u64(id.value)
+        writeImageSource(payload, source)
+      }
+    case Command.RemoveImage(id) =>
+      writer.message(CommandCode.RemoveImage.code)(_.u64(id.value))
   }
 
   private val nodeId: Decoder[NodeId]     = Decoder.u64.map(NodeId(_))
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
+  private val imageId: Decoder[ImageId]   = Decoder.u64.map(ImageId(_))
   private val index: Decoder[ChildIndex]  = Decoder.nonNegativeInt(NumberKind.ChildIndex)(ChildIndex.from)
 
   private def payload(code: CommandCode): Decoder[Command] = code match {
@@ -208,6 +259,17 @@ object CommandCodec {
         focusability <- focusability
       } yield Command.SetFocusability(id, focusability)
     case CommandCode.FocusNode => nodeId.map(Command.FocusNode(_))
+    case CommandCode.SetImage =>
+      for {
+        id    <- nodeId
+        image <- imageId
+      } yield Command.SetImage(id, image)
+    case CommandCode.SetImageStyle =>
+      for {
+        id        <- nodeId
+        objectFit <- CodeTable.objectFit.decoder
+        colors    <- CodeTable.imageColors.decoder
+      } yield Command.SetImageStyle(id, ImageStyle(objectFit, colors))
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId
@@ -232,6 +294,12 @@ object CommandCodec {
       } yield Command.SetCloseQuestion(CloseQuestion(message, detail, waitLabel, quitLabel))
     case CommandCode.ClearCloseQuestion => Decoder.pure(Command.ClearCloseQuestion)
     case CommandCode.AskBeforeQuit => Decoder.pure(Command.AskBeforeQuit)
+    case CommandCode.AddImage =>
+      for {
+        id     <- imageId
+        source <- imageSource
+      } yield Command.AddImage(id, source)
+    case CommandCode.RemoveImage => imageId.map(Command.RemoveImage(_))
   }
 
 }

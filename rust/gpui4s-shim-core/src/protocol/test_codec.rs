@@ -8,7 +8,8 @@ use super::event::{
     ClickSource, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton, NO_BUTTON,
     Position, ScrollDelta, StartFailure, code as event_code, key_char, scroll_unit, start_failure,
 };
-use super::number::{ClickCount, Lines, NodeId, Pixels, WindowId};
+use super::image::{ImageSource, ImageStyle, image_source};
+use super::number::{ClickCount, ImageId, Lines, NodeId, Pixels, WindowId};
 use super::reader::{Read, Reader, Result};
 use super::style::{AbsoluteLength, Color, DefiniteLength, Length};
 use super::writer::{Write, Writer};
@@ -73,6 +74,29 @@ impl Write for Focusability {
             Focusability::TabStop { index } => {
                 writer.u8(focusability::TAB_STOP);
                 writer.i32(*index);
+            }
+        }
+    }
+}
+
+impl Write for ImageStyle {
+    fn write(&self, writer: &mut Writer) {
+        self.object_fit.write(writer);
+        self.colors.write(writer);
+    }
+}
+
+impl Write for ImageSource {
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            ImageSource::Bytes { format, bytes } => {
+                writer.u8(image_source::BYTES);
+                format.write(writer);
+                writer.section(bytes);
+            }
+            ImageSource::Uri { uri } => {
+                writer.u8(image_source::URI);
+                writer.string(uri);
             }
         }
     }
@@ -153,6 +177,18 @@ fn write_command(command: &Command, writer: &mut Writer) {
         Command::FocusNode { id } => {
             writer.message(command_code::FOCUS_NODE, |payload| id.write(payload));
         }
+        Command::SetImage { id, image } => {
+            writer.message(command_code::SET_IMAGE, |payload| {
+                id.write(payload);
+                image.write(payload);
+            });
+        }
+        Command::SetImageStyle { id, style } => {
+            writer.message(command_code::SET_IMAGE_STYLE, |payload| {
+                id.write(payload);
+                style.write(payload);
+            });
+        }
         Command::OpenWindow {
             id,
             options,
@@ -186,6 +222,13 @@ fn write_command(command: &Command, writer: &mut Writer) {
             writer.message(command_code::CLEAR_CLOSE_QUESTION, |_payload| ());
         }
         Command::AskBeforeQuit => writer.message(command_code::ASK_BEFORE_QUIT, |_payload| ()),
+        Command::AddImage { id, source } => writer.message(command_code::ADD_IMAGE, |payload| {
+            id.write(payload);
+            source.write(payload);
+        }),
+        Command::RemoveImage { id } => {
+            writer.message(command_code::REMOVE_IMAGE, |payload| id.write(payload));
+        }
     }
 }
 
@@ -348,6 +391,10 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
             failure: read_start_failure(reader)?,
         },
         event_code::CLOSE_DELAYED => Event::CloseDelayed,
+        event_code::IMAGE_FAILED => Event::ImageFailed {
+            id: ImageId::read(reader)?,
+            message: reader.string()?,
+        },
         _ => return Ok(None),
     };
     Ok(Some(event))

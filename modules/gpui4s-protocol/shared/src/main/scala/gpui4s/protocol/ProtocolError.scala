@@ -27,6 +27,10 @@ enum CodeKind derives Eq, Show {
   case KeyPress
   case KeyChar
   case StartFailure
+  case ImageSource
+  case ImageFormat
+  case ObjectFit
+  case ImageColors
 }
 
 /** The part of a message that has a number with limits. */

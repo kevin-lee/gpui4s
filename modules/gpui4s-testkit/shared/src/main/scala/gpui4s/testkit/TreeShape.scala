@@ -1,7 +1,7 @@
 package gpui4s.testkit
 
 import cats.syntax.all.*
-import gpui4s.core.{Element, Focusability, StateStyles}
+import gpui4s.core.{Element, Focusability, ImageFormat, ImageSource, ImageStyle, StateStyles}
 import gpui4s.protocol.*
 import gpui4s.runtime.{RenderedTree, StyleProperties}
 
@@ -27,13 +27,30 @@ object TreeShape {
       focusability: Focusability,
     )
     case Text(content: String)
+
+    /** @param source is `None` when the image is gone */
+    case Img(
+      styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+      listeners: Set[EventKind],
+      focusability: Focusability,
+      source: Option[ImageSource],
+      imageStyle: ImageStyle,
+    )
+    case Svg(
+      styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+      listeners: Set[EventKind],
+      focusability: Focusability,
+      source: Option[ImageSource],
+    )
   }
 
-  /** The shape that a window must have for the result of `view`. A root that is a text is inside a `div`. */
+  /** The shape that a window must have for the result of `view`. A root that is a text or an image is inside a
+    * `div`.
+    */
   def ofView[Msg](element: Element[Msg]): TreeShape = {
     val shape = ofElement(element)
     shape.nodes match {
-      case Node(_, Content.Text(_)) :: _ =>
+      case Node(_, Content.Text(_) | Content.Img(_, _, _, _, _) | Content.Svg(_, _, _, _)) :: _ =>
         TreeShape(
           Node(0, Content.Div(Map.empty, Set.empty, Focusability.NotFocusable)) :: shape
             .nodes
@@ -51,6 +68,23 @@ object TreeShape {
       case (depth, Element.Keyed(_, inner)) :: rest => go((depth, inner) :: rest, done)
       case (depth, Element.Memo(_, dependency, _, render)) :: rest => go((depth, render(dependency)) :: rest, done)
       case (depth, Element.Text(content)) :: rest => go(rest, Node(depth, Content.Text(content)) :: done)
+      case (depth, Element.Img(styles, handlers, focus, source, imageStyle)) :: rest =>
+        val content = Content.Img(
+          stylesOf(styles),
+          RenderedTree.listeners(handlers),
+          focus.focusability,
+          source.some,
+          imageStyle,
+        )
+        go(rest, Node(depth, content) :: done)
+      case (depth, Element.Svg(styles, handlers, focus, data)) :: rest =>
+        val content = Content.Svg(
+          stylesOf(styles),
+          RenderedTree.listeners(handlers),
+          focus.focusability,
+          ImageSource.bytes(ImageFormat.Svg, data).some,
+        )
+        go(rest, Node(depth, content) :: done)
       case (depth, Element.Div(styles, handlers, focus, children)) :: rest =>
         val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers), focus.focusability)
         go(children.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)
@@ -66,6 +100,12 @@ object TreeShape {
       case (depth, id) :: rest =>
         tree.nodes.get(id) match {
           case Some(ReferenceNode.Text(content)) => go(rest, Node(depth, Content.Text(content)) :: done)
+          case Some(ReferenceNode.Img(styles, listeners, focusability, image, imageStyle)) =>
+            val source = image.flatMap(tree.images.get)
+            go(rest, Node(depth, Content.Img(styles, listeners, focusability, source, imageStyle)) :: done)
+          case Some(ReferenceNode.Svg(styles, listeners, focusability, image)) =>
+            val source = image.flatMap(tree.images.get)
+            go(rest, Node(depth, Content.Svg(styles, listeners, focusability, source)) :: done)
           case Some(ReferenceNode.Div(styles, listeners, focusability, children)) =>
             val content = Content.Div(styles, listeners, focusability)
             go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)

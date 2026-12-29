@@ -74,6 +74,15 @@ object UiImportSpec extends Properties {
         .onKeyUpWith((up: KeyUpEvent) => up.keystroke.char.map(_.length))
         .onKeyUp(KeyName.Enter, model)
 
+    private val icon: ImageBytes = ImageBytes.ofText("<svg/>")
+
+    private def images: Element[Int] =
+      div(
+        img(ImageSource.bytes(ImageFormat.Png, ImageBytes(Array.empty[Byte]))).objectFit(ObjectFit.Cover).grayscale,
+        img(ImageSource.uri("https://example.com/a.png")).w(20.px).onClick(1),
+        svg(icon).size(16.px).textColor(Color.rgb(0x2e7d32)).hover(Style.empty.opacity(Opacity(0.5f))),
+      )
+
     private def view(model: Int): Element[Int] = {
       val style: Style   = Style.empty.bg(Color.rgb(0x2e7d32)).p(1.rems)
       val width: Pixels  = 100.px
@@ -91,6 +100,7 @@ object UiImportSpec extends Properties {
           memo(model)(count => text(count.toString)).key(Key("count")),
           mouse(model),
           keyboard(model),
+          images,
         )
     }
   }
@@ -98,8 +108,10 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 5
-      case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => Result.failure
+      case Element.Div(_, _, _, children) => children.length ==== 6
+      case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
+           Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+        Result.failure
     }
   }
 

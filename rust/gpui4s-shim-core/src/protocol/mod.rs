@@ -10,6 +10,7 @@ mod codec;
 mod command;
 mod error;
 mod event;
+mod image;
 mod number;
 mod reader;
 mod style;
@@ -31,8 +32,10 @@ pub use event::{
     ClickSource, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton, Position,
     ScrollDelta, StartFailure,
 };
+pub use image::{ImageColors, ImageFormat, ImageSource, ImageStyle, ObjectFit};
 pub use number::{
-    ChildIndex, ClickCount, FlexFactor, Fraction, Lines, NodeId, Opacity, Pixels, Rems, WindowId,
+    ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, NodeId, Opacity, Pixels, Rems,
+    WindowId,
 };
 pub use style::{
     AbsoluteLength, AlignContent, AlignItems, Color, CursorStyle, DefiniteLength, Display,

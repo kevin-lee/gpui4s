@@ -11,7 +11,8 @@ use gpui::{
 
 use crate::app::Shim;
 use crate::element::debug_selector;
-use crate::protocol::NodeId;
+use crate::images::{ImageLoader, ImageRequest};
+use crate::protocol::{ImageId, ImageSource, NodeId};
 use crate::wake::WakeSignal;
 
 /// An app in the test platform of GPUI. Call [`TestApp::end`] at the end of a test.
@@ -191,6 +192,29 @@ impl TestApp {
         });
         self.cx.run_until_parked();
         found
+    }
+
+    /// Answers each address of an image. `None` gives the status 404, as the test app does without
+    /// this function.
+    pub fn serve(&self, content: fn(&str) -> Option<Vec<u8>>) {
+        use gpui::http_client::{AsyncBody, FakeHttpClient, Response};
+
+        let client = FakeHttpClient::create(move |request| async move {
+            let (status, body) = match content(&request.uri().to_string()) {
+                Some(body) => (200, AsyncBody::from(body)),
+                None => (404, AsyncBody::empty()),
+            };
+            Ok(Response::builder().status(status).body(body)?)
+        });
+        self.update(|cx| cx.set_http_client(client));
+    }
+
+    /// If GPUI has the decoded pixels of an image, or loads it, or knows that it is broken.
+    pub fn has_image(&self, id: ImageId) -> bool {
+        // The ID alone names the image.
+        let source = ImageSource::Uri { uri: "".into() };
+        self.cx
+            .read(|cx| cx.has_asset::<ImageLoader>(&ImageRequest { id, source }))
     }
 
     /// Runs a function with the GPUI context, and draws what it changed.

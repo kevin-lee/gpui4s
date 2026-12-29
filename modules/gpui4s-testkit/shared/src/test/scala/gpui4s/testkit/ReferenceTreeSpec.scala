@@ -19,6 +19,7 @@ object ReferenceTreeSpec extends Properties {
     example("SetStyle keeps the other properties, and ClearStyle removes the named ones", testStyle),
     example("each state of a node has its own style", testStates),
     example("SetText, SetListeners and SetFocusability replace the earlier value", testReplace),
+    example("images can have styles, listeners and the focus, and many nodes show 1 image", testImages),
     example("the window commands and Quit change the state", testWindows),
     example("a batch that does not decode, or has an unknown message, gives an error", testBatch),
     property("random commands give a tree or an error, and no exception", testRandom),
@@ -29,8 +30,12 @@ object ReferenceTreeSpec extends Properties {
   private val window: WindowId       = WindowId(1L)
   private val options: WindowOptions = WindowOptions("title", 10.px, 20.px)
 
+  private val png: ImageSource = ImageSource.bytes(ImageFormat.Png, ImageBytes(Array[Byte](1, 2)))
+  private val svg: ImageSource = ImageSource.bytes(ImageFormat.Svg, ImageBytes.ofText("<svg/>"))
+
   /** 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`) has no parent.
-    * The window shows 1.
+    * The window shows 1. 6 (`Img`) and 7 (`Svg`) have no parent and no image. The image 1 is a PNG, and the image 2 is an
+    * SVG.
     */
   private val setup: List[Command] = List(
     Command.CreateNode(id(1L), NodeKind.Div),
@@ -38,6 +43,10 @@ object ReferenceTreeSpec extends Properties {
     Command.CreateNode(id(3L), NodeKind.Text),
     Command.CreateNode(id(4L), NodeKind.Div),
     Command.CreateNode(id(5L), NodeKind.Div),
+    Command.CreateNode(id(6L), NodeKind.Img),
+    Command.CreateNode(id(7L), NodeKind.Svg),
+    Command.AddImage(ImageId(1L), png),
+    Command.AddImage(ImageId(2L), svg),
     Command.InsertChild(id(1L), ChildIndex(0), id(2L)),
     Command.InsertChild(id(1L), ChildIndex(1), id(3L)),
     Command.InsertChild(id(2L), ChildIndex(0), id(4L)),
@@ -49,7 +58,8 @@ object ReferenceTreeSpec extends Properties {
 
   private def children(tree: ReferenceTree, id: NodeId): Vector[Long] = tree.nodes.get(id) match {
     case Some(ReferenceNode.Div(_, _, _, children)) => children.map(_.value)
-    case Some(ReferenceNode.Text(_)) | None => Vector.empty
+    case Some(ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None =>
+      Vector.empty
   }
 
   def testErrors: Result = {
@@ -84,6 +94,19 @@ object ReferenceTreeSpec extends Properties {
       Command.FocusNode(id(1L))                                -> ReferenceError.NotFocusable(id(1L)),
       Command.FocusNode(id(3L))                                -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
       Command.FocusNode(unknown)                               -> ReferenceError.UnknownNode(unknown),
+      Command.InsertChild(id(6L), zero, id(5L))                -> ReferenceError.WrongKind(id(6L), NodeKind.Div),
+      Command.InsertChild(id(7L), zero, id(5L))                -> ReferenceError.WrongKind(id(7L), NodeKind.Div),
+      Command.SetText(id(6L), "a")                             -> ReferenceError.WrongKind(id(6L), NodeKind.Text),
+      Command.SetText(id(7L), "a")                             -> ReferenceError.WrongKind(id(7L), NodeKind.Text),
+      Command.SetImage(unknown, ImageId(1L))                   -> ReferenceError.UnknownNode(unknown),
+      Command.SetImage(id(1L), ImageId(1L))                    -> ReferenceError.WrongKind(id(1L), NodeKind.Img),
+      Command.SetImage(id(3L), ImageId(1L))                    -> ReferenceError.WrongKind(id(3L), NodeKind.Img),
+      Command.SetImage(id(6L), ImageId(9L))                    -> ReferenceError.UnknownImage(ImageId(9L)),
+      Command.SetImage(id(7L), ImageId(1L))                    -> ReferenceError.NotSvg(ImageId(1L)),
+      Command.SetImageStyle(unknown, ImageStyle.default)       -> ReferenceError.UnknownNode(unknown),
+      Command.SetImageStyle(id(7L), ImageStyle.default)        -> ReferenceError.WrongKind(id(7L), NodeKind.Img),
+      Command.AddImage(ImageId(1L), svg)                       -> ReferenceError.DuplicateImage(ImageId(1L)),
+      Command.RemoveImage(ImageId(9L))                         -> ReferenceError.UnknownImage(ImageId(9L)),
       Command.OpenWindow(window, options, id(5L))              -> ReferenceError.DuplicateWindow(window),
       Command.OpenWindow(WindowId(2L), options, id(4L))        -> ReferenceError.NodeInUse(id(4L)),
       Command.OpenWindow(WindowId(2L), options, id(1L))        -> ReferenceError.NodeInUse(id(1L)),
@@ -136,20 +159,21 @@ object ReferenceTreeSpec extends Properties {
     val removed  = after(Command.RemoveChild(id(1L), id(2L)), Command.RemoveNode(id(2L)))
     Result.all(
       List(
-        detached.map(tree => (children(tree, id(1L)), tree.nodes.size)) ==== Right((Vector(3L), 5)),
+        detached.map(tree => (children(tree, id(1L)), tree.nodes.size)) ==== Right((Vector(3L), 7)),
         after(
           Command.RemoveChild(id(1L), id(2L)),
           Command.InsertChild(id(5L), ChildIndex(0), id(2L)),
         ).map(children(_, id(5L))) ==== Right(Vector(2L)),
         removed.map(tree => (tree.nodes.keySet, tree.parents)) ====
-          Right((Set(id(1L), id(3L), id(5L)), Map(id(3L) -> id(1L)))),
+          Right((Set(id(1L), id(3L), id(5L), id(6L), id(7L)), Map(id(3L) -> id(1L)))),
       )
     )
   }
 
   private def style(tree: ReferenceTree): Set[StyleProperty] = tree.nodes.get(id(1L)) match {
     case Some(ReferenceNode.Div(styles, _, _, _)) => styles.getOrElse(StyleState.Base, Map.empty).values.toSet
-    case Some(ReferenceNode.Text(_)) | None => Set.empty
+    case Some(ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None =>
+      Set.empty
   }
 
   def testStyle: Result = {
@@ -178,7 +202,8 @@ object ReferenceTreeSpec extends Properties {
       after(commands*).toOption.flatMap(_.nodes.get(id(1L))) match {
         case Some(ReferenceNode.Div(styles, _, _, _)) =>
           styles.map { case (state, style) => state -> style.values.toSet }
-        case Some(ReferenceNode.Text(_)) | None => Map.empty
+        case Some(ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None =>
+          Map.empty
       }
     Result.all(
       List(
@@ -210,13 +235,47 @@ object ReferenceTreeSpec extends Properties {
     )
   }
 
+  def testImages: Result = {
+    val style = ImageStyle(ObjectFit.Cover, ImageColors.Grayscale)
+    val tree  = after(
+      Command.CreateNode(id(8L), NodeKind.Img),
+      Command.SetImage(id(6L), ImageId(1L)),
+      Command.SetImage(id(8L), ImageId(1L)),
+      Command.SetImage(id(7L), ImageId(2L)),
+      Command.SetImageStyle(id(6L), style),
+      Command.SetListeners(id(6L), Set(EventKind.Click)),
+      Command.SetFocusability(id(7L), Focusability.Focusable),
+      Command.FocusNode(id(7L)),
+    )
+    val plain = Focusability.NotFocusable
+    Result.all(
+      List(
+        tree.map(_.nodes.get(id(6L))) ====
+          Right(Some(ReferenceNode.Img(Map.empty, Set(EventKind.Click), plain, Some(ImageId(1L)), style))),
+        tree.map(_.nodes.get(id(8L))) ====
+          Right(Some(ReferenceNode.Img(Map.empty, Set.empty, plain, Some(ImageId(1L)), ImageStyle.default))),
+        tree.map(_.nodes.get(id(7L))) ====
+          Right(Some(ReferenceNode.Svg(Map.empty, Set.empty, Focusability.Focusable, Some(ImageId(2L))))),
+        tree.map(_.images) ==== Right(Map(ImageId(1L) -> png, ImageId(2L) -> svg)),
+        // The node keeps the ID of an image that is gone, and the commands do not show it.
+        tree
+          .flatMap(_.applyCommand(Command.RemoveImage(ImageId(2L))))
+          .map(_.toCommands)
+          .map(_.collect {
+            case Command.SetImage(node, _) => node
+          }) ==== Right(List(id(6L), id(8L))),
+      )
+    )
+  }
+
   def testWindows: Result =
     Result.all(
       List(
         after().map(_.windows) ==== Right(Map(window -> ReferenceWindow("title", 10.px, 20.px, id(1L)))),
         after(Command.SetWindowTitle(window, "new")).map(_.windows.get(window).map(_.title)) ==== Right(Some("new")),
-        after(Command.CloseWindow(window)).map(tree => (tree.windows.size, tree.nodes.size)) ==== Right((0, 5)),
-        after(Command.CloseWindow(window), Command.RemoveNode(id(1L))).map(_.nodes.keySet) ==== Right(Set(id(5L))),
+        after(Command.CloseWindow(window)).map(tree => (tree.windows.size, tree.nodes.size)) ==== Right((0, 7)),
+        after(Command.CloseWindow(window), Command.RemoveNode(id(1L))).map(_.nodes.keySet) ====
+          Right(Set(id(5L), id(6L), id(7L))),
         after().map(_.app) ==== Right(AppState.Open),
         after(Command.Quit).map(_.app) ==== Right(AppState.Quit),
       )
@@ -264,7 +323,22 @@ object ReferenceTreeSpec extends Properties {
         focusability <- CoreGens.genFocusability
       } yield Command.SetFocusability(id, focusability),
       genId.map(Command.FocusNode(_)),
+      for {
+        id    <- genId
+        image <- genImageId
+      } yield Command.SetImage(id, image),
+      for {
+        id    <- genId
+        style <- CoreGens.genImageStyle
+      } yield Command.SetImageStyle(id, style),
+      for {
+        id     <- genImageId
+        source <- CoreGens.genImageSource
+      } yield Command.AddImage(id, source),
+      genImageId.map(Command.RemoveImage(_)),
     )
+
+  private def genImageId: Gen[ImageId] = Gen.long(Range.constant(1L, 3L)).map(ImageId(_))
 
   /** The IDs are from a small range, so that many commands are valid. */
   private[gpui4s] def genCommand: Gen[Command] = {

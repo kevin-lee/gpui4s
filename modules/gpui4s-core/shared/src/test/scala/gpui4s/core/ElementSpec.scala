@@ -18,6 +18,9 @@ object ElementSpec extends Properties {
     property("each handler method sets its own handler and gives it the event", testHandlers),
     property("focusable, tabIndex and trackFocus change only the focus of the element", testFocus),
     example("button is a div with a text and no style", testButton),
+    property("img and svg keep their image when a method changes another part", testImages),
+    property("objectFit and grayscale change only the style of the image", testImageStyle),
+    property("the bytes of an image are a copy, and 2 images with the same bytes are equal", testImageBytes),
     example("key puts a number or a text around the element", testKey),
     example("memo keeps the dependency and does not call render", testMemo),
     example("2 calls of memo have 2 places, and 1 call has 1 place", testMemoSite),
@@ -35,6 +38,12 @@ object ElementSpec extends Properties {
       children: List[Observed],
     )
     case Text(content: String)
+    case Image(
+      styles: StateStyles,
+      results: List[List[Option[Option[Int]]]],
+      focus: FocusOptions,
+      content: Either[ImageBytes, (ImageSource, ImageStyle)],
+    )
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
@@ -44,6 +53,15 @@ object ElementSpec extends Properties {
         val results = events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg))))
         Observed.Div(styles, results, focus, children.map(go(_, toMsg)))
       case Element.Text(content) => Observed.Text(content)
+      case Element.Img(styles, handlers, focus, source, style) =>
+        Observed.Image(
+          styles,
+          events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg)))),
+          focus,
+          Right((source, style))
+        )
+      case Element.Svg(styles, handlers, focus, data) =>
+        Observed.Image(styles, events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg)))), focus, Left(data))
       case Element.Mapped(inner, f) => go(inner, f.andThen(toMsg))
       case Element.Keyed(_, inner) => go(inner, toMsg)
       case Element.Memo(_, dependency, _, render) => go(render(dependency), toMsg)
@@ -118,7 +136,9 @@ object ElementSpec extends Properties {
                 after.children.length ==== children.length,
               )
             )
-          case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => Result.failure
+          case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
+               Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+            Result.failure
         }
       val isLeftDown = events.mouseDown.button === MouseButton.Left
       def isEnter(keystroke: Keystroke): Boolean                                                           =
@@ -161,7 +181,9 @@ object ElementSpec extends Properties {
       val handle                                                                      = FocusHandle(Key("a"))
       def changed(change: Element.Div[Int] => Element.Div[Int]): Option[FocusOptions] = element match {
         case before @ Element.Div(_, _, _, _) => change(before).focusOptions.some
-        case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) => none
+        case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
+             Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+          none
       }
       val before                                                                      = changed(identity)
       val focusable = before.map(_.focusability match {
@@ -182,9 +204,81 @@ object ElementSpec extends Properties {
       )
     }
 
+  /** Each kind of element gets the same style, handler and focus as a `div`. */
+  def testImages: Property =
+    for {
+      img   <- CoreGens.genImg.log("img")
+      svg   <- CoreGens.genSvg.log("svg")
+      style <- CoreGens.genStyle.log("style")
+    } yield {
+      val changedImg                                       = img.withStyle(style).hover(style).onClick(7).tabIndex(3)
+      val changedSvg                                       = svg.withStyle(style).hover(style).onClick(7).tabIndex(3)
+      def expectedStyles(styles: StateStyles): StateStyles =
+        styles.copy(base = styles.base |+| style, hover = styles.hover |+| style)
+      def clicked(handlers: Handlers[Int]): Option[Option[Int]] =
+        handlers.click.map(_(ClickEvent(ClickSource.Mouse, Position(1.px, 1.px), Set.empty, ClickCount(1))))
+      Result.all(
+        List(
+          changedImg.source ==== img.source,
+          changedImg.imageStyle ==== img.imageStyle,
+          changedImg.styles ==== expectedStyles(img.styles),
+          clicked(changedImg.handlers) ==== Some(Some(7)),
+          changedImg.focusOptions ==== img.focusOptions.tabStop(3),
+          changedSvg.data ==== svg.data,
+          changedSvg.styles ==== expectedStyles(svg.styles),
+          clicked(changedSvg.handlers) ==== Some(Some(7)),
+          changedSvg.focusOptions ==== svg.focusOptions.tabStop(3),
+        )
+      )
+    }
+
+  def testImageStyle: Property =
+    for {
+      element   <- CoreGens.genImg.log("element")
+      objectFit <- CoreGens.genOf(ObjectFit.values).log("objectFit")
+    } yield {
+      val changed = element.objectFit(objectFit).grayscale
+      Result.all(
+        List(
+          changed.imageStyle ==== ImageStyle(objectFit, ImageColors.Grayscale),
+          element.objectFit(objectFit).imageStyle ==== element.imageStyle.copy(objectFit = objectFit),
+          changed.source ==== element.source,
+          changed.styles ==== element.styles,
+          changed.focusOptions ==== element.focusOptions,
+          CoreGens.NodeEvents.simple.resultsOf(changed.handlers) ====
+            CoreGens.NodeEvents.simple.resultsOf(element.handlers),
+          img(element.source).imageStyle ==== ImageStyle(ObjectFit.Contain, ImageColors.Original),
+        )
+      )
+    }
+
+  def testImageBytes: Property =
+    for {
+      bytes <- Gen.bytes(Range.linear(1, 100)).log("bytes")
+      at    <- Gen.int(Range.constant(0, 99)).log("at")
+    } yield {
+      val source = bytes.clone()
+      val image  = ImageBytes(source)
+      val index  = at % bytes.length
+      source(index) = (source(index) + 1).toByte
+      image.toArray(index) = 0.toByte
+      Result.all(
+        List(
+          image.toArray.toList ==== bytes.toList,
+          image.length ==== bytes.length,
+          image ==== ImageBytes(bytes),
+          image.hashCode ==== ImageBytes(bytes).hashCode,
+          Result.assert(image =!= ImageBytes(source)),
+          ImageBytes.ofText("é").toArray.toList ==== List(0xc3.toByte, 0xa9.toByte),
+        )
+      )
+    }
+
   private def keyOf(element: Element[Int]): Option[Key] = element match {
     case Element.Keyed(key, _) => key.some
-    case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) => none
+    case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) |
+         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+      none
   }
 
   final case class RowId(value: Long)
@@ -205,7 +299,9 @@ object ElementSpec extends Properties {
 
   private def siteOf(element: Element[Int]): Option[MemoSite[?]] = element match {
     case Element.Memo(site, _, _, _) => site.some
-    case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) => none
+    case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) |
+         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+      none
   }
 
   def testMemo: Result = {

@@ -1,5 +1,5 @@
 use super::command::EventKind;
-use super::number::{ClickCount, Lines, NodeId, Pixels, WindowId};
+use super::number::{ClickCount, ImageId, Lines, NodeId, Pixels, WindowId};
 use super::style::coded_enum;
 use super::writer::{Write, Writer};
 
@@ -180,6 +180,12 @@ pub enum Event {
     },
     /// A person selected "wait" in the question before a close.
     CloseDelayed,
+    /// The shim cannot show an image, for example because its bytes are broken or its address does
+    /// not answer. It comes one time for each image.
+    ImageFailed {
+        id: ImageId,
+        message: String,
+    },
 }
 
 /// The operation codes of the events.
@@ -198,6 +204,7 @@ pub(super) mod code {
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
     pub const CLOSE_DELAYED: u16 = 0x0031;
+    pub const IMAGE_FAILED: u16 = 0x0040;
 }
 
 /// The first byte of the payload of [`Event::StartFailed`].
@@ -262,7 +269,8 @@ impl Event {
             Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
-            | Event::CloseDelayed => None,
+            | Event::CloseDelayed
+            | Event::ImageFailed { .. } => None,
         }
     }
 
@@ -368,6 +376,12 @@ impl Event {
                 });
             }
             Event::CloseDelayed => writer.message(code::CLOSE_DELAYED, |_payload| ()),
+            Event::ImageFailed { id, message } => {
+                writer.message(code::IMAGE_FAILED, |payload| {
+                    id.write(payload);
+                    payload.string(message);
+                });
+            }
         }
     }
 }

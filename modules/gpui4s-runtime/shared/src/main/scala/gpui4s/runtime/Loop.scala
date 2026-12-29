@@ -242,6 +242,9 @@ private[gpui4s] object Loop {
       }
     case Event.WindowClosed(MainWindow) => progress.copy(phase = Phase.Ended(EndReason.WindowClosed))
     case Event.CloseDelayed => progress.copy(work = progress.work.copy(mode = MarkedWork.Mode.ClosesWhenDone))
+    case Event.ImageFailed(id, message) =>
+      // An image that went away in the meantime needs no report.
+      tree.images.sourceOf(id).fold(progress)(source => fail(progress, RuntimeError.ImageFailed(source, message)))
     case Event.WindowOpened(id) => fail(progress, RuntimeError.UnknownWindow(id))
     case Event.WindowClosed(id) => fail(progress, RuntimeError.UnknownWindow(id))
     case Event.StartFailed(failure) =>

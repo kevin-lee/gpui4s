@@ -2,12 +2,18 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.{CloseQuestion, Focusability, WindowOptions}
+import gpui4s.core.{CloseQuestion, Focusability, ImageSource, ImageStyle, WindowOptions}
 
 /** What a node of the retained tree is. */
 enum NodeKind derives Eq, Show {
   case Div
   case Text
+
+  /** An image with its own colors. */
+  case Img
+
+  /** The shape of an SVG image in the text color. */
+  case Svg
 }
 
 /** The kind of event that a node can listen to. */
@@ -55,6 +61,10 @@ enum Command derives Eq, Show {
 
   /** Gives the focus of the keyboard to a node that can have it. */
   case FocusNode(id: NodeId)
+
+  /** The node shows this image now. It needs an image that `AddImage` gave before. */
+  case SetImage(id: NodeId, image: ImageId)
+  case SetImageStyle(id: NodeId, style: ImageStyle)
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)
@@ -70,4 +80,10 @@ enum Command derives Eq, Show {
 
   /** Shows the question now, as a click on the close button does. It needs a question. */
   case AskBeforeQuit
+
+  /** Gives an image to the shim. Many nodes can show it, and its bytes cross only here. */
+  case AddImage(id: ImageId, source: ImageSource)
+
+  /** The shim forgets the image and its decoded pixels. A node that has it shows an empty place. */
+  case RemoveImage(id: ImageId)
 }

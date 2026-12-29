@@ -145,6 +145,14 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                     id: node(2),
                     kind: NodeKind::Text,
                 },
+                Command::CreateNode {
+                    id: node(3),
+                    kind: NodeKind::Img,
+                },
+                Command::CreateNode {
+                    id: node(4),
+                    kind: NodeKind::Svg,
+                },
             ],
         ),
         ("remove-node", vec![Command::RemoveNode { id: node(3) }]),
@@ -352,6 +360,55 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
             .to_vec(),
         ),
         ("focus-node", vec![Command::FocusNode { id: node(1) }]),
+        (
+            "set-image",
+            vec![Command::SetImage {
+                id: node(3),
+                image: ImageId(9),
+            }],
+        ),
+        (
+            "set-image-style",
+            ObjectFit::ALL
+                .iter()
+                .flat_map(|&object_fit| {
+                    ImageColors::ALL
+                        .iter()
+                        .map(move |&colors| ImageStyle { object_fit, colors })
+                })
+                .map(|style| Command::SetImageStyle { id: node(3), style })
+                .collect(),
+        ),
+        (
+            "add-image",
+            ImageFormat::ALL
+                .iter()
+                .map(|&format| ImageSource::Bytes {
+                    format,
+                    bytes: [0, 0x7f, 0x80, 0xff, format.code()].into(),
+                })
+                .chain([
+                    ImageSource::Bytes {
+                        format: ImageFormat::Png,
+                        bytes: [].into(),
+                    },
+                    ImageSource::Uri {
+                        uri: "https://example.com/그림.png".into(),
+                    },
+                    ImageSource::Uri { uri: "".into() },
+                ])
+                .map(|source| Command::AddImage {
+                    id: ImageId(9),
+                    source,
+                })
+                .collect(),
+        ),
+        (
+            "remove-image",
+            vec![Command::RemoveImage {
+                id: ImageId(u64::MAX),
+            }],
+        ),
         (
             "open-window",
             vec![Command::OpenWindow {
@@ -653,6 +710,13 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
         ),
         ("close-delayed", vec![Event::CloseDelayed]),
         (
+            "image-failed",
+            vec![Event::ImageFailed {
+                id: ImageId(9),
+                message: "not an image: 그림".to_owned(),
+            }],
+        ),
+        (
             "several-messages",
             vec![
                 Event::WindowOpened { id: window(1) },
@@ -804,8 +868,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-node-kind",
-            one(COMMANDS, 0x01, &[&ID, &[2]]),
-            unknown_code(CodeKind::NodeKind, 2, 26),
+            one(COMMANDS, 0x01, &[&ID, &[4]]),
+            unknown_code(CodeKind::NodeKind, 4, 26),
         ),
         (
             "unknown-style-state",
@@ -921,6 +985,31 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "cut-off-tab-index",
             one(COMMANDS, 0x14, &[&ID, &[2, 0, 0]]),
             cut_off(4, 2, 27),
+        ),
+        (
+            "unknown-object-fit",
+            one(COMMANDS, 0x17, &[&ID, &[5, 0]]),
+            unknown_code(CodeKind::ObjectFit, 5, 26),
+        ),
+        (
+            "unknown-image-colors",
+            one(COMMANDS, 0x17, &[&ID, &[0, 2]]),
+            unknown_code(CodeKind::ImageColors, 2, 27),
+        ),
+        (
+            "unknown-image-source",
+            one(COMMANDS, 0x40, &[&ID, &[2]]),
+            unknown_code(CodeKind::ImageSource, 2, 26),
+        ),
+        (
+            "unknown-image-format",
+            one(COMMANDS, 0x40, &[&ID, &[0, 9], &[0, 0, 0, 0]]),
+            unknown_code(CodeKind::ImageFormat, 9, 27),
+        ),
+        (
+            "image-length-too-large",
+            one(COMMANDS, 0x40, &[&ID, &[0, 0], &[3, 0, 0, 0], &[1, 2]]),
+            too_large(3, 2, 28),
         ),
     ]
 }

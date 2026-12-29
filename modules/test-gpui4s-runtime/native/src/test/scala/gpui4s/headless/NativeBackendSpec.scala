@@ -63,12 +63,26 @@ object NativeBackendSpec extends Properties {
 
   private def add(msg: Int, model: Int): (Int, Cmd[Id, Int]) = (model + msg, Cmd.none)
 
-  private def run[Msg, Model](program: Program[Id, Model, Msg])(test: HeadlessApp => Result): Result = {
+  private def run[Msg, Model](program: Program[Id, Model, Msg])(test: HeadlessApp => Result): Result =
+    runWith(program)(_ => true)(test)
+
+  /** The random images are broken, and their addresses do not exist. */
+  private def runWithBrokenImages[Msg, Model](
+    program: Program[Id, Model, Msg]
+  )(test: HeadlessApp => Result): Result =
+    runWith(program) {
+      case RuntimeError.ImageFailed(_, _) => false
+      case _ => true
+    }(test)
+
+  private def runWith[Msg, Model](
+    program: Program[Id, Model, Msg]
+  )(isProblem: RuntimeError => Boolean)(test: HeadlessApp => Result): Result = {
     val errors = noErrors
     val result = HeadlessApp.run(new TestApp(program, errors)) { app =>
       Result.all(List(app.started ==== Right(()), test(app), Result.assert(app.treesAgree).log("the trees differ")))
     }
-    result.and(errors.get ==== List.empty)
+    result.and(errors.get.filter(isProblem) ==== List.empty)
   }
 
   def testVersion: Result = HeadlessBackend.create().protocolVersion ==== ProtocolVersion.Current
@@ -99,7 +113,7 @@ object NativeBackendSpec extends Properties {
         )
       def shown(index: Int): List[String] = textsOf(view(index)).flatMap(_.split("\n")).filter(_.nonEmpty)
 
-      run(
+      runWithBrokenImages(
         Program[Id, Int, Int](
           (0, Cmd.none),
           (msg, model) => (if (msg < 0) model + 1 else model, Cmd.none),
@@ -259,7 +273,7 @@ object NativeBackendSpec extends Properties {
         case Event.MouseDown(_, _, _, _, _) | Event.MouseUp(_, _, _, _, _) | Event.MouseMove(_, _, _, _) |
              Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
              Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
-             Event.CloseDelayed =>
+             Event.CloseDelayed | Event.ImageFailed(_, _) =>
           ()
       },
     ) { (_, _) =>

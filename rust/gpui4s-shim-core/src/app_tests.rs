@@ -14,6 +14,8 @@ use crate::test_support::TestApp;
 
 #[path = "focus_tests.rs"]
 mod focus;
+#[path = "image_tests.rs"]
+mod image;
 #[path = "mouse_tests.rs"]
 mod mouse;
 

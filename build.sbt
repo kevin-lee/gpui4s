@@ -102,6 +102,8 @@ lazy val coreNative = core.native.settings(nativeSettings)
 
 lazy val protocol = module("protocol", crossProject(JSPlatform, NativePlatform))
   .settings(ProtocolFixtures.settings)
+  // kittens derives the instances of `Command`, and each case needs 1 inline. The default limit is 32.
+  .settings(scalacOptions += "-Xmax-inlines:64")
   .dependsOn(core % props.IncludeTest)
 
 lazy val protocolJs     = protocol.js.settings(jsSettings)

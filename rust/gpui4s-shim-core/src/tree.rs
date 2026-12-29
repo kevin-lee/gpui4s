@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::protocol::{
-    ChildIndex, CloseQuestion, Command, EventKind, Focusability, Listeners, NodeId, NodeKind,
-    Overflow, ProtocolError, StyleProperty, StyleState, WindowId, WindowOptions, decode_commands,
+    ChildIndex, CloseQuestion, Command, EventKind, Focusability, ImageFormat, ImageId, ImageSource,
+    ImageStyle, Listeners, NodeId, NodeKind, Overflow, ProtocolError, StyleProperty, StyleState,
+    WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -60,6 +61,16 @@ pub enum TreeError {
     },
     /// `AskBeforeQuit` needs a question.
     NoCloseQuestion,
+    UnknownImage {
+        id: ImageId,
+    },
+    DuplicateImage {
+        id: ImageId,
+    },
+    /// A node of the kind `Svg` needs the bytes of an SVG image.
+    NotSvg {
+        id: ImageId,
+    },
 }
 
 /// Why a batch changed nothing.
@@ -126,6 +137,17 @@ impl fmt::Display for TreeError {
                 write!(formatter, "The node {} cannot have the focus", signed(id.0))
             }
             TreeError::NoCloseQuestion => write!(formatter, "No close question is set"),
+            TreeError::UnknownImage { id } => {
+                write!(formatter, "The image {} does not exist", signed(id.0))
+            }
+            TreeError::DuplicateImage { id } => {
+                write!(formatter, "The image {} exists already", signed(id.0))
+            }
+            TreeError::NotSvg { id } => write!(
+                formatter,
+                "The image {} does not have the bytes of an SVG",
+                signed(id.0)
+            ),
         }
     }
 }
@@ -214,9 +236,9 @@ pub struct ScrollAxes {
     pub y: bool,
 }
 
-/// A container.
+/// What each node has that is not a text.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct DivNode {
+pub struct Frame {
     pub styles: StateStyles,
     pub listeners: Listeners,
     pub focusability: Focusability,
@@ -226,10 +248,9 @@ pub struct DivNode {
     /// GPUI keeps state for the node, or did so before: a press, the mouse over it, a scroll offset,
     /// or the focus. It stays `true`, so the state is still there when the node needs it again.
     pub has_state: bool,
-    pub children: Vec<NodeId>,
 }
 
-impl DivNode {
+impl Frame {
     pub fn is_focusable(&self) -> bool {
         self.focusability != Focusability::NotFocusable
     }
@@ -246,10 +267,80 @@ impl DivNode {
     }
 }
 
+/// A container.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DivNode {
+    pub frame: Frame,
+    pub children: Vec<NodeId>,
+}
+
+/// An image with its own colors.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ImgNode {
+    pub frame: Frame,
+    /// The image can be gone, and then the node shows an empty place.
+    pub image: Option<ImageId>,
+    pub style: ImageStyle,
+}
+
+/// The shape of an SVG image in the text color.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SvgNode {
+    pub frame: Frame,
+    /// The image can be gone, and then the node shows an empty place.
+    pub image: Option<ImageId>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Div(DivNode),
     Text(String),
+    Img(ImgNode),
+    Svg(SvgNode),
+}
+
+impl Node {
+    fn new(kind: NodeKind) -> Self {
+        match kind {
+            NodeKind::Div => Node::Div(DivNode::default()),
+            NodeKind::Text => Node::Text(String::new()),
+            NodeKind::Img => Node::Img(ImgNode {
+                // GPUI keeps the place in an animation, and it does so only for an element with an ID.
+                frame: Frame {
+                    has_state: true,
+                    ..Frame::default()
+                },
+                ..ImgNode::default()
+            }),
+            NodeKind::Svg => Node::Svg(SvgNode::default()),
+        }
+    }
+
+    /// The styles, the listeners and the focusability. A text has none.
+    pub fn frame(&self) -> Option<&Frame> {
+        match self {
+            Node::Div(div) => Some(&div.frame),
+            Node::Img(img) => Some(&img.frame),
+            Node::Svg(svg) => Some(&svg.frame),
+            Node::Text(_) => None,
+        }
+    }
+
+    fn frame_mut(&mut self) -> Option<&mut Frame> {
+        match self {
+            Node::Div(div) => Some(&mut div.frame),
+            Node::Img(img) => Some(&mut img.frame),
+            Node::Svg(svg) => Some(&mut svg.frame),
+            Node::Text(_) => None,
+        }
+    }
+
+    fn children(&self) -> &[NodeId] {
+        match self {
+            Node::Div(div) => &div.children,
+            Node::Text(_) | Node::Img(_) | Node::Svg(_) => &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -278,6 +369,11 @@ pub enum WindowTask {
     Quit,
     /// Show the question before a close now.
     Ask,
+    /// Forget the decoded pixels of an image that is gone.
+    ReleaseImage {
+        id: ImageId,
+        source: ImageSource,
+    },
 }
 
 /// What a batch changed.
@@ -295,6 +391,7 @@ pub struct RetainedTree {
     /// The parent of each node that has one.
     parents: HashMap<NodeId, NodeId>,
     windows: HashMap<WindowId, WindowNode>,
+    images: HashMap<ImageId, ImageSource>,
     close_question: Option<CloseQuestion>,
     quit: bool,
 }
@@ -306,6 +403,7 @@ struct Saved {
     nodes: HashMap<NodeId, Option<Node>>,
     parents: HashMap<NodeId, Option<NodeId>>,
     windows: HashMap<WindowId, Option<WindowNode>>,
+    images: HashMap<ImageId, Option<ImageSource>>,
 }
 
 fn restore<K: Eq + std::hash::Hash, V>(table: &mut HashMap<K, V>, saved: HashMap<K, Option<V>>) {
@@ -322,18 +420,23 @@ impl RetainedTree {
         self.nodes.get(&id)
     }
 
+    pub fn image(&self, id: ImageId) -> Option<&ImageSource> {
+        self.images.get(&id)
+    }
+
     pub fn window(&self, id: WindowId) -> Option<&WindowNode> {
         self.windows.get(&id)
     }
 
     /// If the node exists and listens to this kind of event.
     pub fn listens(&self, id: NodeId, event: EventKind) -> bool {
-        matches!(self.node(id), Some(Node::Div(div)) if div.listeners.contains(event))
+        self.frame(id)
+            .is_ok_and(|frame| frame.listeners.contains(event))
     }
 
     /// If the node exists and can have the focus of the keyboard.
     pub fn is_focusable(&self, id: NodeId) -> bool {
-        matches!(self.node(id), Some(Node::Div(div)) if div.is_focusable())
+        self.frame(id).is_ok_and(Frame::is_focusable)
     }
 
     /// The nodes around a node, from its parent to the root.
@@ -380,6 +483,7 @@ impl RetainedTree {
                 restore(&mut self.nodes, saved.nodes);
                 restore(&mut self.parents, saved.parents);
                 restore(&mut self.windows, saved.windows);
+                restore(&mut self.images, saved.images);
                 self.quit = had_quit;
                 self.close_question = old_question;
                 return Err(error);
@@ -396,13 +500,7 @@ impl RetainedTree {
                     return Err(TreeError::DuplicateNode { id });
                 }
                 self.save_node(id, saved);
-                self.nodes.insert(
-                    id,
-                    match kind {
-                        NodeKind::Div => Node::Div(DivNode::default()),
-                        NodeKind::Text => Node::Text(String::new()),
-                    },
-                );
+                self.nodes.insert(id, Node::new(kind));
             }
             Command::RemoveNode { id } => {
                 self.existing(id)?;
@@ -412,8 +510,8 @@ impl RetainedTree {
                     self.save_node(id, saved);
                     self.save_parent(id, saved);
                     self.parents.remove(&id);
-                    if let Some(Node::Div(div)) = self.nodes.remove(&id) {
-                        waiting.extend(div.children);
+                    if let Some(node) = self.nodes.remove(&id) {
+                        waiting.extend(node.children());
                     }
                 }
             }
@@ -456,11 +554,14 @@ impl RetainedTree {
                 changes.redraw = true;
             }
             Command::SetText { id, text } => {
-                if let Node::Div(_) = self.existing(id)? {
-                    return Err(TreeError::WrongKind {
-                        id,
-                        expected: NodeKind::Text,
-                    });
+                match self.existing(id)? {
+                    Node::Text(_) => (),
+                    Node::Div(_) | Node::Img(_) | Node::Svg(_) => {
+                        return Err(TreeError::WrongKind {
+                            id,
+                            expected: NodeKind::Text,
+                        });
+                    }
                 }
                 self.save_node(id, saved);
                 self.nodes.insert(id, Node::Text(text));
@@ -471,12 +572,12 @@ impl RetainedTree {
                 state,
                 properties,
             } => {
-                let div = self.div_mut(id, saved)?;
-                let style = div.styles.of_mut(state);
+                let frame = self.frame_mut(id, saved)?;
+                let style = frame.styles.of_mut(state);
                 for property in properties {
                     style.insert(property.name().code(), property);
                 }
-                div.update_state();
+                frame.update_state();
                 changes.redraw = true;
             }
             Command::ClearStyle {
@@ -484,29 +585,91 @@ impl RetainedTree {
                 state,
                 properties,
             } => {
-                let style = self.div_mut(id, saved)?.styles.of_mut(state);
+                let style = self.frame_mut(id, saved)?.styles.of_mut(state);
                 for name in properties {
                     style.remove(&name.code());
                 }
                 changes.redraw = true;
             }
             Command::SetListeners { id, events } => {
-                let div = self.div_mut(id, saved)?;
-                div.listeners = events;
-                div.update_state();
+                let frame = self.frame_mut(id, saved)?;
+                frame.listeners = events;
+                frame.update_state();
                 changes.redraw = true;
             }
             Command::SetFocusability { id, focusability } => {
-                let div = self.div_mut(id, saved)?;
-                div.focusability = focusability;
-                div.update_state();
+                let frame = self.frame_mut(id, saved)?;
+                frame.focusability = focusability;
+                frame.update_state();
                 changes.redraw = true;
             }
             Command::FocusNode { id } => {
-                if !self.div(id)?.is_focusable() {
+                if !self.frame(id)?.is_focusable() {
                     return Err(TreeError::NotFocusable { id });
                 }
                 changes.tasks.push(WindowTask::Focus { id });
+            }
+            Command::SetImage { id, image } => {
+                let needs_svg = match self.existing(id)? {
+                    Node::Img(_) => false,
+                    Node::Svg(_) => true,
+                    Node::Div(_) | Node::Text(_) => {
+                        return Err(TreeError::WrongKind {
+                            id,
+                            expected: NodeKind::Img,
+                        });
+                    }
+                };
+                let source = self.existing_image(image)?;
+                let is_svg = matches!(
+                    source,
+                    ImageSource::Bytes {
+                        format: ImageFormat::Svg,
+                        ..
+                    }
+                );
+                if needs_svg && !is_svg {
+                    return Err(TreeError::NotSvg { id: image });
+                }
+                self.save_node(id, saved);
+                match self.nodes.get_mut(&id) {
+                    Some(Node::Img(img)) => img.image = Some(image),
+                    Some(Node::Svg(svg)) => svg.image = Some(image),
+                    Some(Node::Div(_) | Node::Text(_)) | None => (),
+                }
+                changes.redraw = true;
+            }
+            Command::SetImageStyle { id, style } => {
+                match self.existing(id)? {
+                    Node::Img(_) => (),
+                    Node::Div(_) | Node::Text(_) | Node::Svg(_) => {
+                        return Err(TreeError::WrongKind {
+                            id,
+                            expected: NodeKind::Img,
+                        });
+                    }
+                }
+                self.save_node(id, saved);
+                if let Some(Node::Img(img)) = self.nodes.get_mut(&id) {
+                    img.style = style;
+                }
+                changes.redraw = true;
+            }
+            Command::AddImage { id, source } => {
+                if self.images.contains_key(&id) {
+                    return Err(TreeError::DuplicateImage { id });
+                }
+                self.save_image(id, saved);
+                self.images.insert(id, source);
+            }
+            Command::RemoveImage { id } => {
+                self.existing_image(id)?;
+                self.save_image(id, saved);
+                if let Some(source) = self.images.remove(&id) {
+                    changes.tasks.push(WindowTask::ReleaseImage { id, source });
+                }
+                // GPUI frees the graphics memory of an image when it draws the next frame.
+                changes.redraw = true;
             }
             Command::OpenWindow {
                 id,
@@ -579,6 +742,35 @@ impl RetainedTree {
             .or_insert_with(|| self.windows.get(&id).cloned());
     }
 
+    fn save_image(&self, id: ImageId, saved: &mut Saved) {
+        saved
+            .images
+            .entry(id)
+            .or_insert_with(|| self.images.get(&id).cloned());
+    }
+
+    fn existing_image(&self, id: ImageId) -> Result<&ImageSource> {
+        self.images.get(&id).ok_or(TreeError::UnknownImage { id })
+    }
+
+    /// What a node has that is not a text.
+    fn frame(&self, id: NodeId) -> Result<&Frame> {
+        self.existing(id)?.frame().ok_or(TreeError::WrongKind {
+            id,
+            expected: NodeKind::Div,
+        })
+    }
+
+    /// Gives a frame to change, and saves its node first.
+    fn frame_mut(&mut self, id: NodeId, saved: &mut Saved) -> Result<&mut Frame> {
+        self.frame(id)?;
+        self.save_node(id, saved);
+        self.nodes
+            .get_mut(&id)
+            .and_then(Node::frame_mut)
+            .ok_or(TreeError::UnknownNode { id })
+    }
+
     fn existing(&self, id: NodeId) -> Result<&Node> {
         self.nodes.get(&id).ok_or(TreeError::UnknownNode { id })
     }
@@ -590,7 +782,7 @@ impl RetainedTree {
     fn div(&self, id: NodeId) -> Result<&DivNode> {
         match self.existing(id)? {
             Node::Div(div) => Ok(div),
-            Node::Text(_) => Err(TreeError::WrongKind {
+            Node::Text(_) | Node::Img(_) | Node::Svg(_) => Err(TreeError::WrongKind {
                 id,
                 expected: NodeKind::Div,
             }),
@@ -603,7 +795,9 @@ impl RetainedTree {
         self.save_node(id, saved);
         match self.nodes.get_mut(&id) {
             Some(Node::Div(div)) => Ok(div),
-            Some(Node::Text(_)) | None => Err(TreeError::UnknownNode { id }),
+            Some(Node::Text(_) | Node::Img(_) | Node::Svg(_)) | None => {
+                Err(TreeError::UnknownNode { id })
+            }
         }
     }
 
@@ -619,68 +813,38 @@ impl RetainedTree {
     /// If `id` is `ancestor`, or is below it. A node with no children has nothing below it, so a
     /// new node needs no walk to the root.
     fn is_inside(&self, ancestor: NodeId, id: NodeId) -> bool {
-        let has_children = matches!(
-            self.nodes.get(&ancestor),
-            Some(Node::Div(div)) if !div.children.is_empty()
-        );
+        let has_children = self
+            .nodes
+            .get(&ancestor)
+            .is_some_and(|node| !node.children().is_empty());
         id == ancestor || (has_children && self.ancestors(id).any(|parent| parent == ancestor))
     }
 
     /// The commands that make this tree from an empty one, in one fixed order. Two trees are equal
     /// for Scala when their commands are equal. `ReferenceTree` has the same function.
     ///
-    /// They do not show [`DivNode::tracks_clicks`] and [`DivNode::has_state`]. A node has a command
-    /// for the style of a state, except for the base, only when that style has a property. It has a
-    /// command for the focusability only when it can have the focus.
+    /// They do not show [`Frame::tracks_clicks`] and [`Frame::has_state`], and an image of a node
+    /// that is gone. A node has a command for the style of a state, except for the base, only when
+    /// that style has a property. It has a command for the focusability only when it can have the
+    /// focus, and one for the style of its image only when that is not the default.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
         ids.sort_by_key(|id| signed(id.0));
         let mut windows: Vec<_> = self.windows.iter().collect();
         windows.sort_by_key(|(id, _)| signed(id.0));
+        let mut images: Vec<_> = self.images.iter().collect();
+        images.sort_by_key(|(id, _)| signed(id.0));
 
-        let content = ids.iter().flat_map(|&id| match &self.nodes[&id] {
-            Node::Text(text) => vec![
-                Command::CreateNode {
-                    id,
-                    kind: NodeKind::Text,
-                },
-                Command::SetText {
-                    id,
-                    text: text.clone(),
-                },
-            ],
-            Node::Div(div) => {
-                let styles = StyleState::ALL
-                    .iter()
-                    .map(|&state| (state, div.styles.of(state)))
-                    .filter(|(state, style)| *state == StyleState::Base || !style.is_empty())
-                    .map(|(state, style)| Command::SetStyle {
-                        id,
-                        state,
-                        properties: style.values().copied().collect(),
-                    });
-                std::iter::once(Command::CreateNode {
-                    id,
-                    kind: NodeKind::Div,
-                })
-                .chain(styles)
-                .chain([Command::SetListeners {
-                    id,
-                    events: div.listeners,
-                }])
-                .chain(div.is_focusable().then_some(Command::SetFocusability {
-                    id,
-                    focusability: div.focusability,
-                }))
-                .collect()
-            }
+        let images = images.into_iter().map(|(&id, source)| Command::AddImage {
+            id,
+            source: source.clone(),
         });
+        let content = ids
+            .iter()
+            .flat_map(|&id| self.commands_of(id, &self.nodes[&id]));
         let children = ids.iter().flat_map(|&parent| {
-            let children = match &self.nodes[&parent] {
-                Node::Div(div) => div.children.as_slice(),
-                Node::Text(_) => &[],
-            };
+            let children = self.nodes[&parent].children();
             (0_u32..).zip(children).filter_map(move |(index, &child)| {
                 ChildIndex::new(index).map(|index| Command::InsertChild {
                     parent,
@@ -696,7 +860,8 @@ impl RetainedTree {
                 options: window.options.clone(),
                 root_node: window.root,
             });
-        content
+        images
+            .chain(content)
             .chain(children)
             .chain(windows)
             .chain(
@@ -705,6 +870,57 @@ impl RetainedTree {
                     .map(|question| Command::SetCloseQuestion { question }),
             )
             .chain(self.quit.then_some(Command::Quit))
+            .collect()
+    }
+
+    /// The commands that make a node with no children.
+    #[cfg(any(test, feature = "test-support"))]
+    fn commands_of(&self, id: NodeId, node: &Node) -> Vec<Command> {
+        let set_image = |image: &Option<ImageId>| {
+            image
+                .filter(|image| self.images.contains_key(image))
+                .map(|image| Command::SetImage { id, image })
+        };
+        let (kind, content) = match node {
+            Node::Div(_) => (NodeKind::Div, Vec::new()),
+            Node::Text(text) => {
+                let text = text.clone();
+                (NodeKind::Text, vec![Command::SetText { id, text }])
+            }
+            Node::Img(img) => {
+                let style = img.style;
+                let has_style = style != ImageStyle::default();
+                let style = has_style.then_some(Command::SetImageStyle { id, style });
+                let content = set_image(&img.image).into_iter().chain(style).collect();
+                (NodeKind::Img, content)
+            }
+            Node::Svg(svg) => (
+                NodeKind::Svg,
+                set_image(&svg.image).into_iter().collect::<Vec<_>>(),
+            ),
+        };
+        let frame = node.frame().into_iter().flat_map(|frame| {
+            StyleState::ALL
+                .iter()
+                .map(|&state| (state, frame.styles.of(state)))
+                .filter(|(state, style)| *state == StyleState::Base || !style.is_empty())
+                .map(|(state, style)| Command::SetStyle {
+                    id,
+                    state,
+                    properties: style.values().copied().collect(),
+                })
+                .chain([Command::SetListeners {
+                    id,
+                    events: frame.listeners,
+                }])
+                .chain(frame.is_focusable().then_some(Command::SetFocusability {
+                    id,
+                    focusability: frame.focusability,
+                }))
+        });
+        std::iter::once(Command::CreateNode { id, kind })
+            .chain(frame)
+            .chain(content)
             .collect()
     }
 }

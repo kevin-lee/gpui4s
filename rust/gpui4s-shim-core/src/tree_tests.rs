@@ -15,7 +15,8 @@ use proptest::prelude::*;
 use super::*;
 use crate::protocol::property_tests::any_style_property;
 use crate::protocol::{
-    Color, Display, EventKind, FlexDirection, Pixels, StylePropertyName, encode_commands,
+    Color, Display, EventKind, FlexDirection, ImageColors, ObjectFit, Pixels, StylePropertyName,
+    encode_commands,
 };
 
 fn node(id: u64) -> NodeId {
@@ -114,6 +115,41 @@ fn focus(id: u64) -> Command {
     Command::FocusNode { id: node(id) }
 }
 
+fn bytes(format: ImageFormat, bytes: &[u8]) -> ImageSource {
+    ImageSource::Bytes {
+        format,
+        bytes: bytes.into(),
+    }
+}
+
+fn add_image(id: u64, source: ImageSource) -> Command {
+    Command::AddImage {
+        id: ImageId(id),
+        source,
+    }
+}
+
+fn remove_image(id: u64) -> Command {
+    Command::RemoveImage { id: ImageId(id) }
+}
+
+fn show(id: u64, image: u64) -> Command {
+    Command::SetImage {
+        id: node(id),
+        image: ImageId(image),
+    }
+}
+
+fn image_style(id: u64, object_fit: ObjectFit) -> Command {
+    Command::SetImageStyle {
+        id: node(id),
+        style: ImageStyle {
+            object_fit,
+            colors: ImageColors::Grayscale,
+        },
+    }
+}
+
 fn open(window: u64, root: u64) -> Command {
     Command::OpenWindow {
         id: WindowId(window),
@@ -140,7 +176,8 @@ fn title(window: u64, title: &str) -> Command {
 }
 
 /// 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`)
-/// has no parent. The window 1 shows 1. `ReferenceTreeSpec` has the same tree.
+/// has no parent. The window 1 shows 1. 6 (`Img`) and 7 (`Svg`) have no parent and no image. The image
+/// 1 is a PNG, and the image 2 is an SVG. `ReferenceTreeSpec` has the same tree.
 fn setup() -> Vec<Command> {
     vec![
         create(1, NodeKind::Div),
@@ -148,6 +185,10 @@ fn setup() -> Vec<Command> {
         create(3, NodeKind::Text),
         create(4, NodeKind::Div),
         create(5, NodeKind::Div),
+        create(6, NodeKind::Img),
+        create(7, NodeKind::Svg),
+        add_image(1, bytes(ImageFormat::Png, &[1, 2])),
+        add_image(2, bytes(ImageFormat::Svg, b"<svg/>")),
         insert(1, 0, 2),
         insert(1, 1, 3),
         insert(2, 0, 4),
@@ -164,8 +205,8 @@ fn tree_after(commands: Vec<Command>) -> RetainedTree {
 
 fn children(tree: &RetainedTree, id: u64) -> Vec<u64> {
     match tree.node(node(id)) {
-        Some(Node::Div(div)) => div.children.iter().map(|child| child.0).collect(),
-        Some(Node::Text(_)) | None => Vec::new(),
+        Some(node) => node.children().iter().map(|child| child.0).collect(),
+        None => Vec::new(),
     }
 }
 
@@ -186,6 +227,11 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         child: node(child),
     };
     let unknown_window = TreeError::UnknownWindow { id: WindowId(2) };
+    let unknown_image = TreeError::UnknownImage { id: ImageId(99) };
+    let wrong = |id, expected| TreeError::WrongKind {
+        id: node(id),
+        expected,
+    };
     vec![
         (
             create(1, NodeKind::Text),
@@ -245,6 +291,25 @@ fn error_cases() -> Vec<(Command, TreeError)> {
             remove(u64::MAX),
             TreeError::UnknownNode { id: node(u64::MAX) },
         ),
+        (insert(6, 0, 5), wrong(6, NodeKind::Div)),
+        (insert(7, 0, 5), wrong(7, NodeKind::Div)),
+        (text(6, "a"), wrong(6, NodeKind::Text)),
+        (text(7, "a"), wrong(7, NodeKind::Text)),
+        (show(99, 1), unknown_node),
+        (show(1, 1), wrong(1, NodeKind::Img)),
+        (show(3, 1), wrong(3, NodeKind::Img)),
+        (show(6, 99), unknown_image),
+        (show(7, 99), unknown_image),
+        (show(7, 1), TreeError::NotSvg { id: ImageId(1) }),
+        (image_style(99, ObjectFit::Fill), unknown_node),
+        (image_style(1, ObjectFit::Fill), wrong(1, NodeKind::Img)),
+        (image_style(3, ObjectFit::Fill), wrong(3, NodeKind::Img)),
+        (image_style(7, ObjectFit::Fill), wrong(7, NodeKind::Img)),
+        (
+            add_image(1, ImageSource::Uri { uri: "a".into() }),
+            TreeError::DuplicateImage { id: ImageId(1) },
+        ),
+        (remove_image(99), unknown_image),
     ]
 }
 
@@ -268,6 +333,11 @@ fn commands_to_undo() -> Vec<Command> {
         close(1),
         ask("undo"),
         Command::AskBeforeQuit,
+        show(6, 1),
+        show(7, 2),
+        image_style(6, ObjectFit::Cover),
+        add_image(3, ImageSource::Uri { uri: "new".into() }),
+        remove_image(1),
         Command::Quit,
     ]
 }
@@ -334,7 +404,7 @@ fn each_command_that_is_not_valid_gives_its_error_and_the_batch_changes_nothing(
 #[test]
 fn a_node_tracks_clicks_from_its_first_click_listener_on() {
     let tracks = |tree: &RetainedTree| match tree.node(node(1)) {
-        Some(Node::Div(div)) => div.tracks_clicks,
+        Some(Node::Div(div)) => div.frame.tracks_clicks,
         other => panic!("not a div: {other:?}"),
     };
     let mut tree = RetainedTree::default();
@@ -372,7 +442,7 @@ fn a_focus_is_a_task_and_only_a_node_that_can_have_it_gets_it() {
         .expect("valid");
     assert!(!tree.is_focusable(node(4)));
     match tree.node(node(4)) {
-        Some(Node::Div(div)) => assert!(div.has_state, "it keeps its ID"),
+        Some(Node::Div(div)) => assert!(div.frame.has_state, "it keeps its ID"),
         other => panic!("not a div: {other:?}"),
     }
 }
@@ -386,6 +456,71 @@ fn a_node_knows_the_nodes_around_it_and_its_window() {
     assert_eq!(tree.window_of(node(1)), Some(WindowId(1)));
     assert_eq!(tree.window_of(node(5)), None);
     assert_eq!(tree.window_of(node(99)), None);
+}
+
+#[test]
+fn images_can_have_styles_listeners_and_the_focus() {
+    for id in [6, 7] {
+        let tree = tree_after(vec![
+            style(id, vec![StyleProperty::Display(Display::Flex)]),
+            listen(id, &[EventKind::Click]),
+            focusability(id, Focusability::Focusable),
+            focus(id),
+            insert(1, 0, id),
+        ]);
+        assert!(tree.listens(node(id), EventKind::Click));
+        assert!(tree.is_focusable(node(id)));
+        assert_eq!(tree.window_of(node(id)), Some(WindowId(1)));
+        let frame = tree.node(node(id)).and_then(Node::frame);
+        assert_eq!(frame.map(|frame| frame.has_state), Some(true));
+        assert_eq!(frame.map(|frame| frame.styles.base.len()), Some(1));
+    }
+}
+
+#[test]
+fn an_img_always_has_an_id_because_gpui_keeps_its_place_in_an_animation() {
+    let tree = tree_after(vec![]);
+    let has_state = |id| {
+        tree.node(node(id))
+            .and_then(Node::frame)
+            .map(|frame| frame.has_state)
+    };
+    assert_eq!(has_state(6), Some(true));
+    assert_eq!(has_state(7), Some(false), "an `Svg` has no animation");
+}
+
+#[test]
+fn many_nodes_show_one_image_and_a_removed_image_is_a_task() {
+    let mut tree = tree_after(vec![
+        create(8, NodeKind::Img),
+        show(6, 1),
+        show(7, 2),
+        show(8, 1),
+    ]);
+    let image_of = |tree: &RetainedTree, id| match tree.node(node(id)) {
+        Some(Node::Img(img)) => img.image,
+        Some(Node::Svg(svg)) => svg.image,
+        other => panic!("not an image: {other:?}"),
+    };
+    assert_eq!(image_of(&tree, 6), image_of(&tree, 8));
+    assert_eq!(image_of(&tree, 7), Some(ImageId(2)));
+
+    let png = bytes(ImageFormat::Png, &[1, 2]);
+    assert_eq!(tree.image(ImageId(1)), Some(&png));
+    let removed = tree.apply_all(vec![remove_image(1)]);
+    let expected = Changes {
+        redraw: true,
+        tasks: vec![WindowTask::ReleaseImage {
+            id: ImageId(1),
+            source: png,
+        }],
+    };
+    assert_eq!(removed, Ok(expected));
+    assert_eq!(tree.image(ImageId(1)), None);
+
+    // An image that no node shows changes no window.
+    let added = tree.apply_all(vec![add_image(9, ImageSource::Uri { uri: "a".into() })]);
+    assert_eq!(added, Ok(Changes::default()));
 }
 
 #[test]
@@ -442,7 +577,7 @@ fn remove_child_keeps_the_node_and_remove_node_removes_all_below_it() {
     let tree = tree_after(vec![remove_child(1, 2), remove(2)]);
     assert_eq!(tree.node(node(2)), None);
     assert_eq!(tree.node(node(4)), None);
-    assert_eq!(tree.nodes.len(), 3);
+    assert_eq!(tree.nodes.len(), 5);
     assert_eq!(tree.parents.len(), 1);
 }
 
@@ -533,16 +668,24 @@ fn any_name() -> impl Strategy<Value = StylePropertyName> {
 /// The IDs are from a small range, so that many commands are valid.
 fn any_tree_command() -> impl Strategy<Value = Command> {
     let id = || 1_u64..7;
+    let image = || 1_u64..4;
     let at = || 0_u32..4;
     prop_oneof![
-        (id(), any::<bool>()).prop_map(|(id, is_div)| create(
+        (id(), prop::sample::select(NodeKind::ALL)).prop_map(|(id, kind)| create(id, kind)),
+        (id(), image()).prop_map(|(id, image)| show(id, image)),
+        (id(), any::<ImageStyle>()).prop_map(|(id, style)| Command::SetImageStyle {
+            id: node(id),
+            style
+        }),
+        (image(), any::<bool>()).prop_map(|(id, is_svg)| add_image(
             id,
-            if is_div {
-                NodeKind::Div
+            if is_svg {
+                bytes(ImageFormat::Svg, &[1])
             } else {
-                NodeKind::Text
+                bytes(ImageFormat::Png, &[2])
             }
         )),
+        image().prop_map(remove_image),
         id().prop_map(remove),
         (id(), at(), id()).prop_map(|(parent, at, child)| insert(parent, at, child)),
         (id(), at(), at()).prop_map(|(parent, from, to)| move_child(parent, from, to)),
@@ -747,6 +890,40 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![Command::ClearCloseQuestion, remove(99)],
                 vec![Command::ClearCloseQuestion],
                 vec![Command::ClearCloseQuestion, Command::AskBeforeQuit],
+            ]),
+        ),
+        (
+            "images",
+            encoded(vec![
+                vec![show(6, 1), show(7, 2), insert(1, 0, 6), insert(1, 1, 7)],
+                vec![
+                    style(6, vec![StyleProperty::Display(Display::Flex)]),
+                    style_in(
+                        7,
+                        StyleState::Hover,
+                        vec![StyleProperty::TextColor(color(1))],
+                    ),
+                    listen(6, &[EventKind::Click]),
+                    focusability(7, Focusability::Focusable),
+                    focus(7),
+                    image_style(6, ObjectFit::Cover),
+                ],
+                // Both kinds of nodes can show an SVG.
+                vec![show(6, 2), remove_image(1)],
+                vec![
+                    add_image(
+                        1,
+                        ImageSource::Uri {
+                            uri: "https://example.com/a.png".into(),
+                        },
+                    ),
+                    show(6, 1),
+                ],
+                vec![show(7, 1)],
+                // The nodes have an image that is gone, until an image with the same ID comes.
+                vec![remove_image(1), remove_image(2)],
+                vec![add_image(1, bytes(ImageFormat::Gif, &[]))],
+                vec![remove_child(1, 6), remove(6), remove_image(1)],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

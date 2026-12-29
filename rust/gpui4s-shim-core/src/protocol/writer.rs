@@ -45,9 +45,13 @@ impl Writer {
         self.u32(length as u32);
     }
 
+    pub fn section(&mut self, bytes: &[u8]) {
+        self.length(bytes.len());
+        self.bytes.extend_from_slice(bytes);
+    }
+
     pub fn string(&mut self, value: &str) {
-        self.length(value.len());
-        self.bytes.extend_from_slice(value.as_bytes());
+        self.section(value.as_bytes());
     }
 
     /// Writes the operation code, the length of the payload, and the payload.
