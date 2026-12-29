@@ -1,10 +1,11 @@
 package gpui4s.runtime
 
+import cats.Eq
 import cats.syntax.all.*
 import gpui4s.core.*
 import gpui4s.protocol.*
 
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
 import scala.collection.immutable.Queue
 
@@ -15,12 +16,16 @@ import scala.collection.immutable.Queue
   */
 object Runtime {
 
+  /* Scala.js has no `Thread.threadId`, and `getId` is deprecated on Scala Native. A thread is equal only to itself. */
+  private given threadEq: Eq[Thread] = Eq.fromUniversalEquals
+
   /** Opens a window and runs the app in it.
     *
     * On the desktop it returns when the app ends, and on the web it returns at once, as [[Backend.start]] does.
     *
     * The app handles no more messages after its window is closed, after `Cmd.quit`, after the backend rejects a batch
-    * of commands, and after a failed start.
+    * of commands, and after a failed start. It then ignores the results and the failures of the effects that still
+    * run, and it does not wait for them.
     *
     * @param onError gets each problem that occurs after the start, on the User Interface (UI) thread. It gets the
     *                duplicate keys of the first view before the backend starts. A failed start that
@@ -43,7 +48,8 @@ object Runtime {
         val runner  = new Runner(program, backend, onError, new AtomicReference(first.state))
         // On the desktop, `backend.start` returns when the app ends.
         runner.report(first.errors)
-        val started = backend.start(CommandCodec.encode(first.commands), Backend.Callbacks(runner.onEvent))
+        val started =
+          backend.start(CommandCodec.encode(first.commands), Backend.Callbacks(runner.onEvent, () => runner.onWake()))
         // The event `StartFailed` says more than the error of the backend, so it comes first.
         startResult(runner.phase).flatMap(_ => started.leftMap(StartError.BackendFailed(_)))
       }
@@ -60,6 +66,9 @@ object Runtime {
     *
     * Something that arrives during a pass waits in `inbox`, and the same call handles it after the pass.
     * So a chain of messages does not make the stack deeper.
+    *
+    * The result of an effect can come from each thread. It goes into `inbox`, and `backend.wake` then asks the User
+    * Interface (UI) thread to read `inbox`. All other functions run only on the UI thread.
     */
   final private class Runner[F[*]: UnsafeRun, Model, Msg](
     program: Program[F, Model, Msg],
@@ -68,7 +77,9 @@ object Runtime {
     state: AtomicReference[LoopState[Model, Msg]],
   ) {
     private val inbox: AtomicReference[Queue[Inbound[Msg]]] = new AtomicReference(Queue.empty)
-    private val inPass: AtomicBoolean                       = new AtomicBoolean(false)
+
+    /** The thread that handles a pass now. */
+    private val passThread: AtomicReference[Option[Thread]] = new AtomicReference(none[Thread])
 
     def phase: Phase = state.get.phase
 
@@ -79,15 +90,30 @@ object Runtime {
       drain()
     }
 
+    def onWake(): Unit = drain()
+
     private def put(inbound: Inbound[Msg]): Unit = {
       val _ = inbox.updateAndGet(_.enqueue(inbound))
     }
 
+    /** Each thread can call it. The put comes before the wake, so the UI thread sees the result after the wake.
+      * An effect that is done during a pass on the UI thread needs no wake, because `drain` reads `inbox` again.
+      */
+    private def putResult(result: Inbound[Msg]): Unit = phase match {
+      case Phase.Starting | Phase.Running =>
+        put(result)
+        if (isInPass) () else backend.wake()
+      case Phase.Ended(_) => ()
+    }
+
+    private def isInPass: Boolean = passThread.get.exists(_ === Thread.currentThread())
+
     @tailrec
     private def drain(): Unit =
-      if (inbox.get.nonEmpty && inPass.compareAndSet(false, true)) {
+      if (inbox.get.nonEmpty && passThread.get.isEmpty) {
+        passThread.set(Thread.currentThread().some)
         pass()
-        inPass.set(false)
+        passThread.set(none)
         drain()
       } else {
         ()
@@ -120,11 +146,11 @@ object Runtime {
     private def run(action: Cmd.Action[F, Msg]): Unit = action match {
       case Cmd.Action.Effect(effect) =>
         UnsafeRun[F].unsafeRunAsync(effect()) {
-          case Right(msg) => put(Inbound.EffectDone(() => msg))
-          case Left(cause) => put(Inbound.EffectFailed(cause))
+          case Right(msg) => putResult(Inbound.EffectDone(() => msg))
+          case Left(cause) => putResult(Inbound.EffectFailed(cause))
         }
       case Cmd.Action.Attempt(effect, toMsg) =>
-        UnsafeRun[F].unsafeRunAsync(effect())(result => put(Inbound.EffectDone(() => toMsg(result))))
+        UnsafeRun[F].unsafeRunAsync(effect())(result => putResult(Inbound.EffectDone(() => toMsg(result))))
       case Cmd.Action.Quit() =>
         phase match {
           case Phase.Starting | Phase.Running =>

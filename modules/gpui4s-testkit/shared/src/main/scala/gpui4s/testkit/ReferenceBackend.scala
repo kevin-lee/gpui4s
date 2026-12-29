@@ -5,16 +5,23 @@ import gpui4s.protocol.*
 import gpui4s.runtime.{Backend, BackendError}
 
 import java.util.concurrent.atomic.AtomicReference
+import scala.concurrent.{Future, Promise}
 
 /** A backend that keeps a [[ReferenceTree]] in place of a window. A test sends events to it and reads the tree.
   * The commands and the events go through the codecs, as in a real backend.
   *
   * `start` returns at once, as on the web. It sends no event by itself, so a test sends `Event.WindowOpened`.
+  * It also does not call `onWake` by itself. A test waits for [[nextWake]] and then calls [[runWake]], so the test selects
+  * the thread and the time. The calls of `send` and `runWake` must not overlap, because they take the place of the User
+  * Interface (UI) thread.
   *
   * @author Kevin Lee
   * @since 2026-12-29
   */
-final class ReferenceBackend private (state: AtomicReference[ReferenceBackend.State]) extends Backend {
+final class ReferenceBackend private (
+  state: AtomicReference[ReferenceBackend.State],
+  wakeSignal: AtomicReference[Promise[Unit]],
+) extends Backend {
 
   override def protocolVersion: Int = ProtocolVersion.Current
 
@@ -33,6 +40,26 @@ final class ReferenceBackend private (state: AtomicReference[ReferenceBackend.St
         state.updateAndGet(current => current.copy(tree = tree, batches = current.batches + 1))
         ().asRight
       case Left(error) => BackendError.BatchRejected(error.message).asLeft
+    }
+
+  override def wake(): Unit = state.get.callbacks.foreach { _ =>
+    val _ = wakeSignal.get.trySuccess(())
+  }
+
+  /** It is complete when a thread called `wake` and [[runWake]] did not handle it yet. */
+  def nextWake: Future[Unit] = wakeSignal.get.future
+
+  /** Calls `onWake` on the calling thread when a wake waits. It gives `false` when no wake waits.
+    *
+    * It makes the new signal before it calls `onWake`. So a wake that comes in that time is not lost.
+    */
+  def runWake(): Boolean =
+    if (wakeSignal.get.isCompleted) {
+      wakeSignal.set(Promise[Unit]())
+      state.get.callbacks.foreach(_.onWake())
+      true
+    } else {
+      false
     }
 
   def tree: ReferenceTree = state.get.tree
@@ -60,5 +87,9 @@ object ReferenceBackend {
 
   final private case class State(tree: ReferenceTree, callbacks: Option[Backend.Callbacks], batches: Int)
 
-  def create(): ReferenceBackend = new ReferenceBackend(new AtomicReference(State(ReferenceTree.empty, none, 0)))
+  def create(): ReferenceBackend =
+    new ReferenceBackend(
+      new AtomicReference(State(ReferenceTree.empty, none, 0)),
+      new AtomicReference(Promise[Unit]()),
+    )
 }

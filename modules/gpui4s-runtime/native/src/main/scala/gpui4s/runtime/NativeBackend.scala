@@ -20,21 +20,23 @@ final class NativeBackend private[gpui4s] (run: (Ptr[Byte], CSize) => CInt) exte
   override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] = {
     NativeBackend.setCallbacks(callbacks)
     for {
-      _ <- NativeBackend.result(ShimC.setCallbacks(NativeBackend.onEvent))
+      _ <- NativeBackend.result(ShimC.setCallbacks(NativeBackend.onEvent, NativeBackend.onWake))
       _ <- NativeBackend.result(NativeBackend.withBytes(config)(run))
     } yield ()
   }
 
   override def apply(batch: Array[Byte]): Either[BackendError, Unit] =
     NativeBackend.result(NativeBackend.withBytes(batch)(ShimC.applyBatch(_, _)))
+
+  override def wake(): Unit = ShimC.wake()
 }
 object NativeBackend {
 
   /** Opens real windows. `start` must run on the main thread of the process. */
   val desktop: Backend = new NativeBackend(ShimC.run(_, _))
 
-  /** A `CFuncPtr` cannot capture a value, so [[onEvent]] finds the callbacks here.
-    * The shim calls it on the thread that started the app.
+  /** A `CFuncPtr` cannot capture a value, so [[onEvent]] and [[onWake]] find the callbacks here.
+    * The shim calls them on the thread that started the app.
     */
   private val callbacksOfThread: ThreadLocal[Option[Backend.Callbacks]] =
     ThreadLocal.withInitial(() => none[Backend.Callbacks])
@@ -44,13 +46,21 @@ object NativeBackend {
   private val onEvent: CFuncPtr2[Ptr[Byte], CSize, Unit] =
     CFuncPtr2.fromScalaFunction((batch: Ptr[Byte], len: CSize) => handle(batch, len))
 
-  /** An exception that goes into the shim ends the process, so this function catches each one. */
+  private val onWake: CFuncPtr0[Unit] = CFuncPtr0.fromScalaFunction(() => handleWake())
+
   private def handle(batch: Ptr[Byte], len: CSize): Unit =
-    try {
+    catching("event") {
       val bytes = readBytes(batch, len)
       callbacksOfThread.get.foreach(_.onEvent(bytes))
-    } catch {
-      case error: Throwable => System.err.println(s"[gpui4s] The event callback failed: ${error.toString}")
+    }
+
+  private def handleWake(): Unit = catching("wake")(callbacksOfThread.get.foreach(_.onWake()))
+
+  /** An exception that goes into the shim ends the process, so this function catches each one. */
+  private def catching(name: String)(body: => Unit): Unit =
+    try body
+    catch {
+      case error: Throwable => System.err.println(s"[gpui4s] The $name callback failed: ${error.toString}")
     }
 
   private def result(status: CInt): Either[BackendError, Unit] =

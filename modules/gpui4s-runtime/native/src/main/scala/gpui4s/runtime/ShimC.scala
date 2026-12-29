@@ -4,7 +4,8 @@ import scala.scalanative.unsafe.*
 
 /** The C functions of the Rust shim `gpui4s-shim-c` (`rust/gpui4s-shim-c/src/lib.rs`).
   *
-  * Call them only on the User Interface (UI) thread. On macOS, that is the main thread of the process.
+  * Call them only on the User Interface (UI) thread, except for [[wake]]. On macOS, that is the main thread of the
+  * process.
   * [[ShimStatus]] reads the statuses.
   *
   * Scala Native links only the code that an app can reach. So a binary that does not use [[NativeBackend]], for example
@@ -19,9 +20,9 @@ private[gpui4s] object ShimC {
   @name("g4s_protocol_version")
   def protocolVersion(): CUnsignedInt = extern
 
-  /** Stores the callback of the calling thread. Its batch is valid only during the call. */
+  /** Stores the callbacks of the calling thread. The batch of `onEvent` is valid only during the call. */
   @name("g4s_set_callbacks")
-  def setCallbacks(onEvent: CFuncPtr2[Ptr[Byte], CSize, Unit]): CInt = extern
+  def setCallbacks(onEvent: CFuncPtr2[Ptr[Byte], CSize, Unit], onWake: CFuncPtr0[Unit]): CInt = extern
 
   /** Starts GPUI, and blocks until the app ends.
     *
@@ -34,6 +35,14 @@ private[gpui4s] object ShimC {
 
   @name("g4s_apply")
   def applyBatch(batch: Ptr[Byte], len: CSize): CInt = extern
+
+  /** Asks the shim to call `onWake` on the UI thread. Each thread can call it, at each time.
+    *
+    * It has no `@blocking`, because it returns at once: it takes a short lock, and no thread calls Scala while it holds
+    * that lock. So a garbage collection waits only a moment for this call.
+    */
+  @name("g4s_wake")
+  def wake(): Unit = extern
 
   /** Copies the reason of the last rejected batch, and gives the length of the whole text. */
   @name("g4s_last_error")

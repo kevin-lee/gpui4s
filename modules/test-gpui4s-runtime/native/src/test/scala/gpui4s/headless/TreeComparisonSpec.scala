@@ -25,7 +25,7 @@ object TreeComparisonSpec extends Properties {
   /** Compares the result and the tree after each batch. Each batch starts from the tree of the batch before. */
   private def compare(batches: List[Array[Byte]]): Result = {
     val backend = HeadlessBackend.create()
-    val started = backend.start(CommandCodec.encode(List.empty), Backend.Callbacks(_ => ()))
+    val started = backend.start(CommandCodec.encode(List.empty), Backend.Callbacks(_ => (), () => ()))
     try {
       val (_, results) = batches.foldLeft((ReferenceTree.empty, List(started ==== Right(())))) {
         case ((tree, results), batch) =>

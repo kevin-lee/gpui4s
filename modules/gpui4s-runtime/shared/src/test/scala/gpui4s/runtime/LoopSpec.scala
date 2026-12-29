@@ -15,6 +15,7 @@ object LoopSpec extends Properties {
   override def tests: List[Test] = List(
     example("WindowOpened starts the app, and gives the first command one time", testWindowOpened),
     example("WindowClosed ends the app, and the events after it change nothing", testWindowClosed),
+    example("a result and a failure of an effect after WindowClosed are ignored", testEffectsAfterClose),
     example("the work of a message before WindowClosed still starts", testWorkBeforeClose),
     example("StartFailed ends the app with the reason", testStartFailed),
     example("an event of a different window is an error, and the app continues", testUnknownWindow),
@@ -63,6 +64,13 @@ object LoopSpec extends Properties {
   def testWindowClosed: Result =
     summary(run(Event.WindowClosed(Loop.MainWindow), click, Event.WindowOpened(Loop.MainWindow))) ====
       Some((Phase.Ended(EndReason.WindowClosed), List.empty, 0, 0, List.empty))
+
+  def testEffectsAfterClose: Result = {
+    val closed  = Inbound.Events[Int](Batch(List(Event.WindowClosed(Loop.MainWindow)), List.empty).asRight)
+    val effects = List(Inbound.EffectDone(() => 7), Inbound.EffectFailed[Int](new RuntimeException("late")))
+    summary(Loop.start(simple, window).map(started => Loop.pass(simple, started.state, closed :: effects))) ====
+      Some((Phase.Ended(EndReason.WindowClosed), List.empty, 0, 0, List.empty))
+  }
 
   def testWorkBeforeClose: Result =
     summary(run(click, Event.WindowClosed(Loop.MainWindow))) ====

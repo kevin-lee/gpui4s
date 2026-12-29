@@ -5,7 +5,7 @@ import scala.scalanative.unsafe.*
 /** The test functions of the Rust shim. They exist only in the library that Cargo builds with the feature
   * `test-support` (`rust/gpui4s-shim-c/src/test_functions.rs`). They need no display.
   *
-  * The functions that can call `on_event` have `@blocking`, as `g4s_run` has.
+  * The functions that can call `on_event` or `on_wake` have `@blocking`, as `g4s_run` has.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -17,6 +17,15 @@ object ShimTestC {
   @name("g4s_test_start")
   @blocking
   def start(config: Ptr[Byte], len: CSize): CInt = extern
+
+  /** Runs the app until the shim called `on_wake` `count` times since the start, for `timeoutMillis` at most. */
+  @name("g4s_test_wait_for_wakes")
+  @blocking
+  def waitForWakes(count: CUnsignedInt, timeoutMillis: CUnsignedInt): CInt = extern
+
+  /** The number of calls of `on_wake` since the start. */
+  @name("g4s_test_wake_count")
+  def wakeCount(): CUnsignedInt = extern
 
   /** Waits inside the shim, and then clicks the center of the node. */
   @name("g4s_test_click")

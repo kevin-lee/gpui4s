@@ -33,6 +33,7 @@ addCommandAlias(
     "protocolJS/test",
     "runtimeJS/test",
     "testkitJS/test",
+    "catsEffect3JS/test",
     "benchmarkJS/test",
     "spikeWebJS/test",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
@@ -67,6 +68,8 @@ lazy val root = (project in file("."))
     runtimeNative,
     testkitJs,
     testkitNative,
+    catsEffect3Js,
+    catsEffect3Native,
     benchmarkJs,
     benchmarkNative,
     testRuntimeNative,
@@ -116,13 +119,25 @@ lazy val testkit = module("testkit", crossProject(JSPlatform, NativePlatform))
 lazy val testkitJs     = testkit.js.settings(jsSettings)
 lazy val testkitNative = testkit.native.settings(nativeSettings)
 
+/* Runs the effects of an app with `IO` directly on the `IORuntime` of cats-effect. Only this library of gpui4s depends on
+ * cats-effect.
+ */
+lazy val catsEffect3 = module("cats-effect3", crossProject(JSPlatform, NativePlatform))
+  .settings(
+    libraryDependencies += libs.catsEffect.value
+  )
+  .dependsOn(runtime % props.IncludeTest, testkit % "test->compile;test->test")
+
+lazy val catsEffect3Js     = catsEffect3.js.settings(jsSettings)
+lazy val catsEffect3Native = catsEffect3.native.settings(nativeSettings)
+
 /* The headless tests of the `native/` backend: they link with the Rust shim in `rust/`, and they need no display.
  * It is not published. Its tests need Cargo and full Xcode with the Metal Toolchain (see `ShimBuild`).
  * They are not in `gpui4s-runtime`, because the tests of that module must need no Cargo.
  */
 lazy val testRuntime = testModule("runtime", crossProject(NativePlatform))
   .settings(noPublish)
-  .dependsOn(testkit % props.IncludeTest)
+  .dependsOn(testkit % props.IncludeTest, catsEffect3 % Test)
 
 lazy val testRuntimeNative = testRuntime
   .native

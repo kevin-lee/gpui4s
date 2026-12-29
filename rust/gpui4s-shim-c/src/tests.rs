@@ -4,13 +4,21 @@ use gpui4s_shim_core::protocol::{
     encode_commands,
 };
 
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
+
+/// Only one test uses it, because the tests run at the same time.
+static RESULTS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
     /// The callback sends this batch for a click.
     static REPLY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static REPLY_STATUS: Cell<i32> = const { Cell::new(-1) };
+    static SHOWS_RESULTS: Cell<bool> = const { Cell::new(false) };
+    static WAKE_STATUS: Cell<i32> = const { Cell::new(-1) };
 }
 
 unsafe extern "C" fn on_event(batch: *const u8, len: usize) {
@@ -20,6 +28,15 @@ unsafe extern "C" fn on_event(batch: *const u8, len: usize) {
     EVENTS.with_borrow_mut(|all| all.extend(events));
     if is_click {
         REPLY_STATUS.set(apply(&REPLY.take()));
+    }
+}
+
+/// Shows the number of results in the window, as Scala does. The apps of the other tests can get
+/// this call too, so it does nothing for them.
+unsafe extern "C" fn on_wake() {
+    if SHOWS_RESULTS.get() {
+        let results = RESULTS.load(Ordering::SeqCst);
+        WAKE_STATUS.set(apply(&set_text(&results.to_string())));
     }
 }
 
@@ -106,7 +123,7 @@ const OPENED: Event = Event::WindowOpened { id: WindowId(1) };
 const CLOSED: Event = Event::WindowClosed { id: WindowId(1) };
 
 fn started() {
-    assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
     assert_eq!(start(&button_app()), G4S_OK);
 }
 
@@ -145,7 +162,14 @@ fn guard_gives_the_status_of_the_body_or_of_a_panic() {
 
 #[test]
 fn the_start_needs_the_callbacks() {
-    assert_eq!(g4s_set_callbacks(None), G4S_ERR_INVALID_ARGUMENT);
+    assert_eq!(
+        g4s_set_callbacks(None, Some(on_wake)),
+        G4S_ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        g4s_set_callbacks(Some(on_event), None),
+        G4S_ERR_INVALID_ARGUMENT
+    );
     // `g4s_run` returns before it starts GPUI, so this test opens no window.
     assert_eq!(run(&button_app()), G4S_ERR_CALLBACKS_NOT_SET);
     assert_eq!(start(&button_app()), G4S_ERR_CALLBACKS_NOT_SET);
@@ -153,7 +177,7 @@ fn the_start_needs_the_callbacks() {
 
 #[test]
 fn a_null_pointer_is_valid_only_with_the_length_0() {
-    assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
     let null = std::ptr::null();
 
     assert_eq!(unsafe { g4s_run(null, 1) }, G4S_ERR_INVALID_ARGUMENT);
@@ -164,7 +188,7 @@ fn a_null_pointer_is_valid_only_with_the_length_0() {
 
 #[test]
 fn a_config_that_is_not_valid_starts_nothing_and_gives_the_reason() {
-    assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
 
     assert_eq!(run(&set_text("a")), G4S_ERR_BATCH_REJECTED);
 
@@ -178,7 +202,7 @@ fn g4s_run_on_a_thread_that_is_not_the_main_thread_returns_the_panic_status() {
     // GPUI panics with "Mac platform not created on main thread" before it opens a window.
     // The test makes its own thread, so that it never runs on the main thread.
     let statuses = std::thread::spawn(|| {
-        assert_eq!(g4s_set_callbacks(Some(on_event)), G4S_OK);
+        assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
         let first = run(&button_app());
         // The app does not run any more after a panic.
         assert_eq!(apply(&set_text("a")), G4S_ERR_NOT_RUNNING);
@@ -302,4 +326,71 @@ fn the_app_belongs_to_the_thread_that_started_it() {
     );
     assert_eq!(events(), [OPENED]);
     assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+/// Other tests can wake this app too, because `g4s_wake` wakes each running app. So this test does
+/// not compare the number of wakes. The tests of `gpui4s-shim-core` do.
+#[test]
+fn g4s_wake_from_other_threads_calls_on_wake_and_draws_the_window_again() {
+    started();
+    SHOWS_RESULTS.set(true);
+
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            std::thread::spawn(|| {
+                for _ in 0..100 {
+                    RESULTS.fetch_add(1, Ordering::SeqCst);
+                    g4s_wake();
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().expect("g4s_wake does not panic");
+    }
+    assert_eq!(g4s_test_wait_for_wakes(1, 10_000), G4S_OK);
+
+    assert_eq!(WAKE_STATUS.get(), G4S_OK);
+    assert_eq!(drawn_texts(), "400");
+    assert!(g4s_test_wake_count() >= 1);
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
+fn g4s_wake_before_the_start_and_after_the_end_does_nothing() {
+    let wake_on_a_thread = || std::thread::spawn(|| g4s_wake()).join().is_ok();
+    assert!(wake_on_a_thread());
+    g4s_wake();
+    started();
+    assert_eq!(g4s_test_end(), G4S_OK);
+
+    assert!(wake_on_a_thread());
+    g4s_wake();
+
+    assert_eq!(g4s_test_wake_count(), 0);
+    assert_eq!(g4s_test_wait_for_wakes(1, 0), G4S_ERR_NOT_RUNNING);
+}
+
+#[test]
+fn g4s_wake_reaches_an_app_only_while_it_runs() {
+    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
+    let shim = new_shim(&button_app(), Rc::new(|_cx| {})).expect("a valid first batch");
+    let is_registered = || {
+        with_wake_signals(|signals| {
+            signals
+                .iter()
+                .any(|signal| Arc::ptr_eq(signal, shim.wake_signal()))
+        })
+    };
+    assert!(!is_registered());
+
+    let running = Running::start(&shim);
+    assert!(is_registered());
+    drop(running);
+
+    assert!(!is_registered());
+    // The signal ended too, so `next` does not wait.
+    let mut next = std::pin::pin!(shim.wake_signal().next());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert_eq!(next.as_mut().poll(&mut cx), std::task::Poll::Ready(false));
 }

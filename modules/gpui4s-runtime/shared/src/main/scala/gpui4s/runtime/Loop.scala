@@ -132,6 +132,7 @@ private[gpui4s] object Loop {
   private enum Signal[Msg] {
     case OfEvent(event: Event)
     case OfEffect(toMsg: () => Msg)
+    case OfEffectFailure(cause: Throwable)
     case OfError(error: RuntimeError)
   }
 
@@ -142,7 +143,7 @@ private[gpui4s] object Loop {
         .when(skipped.nonEmpty)(Signal.OfError[Msg](RuntimeError.MessagesSkipped(skipped)))
         .toList ::: events.map(Signal.OfEvent(_))
     case Inbound.EffectDone(toMsg) => List(Signal.OfEffect(toMsg))
-    case Inbound.EffectFailed(cause) => List(Signal.OfError(RuntimeError.EffectFailed(cause)))
+    case Inbound.EffectFailed(cause) => List(Signal.OfEffectFailure(cause))
   }
 
   private def handle[F[*], Model, Msg](program: Program[F, Model, Msg], tree: RenderedTree[Msg])(
@@ -150,13 +151,15 @@ private[gpui4s] object Loop {
     signal: Signal[Msg],
   ): Progress[F, Model, Msg] = (progress.phase, signal) match {
     case (_, Signal.OfError(error)) => fail(progress, error)
-    case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_)) => progress
+    case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_) | Signal.OfEffectFailure(_)) => progress
     case (Phase.Starting | Phase.Running, Signal.OfEvent(event)) => handleEvent(program, tree, progress, event)
     case (Phase.Starting | Phase.Running, Signal.OfEffect(toMsg)) =>
       Either.catchNonFatal(toMsg()) match {
         case Right(msg) => update(program, progress, msg)
         case Left(cause) => fail(progress, RuntimeError.AppFailed(AppFunction.AttemptToMsg, cause))
       }
+    case (Phase.Starting | Phase.Running, Signal.OfEffectFailure(cause)) =>
+      fail(progress, RuntimeError.EffectFailed(cause))
   }
 
   private def handleEvent[F[*], Model, Msg](
