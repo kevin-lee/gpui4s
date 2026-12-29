@@ -1,5 +1,6 @@
 package gpui4s.headless
 
+import cats.syntax.all.*
 import effects.EffectsApp
 import hedgehog.*
 import hedgehog.runner.*
@@ -12,11 +13,41 @@ import hedgehog.runner.*
 object EffectsAppSpec extends Properties {
 
   override def tests: List[Test] = List(
-    example("the window reacts while the work runs, and then it shows the failure", testFail)
+    example("the window reacts while the work runs, and then it shows the failure", testFail),
+    example("a close while Save runs shows the question, and Quit Now ends the app", testClose("the close button")),
+    example("the button Quit shows the question too", testClose("Quit")),
   )
 
   private def texts(status: String, clicks: Int): List[String] =
-    List(status, "Load", "Load and fail", "Click", s"Clicks: ${clicks.toString}")
+    List(
+      status,
+      "Load",
+      "Load and fail",
+      "Click",
+      "Not saved",
+      "Save",
+      "Save and fail",
+      "Quit",
+      s"Clicks: ${clicks.toString}",
+    )
+
+  /** The work of "Save" needs 10 seconds, and this test does not wait for it. */
+  private def testClose(way: String): Result = HeadlessApp.run(EffectsApp) { app =>
+    val save     = app.click("Save")
+    val _        = if (way === "Quit") app.click("Quit") else app.closeWindow()
+    val question = app.question
+    val open     = app.hasEnded
+    val answer   = app.answer("Quit Now")
+    Result.all(
+      List(
+        save ==== Right(()),
+        question ==== Some("Work is still in progress"),
+        open ==== false,
+        answer ==== Right(()),
+        app.hasEnded ==== true,
+      )
+    )
+  }
 
   def testFail: Result = HeadlessApp.run(EffectsApp) { app =>
     val first   = app.drawnTexts
