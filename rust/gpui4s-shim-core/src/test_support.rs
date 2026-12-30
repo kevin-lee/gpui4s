@@ -209,6 +209,14 @@ impl TestApp {
         })
     }
 
+    /// What macOS does for Korean text: it puts each version of a syllable in the place of the one before
+    /// it, and does not say that the syllable is not finished. The range counts UTF-16 units.
+    pub fn insert_text(&self, text: &str, range: Option<std::ops::Range<usize>>) -> bool {
+        self.with_input(|input, window, cx| {
+            input.replace_text_in_range(range, text, window, cx);
+        })
+    }
+
     pub(crate) fn with_input(
         &self,
         act: impl FnOnce(&mut dyn InputHandler, &mut gpui::Window, &mut App),

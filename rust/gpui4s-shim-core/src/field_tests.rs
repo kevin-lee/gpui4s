@@ -9,6 +9,9 @@ use crate::protocol::{Focusability, RequestId, TextRevision, TextUpdate};
 
 const FIELD: NodeId = NodeId(2);
 
+/// What a person does.
+type Act = fn(&TestApp);
+
 fn set_text(id: u64, revision: u64, update: TextUpdate, text: &str) -> Command {
     Command::SetFieldText {
         id: NodeId(id),
@@ -314,6 +317,153 @@ fn a_click_in_the_field_finishes_the_ime_and_moves_the_cursor() {
     app.compose("나");
     assert_eq!(state(&scala).marked, "나");
     assert_eq!(shown(&scala), "나|ab하");
+    app.end();
+}
+
+/// An `update` that removes each single letter `ㅎ`.
+fn no_single_letter(event: &Event) -> Vec<Command> {
+    match event {
+        Event::TextChanged {
+            node,
+            revision,
+            text,
+        } if text.contains('ㅎ') => vec![set_text(
+            node.0,
+            revision.0,
+            TextUpdate::Correct,
+            &text.replace('ㅎ', ""),
+        )],
+        _ => vec![],
+    }
+}
+
+/// The calls are from a log of macOS with its Korean input source. They mark no text.
+#[test]
+fn a_korean_syllable_with_no_mark_forms_while_the_model_changes_the_text() {
+    let (scala, app) = field_app_with(&[], no_single_letter);
+    app.insert_text("?", None);
+    assert_eq!(state(&scala).marked, "");
+    app.insert_text("ㅎ", None);
+    assert_eq!(
+        (shown(&scala).as_str(), state(&scala).marked.as_str()),
+        ("?ㅎ|", "ㅎ")
+    );
+    for text in ["하", "한", "한"] {
+        app.insert_text(text, Some(1..2));
+        assert_eq!(state(&scala).marked, text);
+    }
+    app.insert_text("ㄱ", None);
+    app.insert_text("그", Some(2..3));
+    app.insert_text("글", Some(2..3));
+    assert_eq!(
+        (shown(&scala).as_str(), state(&scala).marked.as_str()),
+        ("?한글|", "글")
+    );
+    // macOS never learns about the mark of the shim.
+    app.with_input(|input, window, cx| assert_eq!(input.marked_text_range(window, cx), None));
+    app.end();
+}
+
+#[test]
+fn the_text_of_the_model_shows_when_a_korean_syllable_with_no_mark_is_finished() {
+    let finish: [(&str, Act); 5] = [
+        ("|", |app| app.key("enter")),
+        ("|", |app| app.click_at(50.0, 60.0)),
+        ("|", |app| app.click_at(1.0, 10.0)),
+        ("ㅎ|", |app| assert!(app.insert_text("ㅎ", None))),
+        ("ㅎ|", |app| assert!(app.compose("ㅎ"))),
+    ];
+    for (at, (expected, act)) in finish.into_iter().enumerate() {
+        let (scala, app) = field_app_with(&[], no_single_letter);
+        app.insert_text("ㅎ", None);
+        assert_eq!(shown(&scala), "ㅎ|");
+        act(&app);
+        assert_eq!(shown(&scala), expected, "case {at}");
+        app.end();
+    }
+}
+
+/// No command and no change of a person asks for a new frame here.
+#[test]
+fn the_window_shows_the_text_of_the_model_after_a_key_or_a_click_ends_a_syllable() {
+    let finish: [Act; 2] = [
+        |app| app.key_down("escape", false),
+        |app| {
+            app.button_down(300.0, 300.0, MouseButton::Right);
+        },
+    ];
+    for (at, act) in finish.into_iter().enumerate() {
+        let (scala, app) = field_app_with(&[], no_single_letter);
+        app.insert_text("?", None);
+        app.insert_text("ㅎ", None);
+        assert_eq!(scala.shim.drawn_texts(), ["?ㅎ"]);
+        act(&app);
+        assert_eq!(state(&scala).text, "?", "case {at}");
+        assert_eq!(scala.shim.drawn_texts(), ["?"], "case {at}");
+        app.end();
+    }
+}
+
+/// The last letter needs no other key, and no letter is lost.
+#[test]
+fn single_korean_letters_stay_as_a_person_typed_them() {
+    let finish: [Act; 3] = [
+        |app| app.key("enter"),
+        |app| app.click_at(50.0, 60.0),
+        |app| app.key("escape"),
+    ];
+    for text in ["ㅎㅎㅎ", "ㅋㅋ", "ㅠㅡㅠ"] {
+        for act in finish {
+            let (scala, app) = field_app(&[]);
+            let mut typed = String::new();
+            for letter in text.chars() {
+                app.insert_text(&letter.to_string(), None);
+                typed.push(letter);
+                assert_eq!(state(&scala).text, typed);
+                assert_eq!(state(&scala).marked, letter.to_string());
+            }
+            let count = text.chars().count() as u64;
+            assert_eq!(scala.events().last(), Some(&changed(count, text)));
+            act(&app);
+            assert_eq!(shown(&scala), format!("{text}|"));
+            assert_eq!(state(&scala).marked, "");
+            assert_eq!(scala.shim.drawn_texts()[0], text);
+            app.end();
+        }
+    }
+}
+
+#[test]
+fn a_korean_syllable_that_a_person_did_not_type_letter_by_letter_is_finished() {
+    let (scala, app) = field_app(&[]);
+    // The IME finished a marked text, a paste, and a text with more than one syllable.
+    app.compose("하");
+    app.commit("하");
+    assert_eq!(state(&scala).marked, "");
+    app.set_clipboard("글");
+    app.key("cmd-v");
+    assert_eq!(state(&scala).marked, "");
+    app.insert_text("한글", None);
+    assert_eq!(
+        (shown(&scala).as_str(), state(&scala).marked.as_str()),
+        ("하글한글|", "")
+    );
+    app.end();
+}
+
+#[test]
+fn undo_takes_a_korean_word_with_no_mark_as_one_step_and_a_paste_as_another() {
+    let (scala, app) = field_app(&[]);
+    app.insert_text("ㅎ", None);
+    app.insert_text("하", Some(0..1));
+    app.insert_text("ㄱ", None);
+    app.set_clipboard("X");
+    app.key("cmd-v");
+    assert_eq!(shown(&scala), "하ㄱX|");
+    app.key("cmd-z");
+    assert_eq!(shown(&scala), "하ㄱ|");
+    app.key("cmd-z");
+    assert_eq!(shown(&scala), "|");
     app.end();
 }
 

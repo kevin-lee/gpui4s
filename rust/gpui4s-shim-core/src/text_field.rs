@@ -7,6 +7,10 @@
 //! no typed character is lost. While the IME has text that is not finished, the answer waits, because a
 //! different text would confuse the IME.
 //!
+//! macOS often types a Korean syllable with no mark that it is not finished: `ㅎ`, then `하` in its place,
+//! then `한`. The field takes one Korean letter or syllable as not finished until the next text, another
+//! key, a click or the loss of the focus.
+//!
 //! A key that the field uses goes to no node of the app, see [`FieldHost::field_takes_key`].
 
 use std::ops::Range;
@@ -42,6 +46,16 @@ pub(crate) struct Field {
     /// A mouse button went down in the field and is still down.
     is_selecting: bool,
     pub focus: Option<FocusHandle>,
+}
+
+/// The unfinished text that a field had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Finished {
+    Nothing,
+    /// A Korean syllable that the platform did not mark.
+    Unmarked,
+    /// The platform has the text too, so it must forget it.
+    Marked,
 }
 
 /// A change that Scala must know.
@@ -82,7 +96,7 @@ impl Field {
     }
 
     fn show_held(&mut self) {
-        if self.editor.marked().is_none()
+        if self.editor.unfinished().is_none()
             && let Some((update, text)) = self.held.take()
         {
             self.editor.set_text(text, update);
@@ -93,12 +107,26 @@ impl Field {
         self.editor.marked().is_some()
     }
 
-    /// The text of the IME is finished now. `false` means that there was none.
-    fn finish_composition(&mut self) -> bool {
-        let was_composing = self.is_composing();
+    /// The platform knows nothing about an unfinished syllable with no mark, so the next key or the next
+    /// text ends it.
+    fn finish_unmarked(&mut self) -> Finished {
+        if self.is_composing() {
+            Finished::Nothing
+        } else {
+            self.finish_composition()
+        }
+    }
+
+    /// The text of the IME is finished now.
+    fn finish_composition(&mut self) -> Finished {
+        let finished = match (self.editor.unfinished(), self.is_composing()) {
+            (None, _) => Finished::Nothing,
+            (Some(_), false) => Finished::Unmarked,
+            (Some(_), true) => Finished::Marked,
+        };
         self.editor.unmark();
         self.show_held();
-        was_composing
+        finished
     }
 
     fn place_at(&self, position: Point<Pixels>) -> usize {
@@ -245,6 +273,9 @@ pub(crate) fn press_key(
     cx: &mut App,
 ) -> bool {
     // The IME gets its keys from the platform.
+    if host.with_field(id, Field::finish_unmarked) == Some(Finished::Unmarked) {
+        window.refresh();
+    }
     let is_composing = host.with_field(id, |field| field.is_composing());
     let action = match use_of(keystroke, cx.platform_info().is_mac()) {
         Some(KeyUse::Do(action)) if is_composing == Some(false) => action,
@@ -369,18 +400,24 @@ fn follow_mouse(host: &impl FieldHost, id: NodeId, window: &mut Window) {
     });
     window.on_mouse_event({
         let host = host.clone();
-        move |_: &MouseDownEvent, phase, _window, cx| {
+        move |_: &MouseDownEvent, phase, window, cx| {
             // A click ends the text of the IME, before the click does something.
             if phase == DispatchPhase::Capture {
-                finish_composition(&host, id, cx);
+                finish_composition(&host, id, window, cx);
             }
         }
     });
 }
 
-fn finish_composition(host: &impl FieldHost, id: NodeId, cx: &mut App) {
-    if host.with_field(id, Field::finish_composition) == Some(true) {
-        crate::end_platform_composition(cx);
+fn finish_composition(host: &impl FieldHost, id: NodeId, window: &mut Window, cx: &mut App) {
+    match host.with_field(id, Field::finish_composition) {
+        Some(Finished::Nothing) | None => {}
+        // The line below the text goes away, and the text of the model can show.
+        Some(Finished::Unmarked) => window.refresh(),
+        Some(Finished::Marked) => {
+            window.refresh();
+            crate::end_platform_composition(cx);
+        }
     }
 }
 
@@ -440,8 +477,15 @@ impl<H: FieldHost> InputHandler for FieldInput<H> {
     ) {
         if !is_control(text) {
             let text = one_line(text);
+            if replacement_range.is_none() {
+                self.host.with_field(self.id, Field::finish_unmarked);
+            }
             change_field(&self.host, self.id, window, cx, |editor| {
-                editor.insert(replacement_range.as_ref(), &text);
+                if crate::types_korean_with_no_mark() {
+                    editor.insert_letter(replacement_range.as_ref(), &text);
+                } else {
+                    editor.insert(replacement_range.as_ref(), &text);
+                }
             });
         }
     }
@@ -455,6 +499,9 @@ impl<H: FieldHost> InputHandler for FieldInput<H> {
         cx: &mut App,
     ) {
         let text = one_line(new_text);
+        if range_utf16.is_none() {
+            self.host.with_field(self.id, Field::finish_unmarked);
+        }
         change_field(&self.host, self.id, window, cx, |editor| {
             editor.mark(range_utf16.as_ref(), &text, new_selected_range.as_ref());
         });
@@ -616,7 +663,7 @@ impl<H: FieldHost> Element for FieldLine<H> {
         })?;
         if !is_focused {
             // The focus can go away while the IME is not done.
-            finish_composition(&self.host, self.id, cx);
+            finish_composition(&self.host, self.id, window, cx);
         }
         self.host.with_field(self.id, |field| {
             let line = shape(field.editor(), &self.placeholder, window);
@@ -709,7 +756,7 @@ fn shape(editor: &Editor, placeholder: &SharedString, window: &Window) -> Shaped
         let runs = vec![run(text.len(), color, None)];
         (text, runs)
     } else {
-        let marked = editor.marked().unwrap_or(0..0);
+        let marked = editor.unfinished().unwrap_or(0..0);
         let underline = UnderlineStyle {
             thickness: px(1.0),
             color: Some(style.color),

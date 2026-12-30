@@ -260,6 +260,20 @@ fn undo_works_after_a_correction_and_not_after_a_new_text() {
 }
 
 #[test]
+fn a_change_at_another_place_is_not_part_of_a_korean_syllable_with_no_mark() {
+    let mut editor = editor("a |");
+    editor.insert_letter(None, "하");
+    assert_eq!((editor.unfinished(), editor.marked()), (Some(2..5), None));
+    editor.insert_as_step("X");
+    assert_eq!(
+        (shown(&editor).as_str(), editor.unfinished()),
+        ("a 하X|", None)
+    );
+    editor.undo();
+    assert_eq!(shown(&editor), "a 하|");
+}
+
+#[test]
 fn a_text_for_an_empty_field_has_the_cursor_at_its_end() {
     for update in [TextUpdate::Replace, TextUpdate::Correct] {
         let mut editor = editor("|");
