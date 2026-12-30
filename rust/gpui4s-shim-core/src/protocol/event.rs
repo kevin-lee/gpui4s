@@ -235,6 +235,13 @@ pub enum Event {
     Dismissed {
         node: NodeId,
     },
+    /// A canvas has this size in the frame that GPUI draws now, and it needs a drawing for it. Scala
+    /// answers as for `RowsNeeded`.
+    CanvasResized {
+        node: NodeId,
+        width: Pixels,
+        height: Pixels,
+    },
     WindowOpened {
         id: WindowId,
     },
@@ -275,6 +282,7 @@ pub(super) mod code {
     pub const ROWS_NEEDED: u16 = 0x000c;
     pub const ACTION_CALLED: u16 = 0x000d;
     pub const DISMISSED: u16 = 0x000e;
+    pub const CANVAS_RESIZED: u16 = 0x0010;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
@@ -372,6 +380,7 @@ impl Event {
             Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
+            | Event::CanvasResized { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
@@ -492,6 +501,15 @@ impl Event {
             Event::Dismissed { node } => {
                 writer.message(code::DISMISSED, |payload| node.write(payload));
             }
+            Event::CanvasResized {
+                node,
+                width,
+                height,
+            } => writer.message(code::CANVAS_RESIZED, |payload| {
+                node.write(payload);
+                width.write(payload);
+                height.write(payload);
+            }),
             Event::WindowOpened { id } => {
                 writer.message(code::WINDOW_OPENED, |payload| id.write(payload));
             }

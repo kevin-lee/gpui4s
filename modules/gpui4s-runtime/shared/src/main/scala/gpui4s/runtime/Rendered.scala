@@ -98,6 +98,10 @@ private[gpui4s] enum Rendered[+Msg] {
   case VirtualList[+Msg](nodeId: NodeId, styles: StateStyles, handlers: Handlers[Msg], focus: FocusOptions)
       extends Rendered[Msg]
 
+  /** [[Canvases]] has the function and the drawing. */
+  case Canvas[+Msg](nodeId: NodeId, styles: StateStyles, handlers: Handlers[Msg], focus: FocusOptions)
+      extends Rendered[Msg]
+
   /** The result of a memo. It has the same node as `inner`.
     *
     * `inner` has the handlers without the functions around the memo. So a new `toMsg` changes the messages of the whole
@@ -123,6 +127,7 @@ private[gpui4s] object Rendered {
       case Rendered.Image(id, _, _, _, _) => id
       case Rendered.Field(id, _, _, _, _, _) => id
       case Rendered.VirtualList(id, _, _, _) => id
+      case Rendered.Canvas(id, _, _, _) => id
       case Rendered.Memo(id, _, _, _, _) => id
     }
 
@@ -153,6 +158,8 @@ private[gpui4s] object Rendered {
         if (focus.handle.contains(handle)) id.some else findFocus(rest, handle, lists)
       case Rendered.Field(id, _, _, focus, _, _) :: rest =>
         if (focus.handle.contains(handle)) id.some else findFocus(rest, handle, lists)
+      case Rendered.Canvas(id, _, _, focus) :: rest =>
+        if (focus.handle.contains(handle)) id.some else findFocus(rest, handle, lists)
       case Rendered.VirtualList(id, _, _, focus) :: rest =>
         if (focus.handle.contains(handle)) id.some else findFocus(lists.rowsOf[Any](id) ::: rest, handle, lists)
       case Rendered.Memo(_, _, _, inner, _) :: rest => findFocus(inner :: rest, handle, lists)
@@ -164,7 +171,8 @@ private[gpui4s] object Rendered {
     case Rendered.Field(nodeId, _, _, _, content, _) :: rest =>
       if (nodeId === id) content.some else findFieldText(rest, id, lists)
     case Rendered.Div(_, _, _, _, _, children) :: rest => findFieldText(children ::: rest, id, lists)
-    case (Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _)) :: rest => findFieldText(rest, id, lists)
+    case (Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) | Rendered.Canvas(_, _, _, _)) :: rest =>
+      findFieldText(rest, id, lists)
     case Rendered.VirtualList(list, _, _, _) :: rest => findFieldText(lists.rowsOf[Any](list) ::: rest, id, lists)
     case Rendered.Memo(_, _, _, inner, _) :: rest => findFieldText(inner :: rest, id, lists)
   }
@@ -195,6 +203,8 @@ private[gpui4s] object Rendered {
         case Rendered.Image(nodeId, _, handlers, _, _) =>
           if (nodeId === id) handlers.map(toMsg).some else find(others, id, lists)
         case Rendered.Field(nodeId, _, handlers, _, _, _) =>
+          if (nodeId === id) handlers.map(toMsg).some else find(others, id, lists)
+        case Rendered.Canvas(nodeId, _, handlers, _) =>
           if (nodeId === id) handlers.map(toMsg).some else find(others, id, lists)
         case Rendered.VirtualList(nodeId, _, handlers, _) =>
           if (nodeId === id)

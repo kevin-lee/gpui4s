@@ -106,6 +106,17 @@ object UiImportSpec extends Properties {
         .transition(time, Easing.EaseOut)
         .animateRepeated(Style.empty.opacity(Opacity(0f)), Style.empty, time, Easing.Linear, Repeat.Loop)
 
+    private def chart(model: Int): Element[Int] =
+      canvas { (size: CanvasSize) =>
+        val red = Color.rgb(0xff0000)
+        val arc = Path.from(0f, 0f).arcTo(9f, 9f, 9f, ArcSize.Small, ArcDirection.Clockwise)
+        List(
+          Paint.rect(0f, 0f, size.width, model.toFloat).bg(red),
+          Paint.stroke(arc, 1f, red),
+          Paint.text("a", 1f, 1f).center.textSize(12.px),
+        )
+      }.h(20.px).onClick(1)
+
     private val icon: ImageBytes = ImageBytes.ofText("<svg/>")
 
     private def images: Element[Int] =
@@ -142,6 +153,7 @@ object UiImportSpec extends Properties {
           images,
           popups(model),
           moving(model),
+          chart(model),
           textField("").placeholder("Name").onTextChanged(_.length),
           virtualList(Vector(1, 2, 3), 20.px)(identity)(n => button(n.toString).onClick(n)).h(100.px).onFocus(1),
         )
@@ -151,10 +163,10 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 10
+      case Element.Div(_, _, _, children) => children.length ==== 11
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
            Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
-           Element.VirtualList(_, _, _, _, _) =>
+           Element.VirtualList(_, _, _, _, _) | Element.Canvas(_, _, _, _) =>
         Result.failure
     }
   }

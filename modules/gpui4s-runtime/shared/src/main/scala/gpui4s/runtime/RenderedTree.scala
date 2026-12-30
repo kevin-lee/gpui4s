@@ -14,6 +14,7 @@ import scala.annotation.tailrec
   * @param images the images that the nodes show
   * @param fields the text in the window for each text field
   * @param lists  the rows of the virtual lists
+  * @param canvases the functions and the drawings of the canvases
   * @author Kevin Lee
   * @since 2026-12-29
   */
@@ -23,6 +24,7 @@ final private[gpui4s] case class RenderedTree[Msg](
   images: Images,
   fields: Fields,
   lists: Lists,
+  canvases: Canvases,
 )
 
 /** The diff: it compares an element with the tree of the backend, and gives the commands that change the tree.
@@ -48,7 +50,11 @@ private[gpui4s] object RenderedTree {
     * It calls the functions of the memos, and they can throw.
     */
   def create[Msg](element: Element[Msg]): Rendering[Msg] =
-    renderRoot(none, element, Out(Root.value + 1L, List.empty, List.empty, Images.empty, Fields.empty, Lists.empty))
+    renderRoot(
+      none,
+      element,
+      Out(Root.value + 1L, List.empty, List.empty, Images.empty, Fields.empty, Lists.empty, Canvases.empty)
+    )
 
   /** Changes the tree to show `element`.
     *
@@ -78,14 +84,24 @@ private[gpui4s] object RenderedTree {
       val out                = fillRows(list, entry, range, keep, outOf(tree))
       val (images, removals) = out.images.settle
       Rendering(
-        RenderedTree(tree.node, out.nextId, images, out.fields, out.lists),
+        RenderedTree(tree.node, out.nextId, images, out.fields, out.lists, out.canvases),
         out.commands reverse_::: removals,
         out.errors.reverse,
       )
     }
 
+  /** Draws a canvas for the size that the backend knows since [[Canvases.resized]]. All nodes stay as they are. The
+    * function of the canvas can throw.
+    *
+    * @return `None` when no canvas has the ID
+    */
+  def showDrawing[Msg](tree: RenderedTree[Msg], canvas: NodeId): Option[Rendering[Msg]] =
+    tree.canvases.drawn(canvas).map {
+      case (canvases, commands) => Rendering(tree.copy(canvases = canvases), commands, List.empty)
+    }
+
   private def outOf[Msg](tree: RenderedTree[Msg]): Out =
-    Out(tree.nextId, List.empty, List.empty, tree.images, tree.fields, tree.lists)
+    Out(tree.nextId, List.empty, List.empty, tree.images, tree.fields, tree.lists, tree.canvases)
 
   /** What the loop made until now. The last command and the last error come first. */
   final private case class Out(
@@ -95,6 +111,7 @@ private[gpui4s] object RenderedTree {
     images: Images,
     fields: Fields,
     lists: Lists,
+    canvases: Canvases,
   )
   private object Out {
     extension (out: Out) {
@@ -129,6 +146,12 @@ private[gpui4s] object RenderedTree {
       rowHeight: AbsoluteLength,
       rows: VirtualRows[Msg],
     )
+    case Canvas(
+      styles: StateStyles,
+      handlers: Handlers[Msg],
+      focus: FocusOptions,
+      draw: CanvasSize => List[Paint],
+    )
   }
 
   private enum Children[Msg] {
@@ -154,6 +177,8 @@ private[gpui4s] object RenderedTree {
         Peeled(key, NodeCore.Field(styles, handlers.map(toMsg), focus, content, placeholder))
       case Element.VirtualList(styles, handlers, focus, rowHeight, rows) =>
         Peeled(key, NodeCore.VirtualList(styles, handlers.map(toMsg), focus, rowHeight, rows.map(toMsg)))
+      case Element.Canvas(styles, handlers, focus, draw) =>
+        Peeled(key, NodeCore.Canvas(styles, handlers.map(toMsg), focus, draw))
       case memo @ Element.Memo(_, _, _, _) => Peeled(key, MemoCore(memo, toMsg))
     }
 
@@ -218,14 +243,15 @@ private[gpui4s] object RenderedTree {
       case previous @ Rendered.Memo(_, site, _, _, _) if memo.site.isSamePlace(site) =>
         previous.asInstanceOf[Rendered.Memo[D, A, Any]].some // scalafix:ok
       case Rendered.Memo(_, _, _, _, _) | Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) |
-           Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) =>
+           Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) |
+           Rendered.Canvas(_, _, _, _) =>
         none
     }
 
   private def withoutMemo(rendered: Rendered[Any]): Rendered[Any] = rendered match {
     case Rendered.Memo(_, _, _, inner, _) => inner
     case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) |
-         Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) =>
+         Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) | Rendered.Canvas(_, _, _, _) =>
       rendered
   }
 
@@ -233,7 +259,7 @@ private[gpui4s] object RenderedTree {
   private def withoutMemos(rendered: Rendered[Any]): Rendered[Any] = rendered match {
     case Rendered.Memo(_, _, _, inner, _) => withoutMemos(inner)
     case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) |
-         Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) =>
+         Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) | Rendered.Canvas(_, _, _, _) =>
       rendered
   }
 
@@ -243,35 +269,42 @@ private[gpui4s] object RenderedTree {
       rendered match {
         case Rendered.Div(_, _, _, _, _, _) => true
         case Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _) |
-             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) =>
+             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Canvas(_, _, _, _) =>
           false
       }
     case NodeCore.Text(_) =>
       rendered match {
         case Rendered.Text(_, _) => true
         case Rendered.Div(_, _, _, _, _, _) | Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _) |
-             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) =>
+             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Canvas(_, _, _, _) =>
           false
       }
     case NodeCore.Image(_, _, _, picture) =>
       rendered match {
         case Rendered.Image(_, _, _, _, old) => old.kind === picture.kind
         case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Field(_, _, _, _, _, _) |
-             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) =>
+             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Canvas(_, _, _, _) =>
           false
       }
     case NodeCore.Field(_, _, _, _, _) =>
       rendered match {
         case Rendered.Field(_, _, _, _, _, _) => true
         case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) |
-             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) =>
+             Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Canvas(_, _, _, _) =>
           false
       }
     case NodeCore.VirtualList(_, _, _, _, _) =>
       rendered match {
         case Rendered.VirtualList(_, _, _, _) => true
         case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) |
-             Rendered.Field(_, _, _, _, _, _) | Rendered.Memo(_, _, _, _, _) =>
+             Rendered.Field(_, _, _, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Canvas(_, _, _, _) =>
+          false
+      }
+    case NodeCore.Canvas(_, _, _, _) =>
+      rendered match {
+        case Rendered.Canvas(_, _, _, _) => true
+        case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) |
+             Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) | Rendered.Memo(_, _, _, _, _) =>
           false
       }
   }
@@ -349,6 +382,8 @@ private[gpui4s] object RenderedTree {
       around(new Element.TextField(styles, handlers, focus, content, placeholder))
     case NodeCore.VirtualList(styles, handlers, focus, rowHeight, rows) =>
       around(new Element.VirtualList(styles, handlers, focus, rowHeight, rows))
+    case NodeCore.Canvas(styles, handlers, focus, draw) =>
+      around(new Element.Canvas(styles, handlers, focus, draw))
     case NodeCore.Div(styles, handlers, focus, Children.Of(elements, toMsg)) =>
       styles.presentation.layer match {
         case Layer.InLayout => core
@@ -388,7 +423,7 @@ private[gpui4s] object RenderedTree {
     }
     val (images, removals) = out.images.settle
     Rendering(
-      RenderedTree(node, out.nextId, images, out.fields, out.lists),
+      RenderedTree(node, out.nextId, images, out.fields, out.lists, out.canvases),
       out.commands reverse_::: removals,
       out.errors.reverse,
     )
@@ -446,7 +481,7 @@ private[gpui4s] object RenderedTree {
             if (before === content) List.empty else List(Command.SetText(id, content))
           case Some(
                  Rendered.Div(_, _, _, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Image(_, _, _, _, _) |
-                 Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _)
+                 Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) | Rendered.Canvas(_, _, _, _)
                ) | None =>
             Command.CreateNode(id, NodeKind.Text) :: Command.SetText(id, content) :: insert(id, visit.place)
         }
@@ -461,6 +496,10 @@ private[gpui4s] object RenderedTree {
         Entered.Leaf(close(rendered, visit.layers), enterField(id, field, visit.old, visit.place, out))
 
       case list @ NodeCore.VirtualList(_, _, _, _, _) => enterList(visit, list, outer, out)
+
+      case canvas @ NodeCore.Canvas(styles, handlers, focus, _) =>
+        val rendered = Rendered.Canvas(id, styles, handlers, focus)
+        Entered.Leaf(close(rendered, visit.layers), enterCanvas(id, canvas, visit.old, visit.place, out))
 
       case NodeCore.Div(styles, handlers, focus, children) =>
         val events = listeners(handlers)
@@ -483,7 +522,7 @@ private[gpui4s] object RenderedTree {
             )
           case Some(
                  Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Image(_, _, _, _, _) |
-                 Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _)
+                 Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) | Rendered.Canvas(_, _, _, _)
                ) | None =>
             val listening = if (events.isEmpty) List.empty else setListeners(id, events)
             val created   = out
@@ -527,7 +566,7 @@ private[gpui4s] object RenderedTree {
           .add(setActions(id, oldHandlers, core.handlers))
       case Some(
              Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) |
-             Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _)
+             Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _) | Rendered.Canvas(_, _, _, _)
            ) | None =>
         val listening = if (events.isEmpty) List.empty else setListeners(id, events)
         out
@@ -641,7 +680,7 @@ private[gpui4s] object RenderedTree {
         shown.add(setImageStyle(id, oldPicture.imageStyle, core.picture.imageStyle))
       case Some(
              Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) |
-             Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _)
+             Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _) | Rendered.Canvas(_, _, _, _)
            ) | None =>
         val events    = listeners(core.handlers)
         val listening = if (events.isEmpty) List.empty else setListeners(id, events)
@@ -655,6 +694,40 @@ private[gpui4s] object RenderedTree {
           .add(setImageStyle(id, ImageStyle.default, core.picture.imageStyle))
           .add(insert(id, place))
     }
+  }
+
+  /** Makes or changes a canvas. A new one has no drawing, because only the backend knows its size. */
+  private def enterCanvas[A](
+    id: NodeId,
+    core: NodeCore.Canvas[A],
+    old: Option[Rendered[Any]],
+    place: Option[Place],
+    out: Out,
+  ): Out = {
+    val events               = listeners(core.handlers)
+    val made                 = old match {
+      case Some(Rendered.Canvas(_, oldStyles, oldHandlers, oldFocus)) =>
+        val listening = if (hasSameKinds(core.handlers, oldHandlers)) List.empty else setListeners(id, events)
+        out
+          .add(StyleProperties.commands(id, oldStyles, core.styles))
+          .add(listening)
+          .add(setFocusability(id, oldFocus, core.focus))
+          .add(setActions(id, oldHandlers, core.handlers))
+      case Some(
+             Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) |
+             Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _) | Rendered.VirtualList(_, _, _, _)
+           ) | None =>
+        val listening = if (events.isEmpty) List.empty else setListeners(id, events)
+        out
+          .add(List(Command.CreateNode(id, NodeKind.Canvas)))
+          .add(StyleProperties.commands(id, StateStyles.empty, core.styles))
+          .add(listening)
+          .add(setFocusability(id, FocusOptions.none, core.focus))
+          .add(setActions(id, Handlers.none, core.handlers))
+          .add(insert(id, place))
+    }
+    val (canvases, commands) = made.canvases.redraw(id, core.draw)
+    made.copy(canvases = canvases).add(commands)
   }
 
   /** Makes or changes a text field. The text is compared with the window, because a person can have changed it. */
@@ -679,7 +752,7 @@ private[gpui4s] object RenderedTree {
         showText(id, core.content, changed)
       case Some(
              Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) |
-             Rendered.Image(_, _, _, _, _) | Rendered.VirtualList(_, _, _, _)
+             Rendered.Image(_, _, _, _, _) | Rendered.VirtualList(_, _, _, _) | Rendered.Canvas(_, _, _, _)
            ) | None =>
         val listening   = if (events.isEmpty) List.empty else setListeners(id, events)
         val placeholder = if (core.placeholder.isEmpty) List.empty else setPlaceholder(id, core.placeholder)
@@ -723,6 +796,7 @@ private[gpui4s] object RenderedTree {
     case Rendered.Field(id, _, _, _, _, _) :: rest => release(rest, out.copy(fields = out.fields.remove(id)))
     case Rendered.VirtualList(id, _, _, _) :: rest =>
       release(out.lists.rowsOf[Any](id) ::: rest, out.copy(lists = out.lists.remove(id)))
+    case Rendered.Canvas(id, _, _, _) :: rest => release(rest, out.copy(canvases = out.canvases.remove(id)))
   }
 
   private def open[A, P, R](
@@ -827,9 +901,10 @@ private[gpui4s] object RenderedTree {
         List.empty
       else
         oldChildren.filterNot(child => isKept(child.index)).map(_.rendered)
-    // An app with no image, no text field and no list needs no walk through the removed nodes.
+    // An app with only `div`s and texts needs no walk through the removed nodes.
     val released           =
-      if (out.images.isEmpty && out.fields.isEmpty && out.lists.isEmpty) out else release(removed, out)
+      if (out.images.isEmpty && out.fields.isEmpty && out.lists.isEmpty && out.canvases.isEmpty) out
+      else release(removed, out)
     val moves              = Moves.toSort(ranks(kept, isKept)).map { move =>
       Command.MoveChild(parent, ChildIndex.unsafeFrom(move.from), ChildIndex.unsafeFrom(move.to))
     }

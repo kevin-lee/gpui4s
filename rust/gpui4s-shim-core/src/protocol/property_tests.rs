@@ -132,6 +132,39 @@ arbitrary! {
     ).prop_map(|(from, to, duration, easing, repeat)| {
         Animation { from, to, duration, easing, repeat }
     });
+    PathStep => prop_oneof![
+        any::<Position>().prop_map(PathStep::MoveTo),
+        any::<Position>().prop_map(PathStep::LineTo),
+        any::<(Position, Position)>()
+            .prop_map(|(end, control)| PathStep::CurveTo { end, control }),
+        any::<(Position, Position, Position)>().prop_map(
+            |(end, first_control, second_control)| {
+                PathStep::CubicTo { end, first_control, second_control }
+            }
+        ),
+        (any::<(Position, Pixels)>(), one_of(ArcSize::ALL), one_of(ArcDirection::ALL)).prop_map(
+            |((end, radius), size, direction)| PathStep::ArcTo { end, radius, size, direction }
+        ),
+        Just(PathStep::Close),
+    ];
+    Border => any::<(Pixels, Color)>().prop_map(|(width, color)| Border { width, color });
+    Paint => prop_oneof![
+        any::<(Position, Pixels, Pixels, Pixels, Option<Color>, Option<Border>)>().prop_map(
+            |(origin, width, height, radius, background, border)| {
+                Paint::Rectangle { origin, width, height, radius, background, border }
+            }
+        ),
+        (vec(any::<PathStep>(), 0..6), any::<Color>())
+            .prop_map(|(path, color)| Paint::Fill { path, color }),
+        (vec(any::<PathStep>(), 0..6), any::<Pixels>(), any::<Color>())
+            .prop_map(|(path, width, color)| Paint::Stroke { path, width, color }),
+        (
+            any::<(String, Position, Option<AbsoluteLength>, Option<Color>)>(),
+            one_of(TextAlign::ALL),
+        ).prop_map(|((content, position, size, color), align)| {
+            Paint::Text { content, position, align, size, color }
+        }),
+    ];
     Command => prop_oneof![
         (any::<NodeId>(), one_of(NodeKind::ALL))
             .prop_map(|(id, kind)| Command::CreateNode { id, kind }),
@@ -169,6 +202,8 @@ arbitrary! {
             .prop_map(|(id, transition)| Command::SetTransition { id, transition }),
         any::<(NodeId, Option<Animation>)>()
             .prop_map(|(id, animation)| Command::SetAnimation { id, animation }),
+        (any::<NodeId>(), vec(any::<Paint>(), 0..6))
+            .prop_map(|(id, paints)| Command::SetDrawing { id, paints }),
         vec(any::<KeyBinding>(), 0..4).prop_map(|bindings| Command::SetKeyBindings { bindings }),
         any::<String>().prop_map(|text| Command::WriteClipboard { text }),
         any::<RequestId>().prop_map(|request| Command::ReadClipboard { request }),
@@ -250,6 +285,8 @@ arbitrary! {
         (any::<(NodeId, RowIndex, RowCount)>(), vec(any::<NodeId>(), 0..5)).prop_map(
             |((node, first, count), keep)| Event::RowsNeeded { node, first, count, keep }
         ),
+        any::<(NodeId, Pixels, Pixels)>()
+            .prop_map(|(node, width, height)| Event::CanvasResized { node, width, height }),
         any::<(NodeId, String)>()
             .prop_map(|(node, action)| Event::ActionCalled { node, action }),
         any::<NodeId>().prop_map(|node| Event::Dismissed { node }),

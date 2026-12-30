@@ -16,6 +16,7 @@
 
 mod actions;
 pub mod app;
+mod drawing;
 mod editor;
 pub mod element;
 mod handles;

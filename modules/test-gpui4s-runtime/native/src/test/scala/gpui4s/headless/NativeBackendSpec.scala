@@ -2,7 +2,7 @@ package gpui4s.headless
 
 import cats.Id
 import cats.syntax.all.*
-import gpui4s.core.CoreGens
+import gpui4s.core.{CoreGens, Layer}
 import gpui4s.protocol.*
 import gpui4s.runtime.*
 import gpui4s.testkit.TreeShape
@@ -106,26 +106,38 @@ object NativeBackendSpec extends Properties {
         if (text.isEmpty) placeholder else text.replace('\n', ' ')
     }
 
-  /** The shape without the virtual lists. */
-  private def withoutLists(shape: TreeShape): TreeShape = {
+  private def textsOfCanvases(shape: TreeShape): List[String] =
+    shape
+      .nodes
+      .collect { case TreeShape.Node(_, TreeShape.Content.Canvas(_, _, _, drawing), _, _) => drawing }
+      .flatten
+      .collect { case Paint.Text(content, _, _, _, _) => content }
+
+  /** The shape without some nodes and everything below them. */
+  private def without(shape: TreeShape)(isGone: TreeShape.Node => Boolean): TreeShape = {
     val (_, nodes) = shape.nodes.foldLeft((none[Int], List.empty[TreeShape.Node])) {
-      // Below a list.
-      case ((Some(list), nodes), node) if node.depth > list => (list.some, nodes)
-      case ((_, nodes), node) =>
-        node.content match {
-          case TreeShape.Content.VirtualList(_, _, _, _, _, _) => (node.depth.some, nodes)
-          case TreeShape.Content.Div(_, _, _) | TreeShape.Content.Text(_) | TreeShape.Content.Img(_, _, _, _, _) |
-               TreeShape.Content.Svg(_, _, _, _) | TreeShape.Content.TextField(_, _, _, _, _) =>
-            (none, node :: nodes)
-        }
+      case ((Some(gone), nodes), node) if node.depth > gone => (gone.some, nodes)
+      case ((_, nodes), node) => if (isGone(node)) (node.depth.some, nodes) else (none, node :: nodes)
     }
     TreeShape(nodes.reverse)
   }
 
-  /** The button on top of each random element shows the next one.
+  private def isList(node: TreeShape.Node): Boolean = node.content match {
+    case TreeShape.Content.VirtualList(_, _, _, _, _, _) => true
+    case TreeShape.Content.Div(_, _, _) | TreeShape.Content.Text(_) | TreeShape.Content.Img(_, _, _, _, _) |
+         TreeShape.Content.Svg(_, _, _, _) | TreeShape.Content.TextField(_, _, _, _, _) |
+         TreeShape.Content.Canvas(_, _, _, _) =>
+      false
+  }
+
+  /** It shows only while the mouse stays over its element. */
+  private def isTooltip(node: TreeShape.Node): Boolean = node.presentation.layer === Layer.Tooltip
+
+  /** The button over each random element shows the next one.
     *
     * A list with random sizes can be outside the window, or can show some of its rows. So the window shows all texts
-    * outside of the lists, and in the lists only texts of the tree. `VirtualListHeadlessSpec` checks which rows show.
+    * outside of the lists, and in the lists only texts of the tree. `VirtualListHeadlessSpec` checks which rows show. A
+    * canvas can have no size, so it is the same for its texts.
     */
   def testRandomElements: Property =
     for {
@@ -133,8 +145,9 @@ object NativeBackendSpec extends Properties {
     } yield {
       def view(index: Int): Element[Int]        =
         div(
-          button("next button").w(200.px).h(50.px).onClick(-1),
           elements.lift(index).getOrElse(text("end")).map(_ => 0),
+          // A popup of a random element can cover the window, and the last popup is on top.
+          popup(Placement.at(Position(0.px, 0.px)))(button("next button").w(200.px).h(50.px).onClick(-1)),
         )
       def lines(shape: TreeShape): List[String] = textsOf(shape).flatMap(_.split("\n")).filter(_.nonEmpty)
 
@@ -149,15 +162,18 @@ object NativeBackendSpec extends Properties {
         Result.all(
           (0 to elements.length).toList.flatMap { index =>
             val whole   = TreeShape.ofView(view(index))
-            val outside = lines(withoutLists(whole))
+            val visible = without(TreeShape.ofView(view(index)))(isTooltip)
+            val outside = lines(without(visible)(isList))
+            val current = app.shape.getOrElse(whole)
+            val canvas  = textsOfCanvases(current).flatMap(_.split("\n"))
             val drawn   = app.drawnTexts
             val shows   =
-              if (outside === lines(whole)) drawn ==== outside
+              if (outside === lines(visible) && textsOfCanvases(whole).isEmpty) drawn ==== outside
               else
                 Result.all(
                   List(
                     outside.diff(drawn) ==== List.empty,
-                    drawn.diff(lines(app.shape.getOrElse(whole))) ==== List.empty,
+                    drawn.filter(_.nonEmpty).diff(lines(current) ::: canvas) ==== List.empty,
                   )
                 )
             List(shows, app.click("next button") ==== Right(()))
@@ -311,7 +327,8 @@ object NativeBackendSpec extends Properties {
              Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
              Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
              Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
-             Event.RowsNeeded(_, _, _, _) | Event.ActionCalled(_, _) | Event.Dismissed(_) =>
+             Event.RowsNeeded(_, _, _, _) | Event.CanvasResized(_, _, _) | Event.ActionCalled(_, _) |
+             Event.Dismissed(_) =>
           ()
       },
     ) { (_, _) =>

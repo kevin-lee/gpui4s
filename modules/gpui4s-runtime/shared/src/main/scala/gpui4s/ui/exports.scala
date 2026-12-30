@@ -7,6 +7,7 @@ package gpui4s.ui
 export gpui4s.core.{button, div, img, memo, px, rems, svg, text, textField, virtualList}
 export gpui4s.core.{menu, menuItem, popup, tooltip, Placement, Position}
 export gpui4s.core.{ms, Easing, Millis, Repeat}
+export gpui4s.core.{canvas, ArcDirection, ArcSize, CanvasSize, Paint, Path}
 export gpui4s.core.{ClipboardError, CloseQuestion, Cmd, Program, Sub, WindowOptions}
 export gpui4s.core.{ClickEvent, Color, CursorStyle, Fraction, Key, Opacity, Pixels, Rems, Style}
 export gpui4s.core.{HoverEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent}

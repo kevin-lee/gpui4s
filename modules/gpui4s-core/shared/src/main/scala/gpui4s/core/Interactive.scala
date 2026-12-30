@@ -1,7 +1,7 @@
 package gpui4s.core
 
-/** An element with styles, handlers and the focus: a `div`, an `img`, an `svg`, a `textField` or a
-  * `virtualList`.
+/** An element with styles, handlers and the focus: a `div`, an `img`, an `svg`, a `textField`, a
+  * `virtualList` or a `canvas`.
   *
   * The methods that use it are in [[Element]], for example `onClick`, `hover` and `tabIndex`.
   *
@@ -82,6 +82,18 @@ object Interactive {
       focusOptions: FocusOptions,
     ): Element.VirtualList[B] =
       new Element.VirtualList(styles, handlers, focusOptions, element.rowHeight, element.rows)
+  }
+
+  given interactiveCanvas: Interactive[Element.Canvas] with {
+    override def styles[Msg](element: Element.Canvas[Msg]): StateStyles        = element.styles
+    override def handlers[Msg](element: Element.Canvas[Msg]): Handlers[Msg]    = element.handlers
+    override def focusOptions[Msg](element: Element.Canvas[Msg]): FocusOptions = element.focusOptions
+
+    override def withParts[A, B >: A](element: Element.Canvas[A])(
+      styles: StateStyles,
+      handlers: Handlers[B],
+      focusOptions: FocusOptions,
+    ): Element.Canvas[B] = new Element.Canvas(styles, handlers, focusOptions, element.draw)
   }
 
 }

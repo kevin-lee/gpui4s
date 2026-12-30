@@ -252,6 +252,10 @@ impl EventSink for NoSink {
 
     fn emit(&self, _event: Event, _window: &Window, _cx: &mut App) {}
 
+    fn drawing(&self, _id: NodeId, _size: Size<gpui::Pixels>, _cx: &mut App) -> Drawing {
+        Drawing::default()
+    }
+
     fn with_handles<A>(
         &self,
         _window: &mut Window,

@@ -61,6 +61,11 @@ enum Event derives Eq, Show {
     */
   case RowsNeeded(node: NodeId, first: RowIndex, count: RowCount, keep: List[NodeId])
 
+  /** A canvas has this size in the frame that the backend draws now, and it needs a drawing for it. The runtime answers as
+    * for `RowsNeeded`.
+    */
+  case CanvasResized(node: NodeId, width: Pixels, height: Pixels)
+
   /** A person pressed the keys of an action, and this node handles it. */
   case ActionCalled(node: NodeId, action: Action)
 

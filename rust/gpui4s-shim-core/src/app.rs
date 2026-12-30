@@ -35,19 +35,23 @@ use std::time::Duration;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context,
     EntityId, IntoElement, Keystroke, KeystrokeEvent, Modifiers, Point, PromptButton, PromptLevel,
-    Render, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*,
-    px, size,
+    Render, Size, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div,
+    prelude::*, px, size,
 };
 
 use crate::OnAppEnd;
 use crate::actions::called_action;
+use crate::drawing::Drawing;
 use crate::element::{
     EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_root, build_rows, build_tooltip,
+    pixels,
 };
 use crate::handles::Handles;
 use crate::images;
 use crate::layers::MAX_LAYERS;
 use crate::list::needed_rows;
+#[cfg(any(test, feature = "drawn-texts"))]
+use crate::protocol::Paint;
 use crate::protocol::{
     ClipboardResult, Event, EventKind, ImageId, Layer, NodeId, Placement, RequestId, RowCount,
     RowIndex, StartFailure, WindowId, encode_events,
@@ -118,6 +122,8 @@ struct State {
     answering: bool,
     /// The children of each virtual list that must stay, as Scala knows them.
     kept_rows: HashMap<NodeId, Vec<NodeId>>,
+    /// The size of each canvas, as Scala knows it.
+    canvas_sizes: HashMap<NodeId, Size<gpui::Pixels>>,
     #[cfg(any(test, feature = "drawn-texts"))]
     drawn_texts: Vec<String>,
     #[cfg(any(test, feature = "drawn-texts"))]
@@ -505,7 +511,6 @@ impl Shim {
         {
             let mut state = self.state.borrow_mut();
             state.kept_rows.insert(list, keep.clone());
-            state.answering = true;
         }
         let event = Event::RowsNeeded {
             node: list,
@@ -513,6 +518,13 @@ impl Shim {
             count: RowCount::new(rows.len() as u32).unwrap_or_default(),
             keep,
         };
+        self.request(event, cx);
+    }
+
+    /// Asks Scala for something that the frame needs which GPUI draws now. After it, the tree has the
+    /// answer.
+    fn request(self: &Rc<Self>, event: Event, cx: &mut App) {
+        self.state.borrow_mut().answering = true;
         (self.on_request)(&encode_events(&[event]));
         let has_tasks = {
             let mut state = self.state.borrow_mut();
@@ -1269,6 +1281,7 @@ impl Render for RootView {
         if has_changed {
             let state = &mut *shim.state.borrow_mut();
             (state.kept_rows).retain(|id, _| state.tree.node(*id).is_some());
+            (state.canvas_sizes).retain(|id, _| state.tree.node(*id).is_some());
         }
         root.unwrap_or_else(|| div().into_any_element())
     }
@@ -1315,6 +1328,7 @@ impl EventSink for Rc<Shim> {
             | Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
+            | Event::CanvasResized { .. }
             | Event::Dismissed { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
@@ -1348,6 +1362,30 @@ impl EventSink for Rc<Shim> {
         view.update(cx, |view, cx| {
             view.rows(list, visible, &busy, level, window, cx)
         })
+    }
+
+    fn drawing(&self, id: NodeId, size: Size<gpui::Pixels>, cx: &mut App) -> Drawing {
+        let known = (self.state.borrow_mut().canvas_sizes).insert(id, size);
+        if known != Some(size) {
+            let event = Event::CanvasResized {
+                node: id,
+                width: pixels(size.width),
+                height: pixels(size.height),
+            };
+            self.request(event, cx);
+        }
+        let drawing = match self.state.borrow().tree.node(id) {
+            Some(Node::Canvas(canvas)) => canvas.drawing.clone(),
+            Some(_) | None => Drawing::default(),
+        };
+        #[cfg(any(test, feature = "drawn-texts"))]
+        (self.state.borrow_mut().drawn_texts).extend(drawing.iter().filter_map(
+            |paint| match paint {
+                Paint::Text { content, .. } => Some(content.clone()),
+                Paint::Rectangle { .. } | Paint::Fill { .. } | Paint::Stroke { .. } => None,
+            },
+        ));
+        drawing
     }
 
     fn with_handles<A>(

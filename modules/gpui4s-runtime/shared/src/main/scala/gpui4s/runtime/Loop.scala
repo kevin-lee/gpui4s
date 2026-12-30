@@ -195,7 +195,8 @@ private[gpui4s] object Loop {
 
   /** Answers a request that the backend sends while it draws a frame.
     *
-    * It uses the rows of the last `view`. When a function of the app throws, the list keeps the rows that it has.
+    * It uses the rows and the canvases of the last `view`. When a function of the app throws, the window keeps what it
+    * has.
     */
   def answer[Model, Msg](
     state: LoopState[Model, Msg],
@@ -210,19 +211,31 @@ private[gpui4s] object Loop {
           // The sum of the 2 numbers can be larger than an `Int`.
           val range    = Lists.RowRange(first.value, first.value + count.value.min(Int.MaxValue - first.value))
           val answered = Either.catchNonFatal(RenderedTree.showRows(answer.state.tree, node, range, keep.toSet))
-          answered match {
-            case Right(Some(rendering)) =>
-              Answer(
-                answer.state.copy(tree = rendering.tree),
-                answer.commands ::: rendering.commands,
-                answer.errors ::: rendering.errors,
-              )
-            case Right(None) => answer.copy(errors = answer.errors ::: List(RuntimeError.HandlerNotFound(node)))
-            case Left(cause) =>
-              answer.copy(errors = answer.errors ::: List(RuntimeError.AppFailed(AppFunction.View, cause)))
-          }
+          withRendering(answer, node, answered)
+        case (answer, Event.CanvasResized(node, width, height)) =>
+          // The runtime keeps the size also when the function throws, because the backend does not send it again.
+          val tree     = answer.state.tree
+          val sized    = tree.copy(canvases = tree.canvases.resized(node, CanvasSize(width.value, height.value)))
+          val resized  = answer.copy(state = answer.state.copy(tree = sized))
+          val answered = Either.catchNonFatal(RenderedTree.showDrawing(sized, node))
+          withRendering(resized, node, answered)
         case (answer, _) => answer
       }
+  }
+
+  private def withRendering[Model, Msg](
+    answer: Answer[Model, Msg],
+    node: NodeId,
+    rendering: Either[Throwable, Option[RenderedTree.Rendering[Msg]]],
+  ): Answer[Model, Msg] = rendering match {
+    case Right(Some(rendering)) =>
+      Answer(
+        answer.state.copy(tree = rendering.tree),
+        answer.commands ::: rendering.commands,
+        answer.errors ::: rendering.errors,
+      )
+    case Right(None) => answer.copy(errors = answer.errors ::: List(RuntimeError.HandlerNotFound(node)))
+    case Left(cause) => answer.copy(errors = answer.errors ::: List(RuntimeError.AppFailed(AppFunction.View, cause)))
   }
 
   /** If the tree still shows the model. */
@@ -321,6 +334,7 @@ private[gpui4s] object Loop {
     case Event.Dismissed(node) =>
       handleNodeEvent(program, tree, progress, node, ())(_.dismiss.map(msg => _ => msg.some))
     // It is a request, and `answer` handles it.
+    case Event.CanvasResized(node, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.RowsNeeded(node, _, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.ClipboardRead(request, result) =>
       progress.requests.take(request) match {

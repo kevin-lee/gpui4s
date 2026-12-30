@@ -40,6 +40,7 @@ object ReferenceTreeSpec extends Properties {
   /** 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`) has no parent.
     * The window shows 1. 6 (`Img`) and 7 (`Svg`) have no parent and no image. The image 1 is a PNG, and the image 2 is an
     * SVG. 8 (`TextField`) has no parent and no text. 9 (`VirtualList`) has no parent and no rows.
+    * 13 (`Canvas`) has no parent and shows nothing.
     */
   private val setup: List[Command] = List(
     Command.CreateNode(id(1L), NodeKind.Div),
@@ -51,6 +52,7 @@ object ReferenceTreeSpec extends Properties {
     Command.CreateNode(id(7L), NodeKind.Svg),
     Command.CreateNode(id(8L), NodeKind.TextField),
     Command.CreateNode(id(9L), NodeKind.VirtualList),
+    Command.CreateNode(id(13L), NodeKind.Canvas),
     Command.AddImage(ImageId(1L), png),
     Command.AddImage(ImageId(2L), svg),
     Command.InsertChild(id(1L), ChildIndex(0), id(2L)),
@@ -78,7 +80,7 @@ object ReferenceTreeSpec extends Properties {
     case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => children.map(_.value)
     case Some(
            ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-           ReferenceNode.TextField(_, _, _, _, _)
+           ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _)
          ) | None =>
       Vector.empty
   }
@@ -195,13 +197,13 @@ object ReferenceTreeSpec extends Properties {
     val removed  = after(Command.RemoveChild(id(1L), id(2L)), Command.RemoveNode(id(2L)))
     Result.all(
       List(
-        detached.map(tree => (children(tree, id(1L)), tree.nodes.size)) ==== Right((Vector(3L), 9)),
+        detached.map(tree => (children(tree, id(1L)), tree.nodes.size)) ==== Right((Vector(3L), 10)),
         after(
           Command.RemoveChild(id(1L), id(2L)),
           Command.InsertChild(id(5L), ChildIndex(0), id(2L)),
         ).map(children(_, id(5L))) ==== Right(Vector(2L)),
         removed.map(tree => (tree.nodes.keySet, tree.parents)) ====
-          Right((Set(id(1L), id(3L), id(5L), id(6L), id(7L), id(8L), id(9L)), Map(id(3L) -> id(1L)))),
+          Right((Set(id(1L), id(3L), id(5L), id(6L), id(7L), id(8L), id(9L), id(13L)), Map(id(3L) -> id(1L)))),
       )
     )
   }
@@ -210,7 +212,8 @@ object ReferenceTreeSpec extends Properties {
     case Some(ReferenceNode.Div(styles, _, _, _)) => styles.getOrElse(StyleState.Base, Map.empty).values.toSet
     case Some(
            ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-           ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _)
+           ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) |
+           ReferenceNode.Canvas(_, _, _, _)
          ) | None =>
       Set.empty
   }
@@ -243,7 +246,8 @@ object ReferenceTreeSpec extends Properties {
           styles.map { case (state, style) => state -> style.values.toSet }
         case Some(
                ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _)
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) |
+               ReferenceNode.Canvas(_, _, _, _)
              ) | None =>
           Map.empty
       }
@@ -355,9 +359,9 @@ object ReferenceTreeSpec extends Properties {
       List(
         after().map(_.windows) ==== Right(Map(window -> ReferenceWindow("title", 10.px, 20.px, id(1L)))),
         after(Command.SetWindowTitle(window, "new")).map(_.windows.get(window).map(_.title)) ==== Right(Some("new")),
-        after(Command.CloseWindow(window)).map(tree => (tree.windows.size, tree.nodes.size)) ==== Right((0, 9)),
+        after(Command.CloseWindow(window)).map(tree => (tree.windows.size, tree.nodes.size)) ==== Right((0, 10)),
         after(Command.CloseWindow(window), Command.RemoveNode(id(1L))).map(_.nodes.keySet) ====
-          Right(Set(id(5L), id(6L), id(7L), id(8L), id(9L))),
+          Right(Set(id(5L), id(6L), id(7L), id(8L), id(9L), id(13L))),
         after().map(_.app) ==== Right(AppState.Open),
         after(Command.Quit).map(_.app) ==== Right(AppState.Quit),
       )
@@ -420,6 +424,10 @@ object ReferenceTreeSpec extends Properties {
         id        <- genId
         animation <- CoreGens.genAnimation.option
       } yield Command.SetAnimation(id, animation.map(StyleProperties.ofAnimation)),
+      for {
+        id     <- genId
+        paints <- Gen.list(CoreGens.genPaint, Range.linear(0, 3))
+      } yield Command.SetDrawing(id, paints),
       Gen.list(CoreGens.genKeyBinding, Range.linear(0, 2)).map(Command.SetKeyBindings(_)),
       // Most lists of the random trees have few children, so many of these commands are valid.
       for {

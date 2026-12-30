@@ -40,6 +40,11 @@ enum CodeKind derives Eq, Show {
   case Presence
   case Easing
   case Repeat
+  case Paint
+  case PathStep
+  case TextAlign
+  case ArcSize
+  case ArcDirection
 }
 
 /** The part of a message that has a number with limits. */
