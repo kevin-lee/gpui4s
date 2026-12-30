@@ -27,8 +27,9 @@ pub type Drawing = Rc<[Paint]>;
 pub(crate) fn drawing_element<S: EventSink>(sink: S, id: NodeId, is_copy: bool) -> AnyElement {
     canvas(
         move |bounds, _window, cx| {
-            // An empty canvas shows nothing, so Scala does not need to know its size.
-            (!bounds.is_empty()).then(|| {
+            // A canvas that is empty or has no finite place shows nothing, so Scala does not need to know
+            // its size.
+            (is_finite(bounds) && !bounds.is_empty()).then(|| {
                 let size = (!is_copy).then_some(bounds.size);
                 sink.drawing(id, size, cx)
             })
@@ -47,6 +48,19 @@ pub(crate) fn drawing_element<S: EventSink>(sink: S, id: NodeId, is_copy: bool) 
     .left_0()
     .size_full()
     .into_any_element()
+}
+
+/// GPUI adds and multiplies the lengths of a style, so a very large one can give a place that is infinite
+/// and a size that is not a number. The library for paths panics for such a place in a debug build.
+pub(crate) fn is_finite(bounds: Bounds<Pixels>) -> bool {
+    [
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    ]
+    .into_iter()
+    .all(|value| f32::from(value).is_finite())
 }
 
 fn show(paint: &Paint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
