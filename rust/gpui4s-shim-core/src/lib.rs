@@ -43,6 +43,13 @@ pub(crate) fn clipboard_is_available() -> bool {
     true
 }
 
+/// If the platform types an unfinished Korean syllable with no mark. macOS does so until the text that it
+/// reads back is not the one that it sent. Then it marks the text, as a browser always does.
+pub(crate) fn types_korean_with_no_mark() -> bool {
+    // The test platform shows what macOS does, on each system.
+    cfg!(any(target_os = "macos", test, feature = "test-support"))
+}
+
 /// Ends the text of the Input Method Editor (IME) that the platform still has, after a text field
 /// finished it. On macOS, GPUI does so for a click.
 ///

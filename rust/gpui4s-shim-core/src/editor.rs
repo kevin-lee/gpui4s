@@ -65,12 +65,19 @@ struct Snapshot {
     selection: Selection,
 }
 
+/// The text of the IME that is not finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unfinished {
+    range: Range<usize>,
+    /// The platform said that the text is not finished. For Korean text, macOS often does not.
+    is_marked: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Editor {
     text: String,
     selection: Selection,
-    /// The text of the IME that is not finished.
-    marked: Option<Range<usize>>,
+    unfinished: Option<Unfinished>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// `None` when the next change starts a new step.
@@ -90,8 +97,15 @@ impl Editor {
         &self.text[self.selection.range()]
     }
 
+    /// The unfinished text that the platform knows about.
     pub fn marked(&self) -> Option<Range<usize>> {
-        self.marked.clone()
+        let unfinished = self.unfinished.as_ref()?;
+        unfinished.is_marked.then(|| unfinished.range.clone())
+    }
+
+    /// The text that the IME can still change, with a mark of the platform or without one.
+    pub fn unfinished(&self) -> Option<Range<usize>> {
+        Some(self.unfinished.as_ref()?.range.clone())
     }
 
     // The cursor and the selection
@@ -207,11 +221,37 @@ impl Editor {
     /// Puts a text in the place of the range, or of the text that the IME did not finish, or of the
     /// selection. The IME is done after it.
     pub fn insert(&mut self, range_utf16: Option<&Range<usize>>, text: &str) {
+        self.replace_unfinished(range_utf16, text);
+        self.unfinished = None;
+    }
+
+    /// As [`Editor::insert`], for a platform that types a Korean syllable with no mark: it puts `ㅎ`, then
+    /// `하` and then `한` in the same place. So one Korean letter or syllable is not finished after it.
+    pub fn insert_letter(&mut self, range_utf16: Option<&Range<usize>>, text: &str) {
+        let was_marked = self.marked().is_some();
+        let range = self.replace_unfinished(range_utf16, text);
+        self.unfinished = (!was_marked && is_korean_letter(text)).then_some(Unfinished {
+            range,
+            is_marked: false,
+        });
+    }
+
+    /// Gives the place of the new text. The cursor is at its end.
+    fn replace_unfinished(
+        &mut self,
+        range_utf16: Option<&Range<usize>>,
+        text: &str,
+    ) -> Range<usize> {
         let range = self.replaced_range(range_utf16);
+        if self.marked().is_none() && self.unfinished() != Some(range.clone()) {
+            // Another place, so this is a new change.
+            self.unfinished = None;
+        }
         self.record_typing(&range, text);
         self.replace(&range, text);
-        self.marked = None;
-        self.selection = Selection::cursor(range.start + text.len());
+        let end = range.start + text.len();
+        self.selection = Selection::cursor(end);
+        range.start..end
     }
 
     /// A paste or a cut is always its own step for undo.
@@ -229,20 +269,22 @@ impl Editor {
         text: &str,
         selected_utf16: Option<&Range<usize>>,
     ) {
-        let range = self.replaced_range(range_utf16);
-        self.record_typing(&range, text);
-        self.replace(&range, text);
-        let end = range.start + text.len();
-        self.marked = (!text.is_empty()).then_some(range.start..end);
-        self.selection = selected_utf16.map_or(Selection::cursor(end), |selected| Selection {
-            anchor: range.start + from_utf16(text, selected.start),
-            head: range.start + from_utf16(text, selected.end.max(selected.start)),
+        let range = self.replace_unfinished(range_utf16, text);
+        if let Some(selected) = selected_utf16 {
+            self.selection = Selection {
+                anchor: range.start + from_utf16(text, selected.start),
+                head: range.start + from_utf16(text, selected.end.max(selected.start)),
+            };
+        }
+        self.unfinished = (!text.is_empty()).then_some(Unfinished {
+            range,
+            is_marked: true,
         });
     }
 
     /// The text of the IME stays, and it is finished now.
     pub fn unmark(&mut self) {
-        self.marked = None;
+        self.unfinished = None;
     }
 
     /// Deletes the selection, or the text from the cursor to the target of the movement.
@@ -259,7 +301,7 @@ impl Editor {
         if !range.is_empty() {
             self.record(EditKind::Deleting, !self.selection.is_empty());
             self.replace(&range, "");
-            self.marked = None;
+            self.unfinished = None;
             self.selection = Selection::cursor(range.start);
         }
     }
@@ -290,14 +332,14 @@ impl Editor {
     fn restore(&mut self, snapshot: Snapshot) {
         self.text = snapshot.text;
         self.selection = snapshot.selection;
-        self.marked = None;
+        self.unfinished = None;
         self.last_edit = None;
     }
 
     fn replaced_range(&self, range_utf16: Option<&Range<usize>>) -> Range<usize> {
         range_utf16
             .map(|range| self.range_from_utf16(range))
-            .or_else(|| self.marked.clone())
+            .or_else(|| self.marked())
             .unwrap_or_else(|| self.selection.range())
     }
 
@@ -308,7 +350,7 @@ impl Editor {
     /// All changes of the IME until it is done are one step, together with the typing before it. A
     /// space after a word starts a new step, so a person can undo word by word.
     fn record_typing(&mut self, range: &Range<usize>, text: &str) {
-        if self.marked.is_none() {
+        if self.unfinished.is_none() {
             let starts_with_space = text.starts_with(char::is_whitespace);
             let follows_word = self.text[..range.start]
                 .chars()
@@ -355,7 +397,7 @@ impl Editor {
                 head: moved(self.selection.head),
             };
             self.text = text;
-            self.marked = None;
+            self.unfinished = None;
             self.selection = Selection {
                 anchor: self.boundary_at(selection.anchor),
                 head: self.boundary_at(selection.head),
@@ -375,6 +417,20 @@ impl Editor {
         let start = count(&self.text[..range.start]);
         start..start + count(&self.text[range.clone()])
     }
+}
+
+/// If the text is one Korean syllable, or one letter such as `ㅎ` or `ㅠ`. An old syllable can have more
+/// than one code point.
+fn is_korean_letter(text: &str) -> bool {
+    let is_korean = |character| {
+        matches!(character,
+            '\u{1100}'..='\u{11ff}'
+            | '\u{3131}'..='\u{318e}'
+            | '\u{a960}'..='\u{a97c}'
+            | '\u{ac00}'..='\u{d7a3}'
+            | '\u{d7b0}'..='\u{d7fb}')
+    };
+    text.graphemes(true).count() == 1 && text.chars().all(is_korean)
 }
 
 /// Takes the last snapshot that has a different text. An IME that a person cancelled leaves one with

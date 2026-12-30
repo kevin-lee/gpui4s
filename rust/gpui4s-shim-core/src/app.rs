@@ -714,7 +714,7 @@ impl Shim {
             anchor: count(selection.anchor),
             head: count(selection.head),
             marked: editor
-                .marked()
+                .unfinished()
                 .map(|range| editor.text()[range].to_owned())
                 .unwrap_or_default(),
         })

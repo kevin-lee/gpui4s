@@ -18,6 +18,7 @@ object TodoAppSpec extends Properties {
     example("the window shows the task below the mouse and the position of the mouse", testMouse),
     example("the app works with the keyboard only", testKeyboard),
     example("a person types a title, and Enter or Add makes the task and empties the field", testTitle),
+    example("a title of single Korean letters stays as typed, with Enter and with Add", testLetters),
     example("the window shows the picture and the icons, and each image is there one time", testImages),
   )
 
@@ -105,6 +106,27 @@ object TodoAppSpec extends Properties {
         app.field("New task") ==== empty,
         app.focused ==== app.fieldNode("New task"),
         Result.assert(app.drawnTexts.contains("14 of 14 open")).log(app.drawnTexts.toString),
+        app.treesAgree ==== true,
+      )
+    )
+  }
+
+  def testLetters: Result = HeadlessApp.run(TodoApp) { app =>
+    val focus = app.key("tab")
+    val typed = List("ㅎㅎㅎ", "ㅋㅋ", "ㅠㅡㅠ").traverse { title =>
+      for {
+        _ <- app.typeText(title)
+        _ <- app.key("enter")
+        _ <- app.typeText(title)
+        _ <- app.click("Add")
+      } yield app.field("New task")
+    }
+    Result.all(
+      List(
+        focus ==== Right(()),
+        typed ==== Right(List.fill(3)(HeadlessApp.Field("", 0, 0, "").some)),
+        app.drawnTexts.filter(_.exists("ㅎㅋㅠ".contains(_))) ====
+          List("ㅠㅡㅠ", "ㅠㅡㅠ", "ㅋㅋ", "ㅋㅋ", "ㅎㅎㅎ", "ㅎㅎㅎ"),
         app.treesAgree ==== true,
       )
     )
