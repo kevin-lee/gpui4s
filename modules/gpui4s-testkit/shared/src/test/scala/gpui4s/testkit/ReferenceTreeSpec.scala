@@ -428,6 +428,11 @@ object ReferenceTreeSpec extends Properties {
         id     <- genId
         paints <- Gen.list(CoreGens.genPaint, Range.linear(0, 3))
       } yield Command.SetDrawing(id, paints),
+      for {
+        id    <- genId
+        drag  <- Gen.elementUnsafe(List("a", "b")).option
+        drops <- Gen.list(Gen.elementUnsafe(List("a", "b")), Range.linear(0, 2))
+      } yield Command.SetDragDrop(id, drag, drops),
       Gen.list(CoreGens.genKeyBinding, Range.linear(0, 2)).map(Command.SetKeyBindings(_)),
       // Most lists of the random trees have few children, so many of these commands are valid.
       for {

@@ -8,6 +8,7 @@ import gpui4s.core.{
   Action,
   CloseQuestion,
   Focusability,
+  Handlers,
   ImageFormat,
   ImageSource,
   ImageStyle,
@@ -20,7 +21,7 @@ import gpui4s.core.{
   WindowOptions
 }
 import gpui4s.protocol.*
-import gpui4s.runtime.StyleProperties
+import gpui4s.runtime.{RenderedTree, StyleProperties}
 
 import scala.annotation.tailrec
 
@@ -170,21 +171,30 @@ object FieldText {
   val empty: FieldText = FieldText(TextRevision(0L), TextUpdate.Correct, "")
 }
 
-/** How a node shows, in addition to its styles. It is a [[gpui4s.core.Presentation]] with the properties of the styles. */
+/** How a node shows and what a person can drag and drop, in addition to its styles. It is a [[gpui4s.core.Presentation]]
+  * with the properties of the styles.
+  *
+  * @param drag  the kind that the node is when a person drags it
+  * @param drops the kinds that the node accepts
+  */
 final case class ReferencePresentation(
   layer: Layer,
   transition: Option[Transition],
   animation: Option[AnimationProperties],
+  drag: Option[String],
+  drops: List[String],
 ) derives Eq,
       Show
 object ReferencePresentation {
-  val default: ReferencePresentation = ReferencePresentation(Layer.InLayout, none, none)
+  val default: ReferencePresentation = ReferencePresentation(Layer.InLayout, none, none, none, List.empty)
 
-  def of(presentation: Presentation): ReferencePresentation =
+  def of(presentation: Presentation, handlers: Handlers[Any]): ReferencePresentation =
     ReferencePresentation(
       presentation.layer,
       presentation.transition,
       presentation.animation.map(StyleProperties.ofAnimation),
+      RenderedTree.dragOf(handlers),
+      RenderedTree.dropsOf(handlers),
     )
 }
 
@@ -359,6 +369,9 @@ object ReferenceTree {
             ReferenceError.WrongKind(id, NodeKind.Canvas).asLeft
         }
 
+      case Command.SetDragDrop(id, drag, drops) =>
+        tree.frameOf(id).map(_ => tree.changePresentation(id)(_.copy(drag = drag, drops = drops)))
+
       case Command.SetTransition(id, transition) =>
         tree.frameOf(id).map(_ => tree.changePresentation(id)(_.copy(transition = transition)))
 
@@ -516,9 +529,10 @@ object ReferenceTree {
         .get(id)
         .toList
         .flatMap {
-          case ReferencePresentation(layer, transition, animation) =>
+          case ReferencePresentation(layer, transition, animation, drag, drops) =>
             List(
               Option.when(layer =!= Layer.InLayout)(Command.SetLayer(id, layer)),
+              Option.when(drag.isDefined || drops.nonEmpty)(Command.SetDragDrop(id, drag, drops)),
               transition.map(value => Command.SetTransition(id, value.some)),
               animation.map(value => Command.SetAnimation(id, value.some)),
             ).flatten

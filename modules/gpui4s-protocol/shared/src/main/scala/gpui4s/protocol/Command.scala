@@ -129,6 +129,11 @@ enum Command derives Eq, Show {
   /** Starts an animation, or takes it away. The same animation again changes nothing. */
   case SetAnimation(id: NodeId, animation: Option[AnimationProperties])
 
+  /** Says what a person can drag and drop. A node with a kind in `drag` can be dragged, and one with kinds in `drops`
+    * accepts them.
+    */
+  case SetDragDrop(id: NodeId, drag: Option[String], drops: List[String])
+
   /** Replaces what a canvas shows. */
   case SetDrawing(id: NodeId, paints: List[Paint])
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)

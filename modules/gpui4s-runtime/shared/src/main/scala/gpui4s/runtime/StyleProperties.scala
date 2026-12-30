@@ -66,6 +66,7 @@ private[gpui4s] object StyleProperties {
       stateCommands(id, StyleState.InFocus, previous.inFocus, next.inFocus) :::
       stateCommands(id, StyleState.Focus, previous.focus, next.focus) :::
       stateCommands(id, StyleState.FocusVisible, previous.focusVisible, next.focusVisible) :::
+      stateCommands(id, StyleState.DragOver, previous.dragOver, next.dragOver) :::
       presentationCommands(id, previous.presentation, next.presentation)
 
   private def presentationCommands(id: NodeId, previous: Presentation, next: Presentation): List[Command] =

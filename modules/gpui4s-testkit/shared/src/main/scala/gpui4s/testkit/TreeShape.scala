@@ -97,7 +97,7 @@ object TreeShape {
       ReferencePresentation.default,
     )
     shape.nodes match {
-      case Node(_, Content.Div(_, _, _), _, ReferencePresentation(Layer.InLayout, _, _)) :: _ | Nil => shape
+      case Node(_, Content.Div(_, _, _), _, ReferencePresentation(Layer.InLayout, _, _, _, _)) :: _ | Nil => shape
       case _ :: _ => TreeShape(root :: shape.nodes.map(node => node.copy(depth = node.depth + 1)))
     }
   }
@@ -121,7 +121,12 @@ object TreeShape {
         )
         go(
           rest,
-          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+          Node(
+            depth,
+            content,
+            RenderedTree.actions(handlers),
+            ReferencePresentation.of(styles.presentation, handlers)
+          ) :: done
         )
       case (depth, Element.Svg(styles, handlers, focus, data)) :: rest =>
         val content = Content.Svg(
@@ -132,7 +137,12 @@ object TreeShape {
         )
         go(
           rest,
-          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+          Node(
+            depth,
+            content,
+            RenderedTree.actions(handlers),
+            ReferencePresentation.of(styles.presentation, handlers)
+          ) :: done
         )
       case (depth, Element.TextField(styles, handlers, focus, text, placeholder)) :: rest =>
         val content = Content.TextField(
@@ -144,7 +154,12 @@ object TreeShape {
         )
         go(
           rest,
-          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+          Node(
+            depth,
+            content,
+            RenderedTree.actions(handlers),
+            ReferencePresentation.of(styles.presentation, handlers)
+          ) :: done
         )
       case (depth, Element.Canvas(styles, handlers, focus, draw)) :: rest =>
         val content = Content.Canvas(
@@ -155,7 +170,12 @@ object TreeShape {
         )
         go(
           rest,
-          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+          Node(
+            depth,
+            content,
+            RenderedTree.actions(handlers),
+            ReferencePresentation.of(styles.presentation, handlers)
+          ) :: done
         )
       case (depth, Element.VirtualList(styles, handlers, focus, rowHeight, rows)) :: rest =>
         val indexes = (0 until rows.count).toList
@@ -169,13 +189,23 @@ object TreeShape {
         )
         go(
           indexes.map(index => (depth + 1, rows.elementAt(index))) ::: rest,
-          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+          Node(
+            depth,
+            content,
+            RenderedTree.actions(handlers),
+            ReferencePresentation.of(styles.presentation, handlers)
+          ) :: done
         )
       case (depth, Element.Div(styles, handlers, focus, children)) :: rest =>
         val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers), focus.focusability)
         go(
           children.map((depth + 1, _)) ::: rest,
-          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+          Node(
+            depth,
+            content,
+            RenderedTree.actions(handlers),
+            ReferencePresentation.of(styles.presentation, handlers)
+          ) :: done
         )
     }
     TreeShape(go(List((0, element)), List.empty))
@@ -242,6 +272,7 @@ object TreeShape {
       StyleState.InFocus      -> styles.inFocus,
       StyleState.Focus        -> styles.focus,
       StyleState.FocusVisible -> styles.focusVisible,
+      StyleState.DragOver     -> styles.dragOver,
     )
       .map {
         case (state, style) => state -> StyleProperties.of(style).map(property => property.name -> property).toMap

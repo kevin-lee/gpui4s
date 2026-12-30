@@ -251,6 +251,12 @@ object CommandCodec {
         payload.u64(id.value)
         MotionCodec.writeAnimation(payload, animation)
       }
+    case Command.SetDragDrop(id, drag, drops) =>
+      writer.message(CommandCode.SetDragDrop.code) { payload =>
+        payload.u64(id.value)
+        payload.option(drag)(payload.string)
+        payload.list(drops)(payload.string)
+      }
     case Command.SetDrawing(id, paints) =>
       writer.message(CommandCode.SetDrawing.code) { payload =>
         payload.u64(id.value)
@@ -409,6 +415,12 @@ object CommandCodec {
         id        <- nodeId
         animation <- MotionCodec.animation
       } yield Command.SetAnimation(id, animation)
+    case CommandCode.SetDragDrop =>
+      for {
+        id    <- nodeId
+        drag  <- Decoder.option(Decoder.string)
+        drops <- Decoder.list(4)(Decoder.string)
+      } yield Command.SetDragDrop(id, drag, drops)
     case CommandCode.SetDrawing =>
       for {
         id     <- nodeId

@@ -8,6 +8,7 @@ use gpui::{
     canvas, div, img,
 };
 
+use crate::drag::{self, COPY_OPACITY, Dragged};
 use crate::drawing::{Drawing, drawing_element};
 use crate::handles::{Handles, Scroller, scroll_into_view};
 use crate::images::{ImageLoader, ImageRequest, paint_svg};
@@ -18,7 +19,7 @@ use crate::protocol::{
     DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, ImageColors,
     ImageId, ImageSource, KeyPress, Keystroke, Layer, Length, Lines, Listeners, Modifiers,
     MouseButton, NodeId, ObjectFit, Overflow, Pixels, Placement, Position, ScrollDelta,
-    StyleProperty,
+    StyleProperty, StylePropertyName,
 };
 use crate::text_field::{self, FieldHost, FieldLine};
 use crate::tree::{
@@ -65,8 +66,8 @@ pub(crate) trait EventSink: FieldHost {
     ) -> Vec<(usize, AnyElement)>;
 
     /// What a canvas shows. It asks Scala when the size is not the one of the last request. GPUI calls it
-    /// during the draw.
-    fn drawing(&self, id: NodeId, size: Size<gpui::Pixels>, cx: &mut App) -> Drawing;
+    /// during the draw. `None` never asks.
+    fn drawing(&self, id: NodeId, size: Option<Size<gpui::Pixels>>, cx: &mut App) -> Drawing;
 
     /// Runs a function with what the window keeps for its nodes. `None` means that the window is gone.
     fn with_handles<A>(
@@ -93,6 +94,29 @@ pub(crate) trait EventSink: FieldHost {
         &self,
         id: NodeId,
         level: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement>;
+
+    /// A person starts to drag an element. It gives the size of the element in the last frame.
+    fn drag_started(
+        &self,
+        dragged: &Dragged,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Size<gpui::Pixels>;
+
+    /// If a person can drop this on the node.
+    fn accepts(&self, target: NodeId, dragged: &Dragged) -> bool;
+
+    /// The left mouse button went up over a node that accepts drops.
+    fn dropped(&self, target: NodeId, up: &MouseUpEvent, window: &mut Window, cx: &mut App);
+
+    /// The copy of a dragged element that shows at the mouse. `None` means that the node is gone.
+    fn dragged_copy(
+        &self,
+        id: NodeId,
+        size: Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement>;
@@ -138,6 +162,7 @@ pub(crate) fn build_root(
         handles,
         cx,
         is_covered: layer.is_some(),
+        purpose: Purpose::Window,
         drawn: Drawn::default(),
     };
     let built = builder.build(root, 1, layer);
@@ -171,10 +196,47 @@ pub(crate) fn build_tooltip(
         handles,
         cx,
         is_covered: false,
+        purpose: Purpose::Window,
         drawn: Drawn::default(),
     };
     let built = builder.build(id, level, None);
     (built.map(|built| built.element), builder.drawn)
+}
+
+/// Builds the copy of a dragged element. It has no listener, no focus and no state, and the mouse goes
+/// through it. A virtual list in it shows no rows.
+pub(crate) fn build_dragged_copy(
+    tree: &RetainedTree,
+    id: NodeId,
+    size: Size<gpui::Pixels>,
+    sink: &impl EventSink,
+    handles: &mut Handles,
+    cx: &App,
+) -> (Option<AnyElement>, Drawn) {
+    let mut builder = Builder {
+        tree,
+        sink,
+        handles,
+        cx,
+        is_covered: false,
+        purpose: Purpose::Copy { root: id, size },
+        drawn: Drawn::default(),
+    };
+    let built = builder.build(id, 1, None);
+    let element = built.map(|built| {
+        let mut around = div().opacity(COPY_OPACITY).child(built.element);
+        // GPUI draws the copy outside of the elements that give the text its style.
+        for name in [StylePropertyName::TextColor, StylePropertyName::TextSize] {
+            let inherited = (tree.ancestors(id))
+                .filter_map(|around| tree.node(around)?.frame())
+                .find_map(|frame| frame.styles.base.get(&name.code()));
+            if let Some(property) = inherited {
+                apply_style(around.style(), *property);
+            }
+        }
+        around.into_any_element()
+    });
+    (element, builder.drawn)
 }
 
 /// Builds the rows of a virtual list that the tree has now: the ones near the view, and the busy ones.
@@ -192,6 +254,7 @@ pub(crate) fn build_rows(
         handles,
         cx,
         is_covered: view.is_covered,
+        purpose: Purpose::Window,
         drawn: Drawn::default(),
     };
     let &ListView {
@@ -225,6 +288,17 @@ pub(crate) fn build_rows(
     (rows, builder.drawn)
 }
 
+/// What the elements are for.
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Window,
+    /// The copy of the dragged element `root`, with the size that the element has.
+    Copy {
+        root: NodeId,
+        size: Size<gpui::Pixels>,
+    },
+}
+
 /// What each call of [`Builder::build`] for one frame needs.
 struct Builder<'a, S> {
     tree: &'a RetainedTree,
@@ -233,7 +307,17 @@ struct Builder<'a, S> {
     cx: &'a App,
     /// GPUI draws a question over the window, so no popup gets the mouse.
     is_covered: bool,
+    purpose: Purpose,
     drawn: Drawn,
+}
+
+/// What only a `Div` has.
+#[derive(Default)]
+struct Extras {
+    /// The node of the tooltip with its level.
+    tooltip: Option<(NodeId, usize)>,
+    /// A popup in the element needs to know where the element is.
+    is_measured: bool,
 }
 
 struct Built {
@@ -277,6 +361,28 @@ impl<S: EventSink> Builder<'_, S> {
         }
     }
 
+    fn is_copy(&self) -> bool {
+        self.purpose != Purpose::Window
+    }
+
+    /// Sets the base style of a node for this frame.
+    fn refine_base(&mut self, style: &mut StyleRefinement, id: NodeId, frame: &Frame) {
+        refine(style, &self.handles.motions.style(id, frame));
+        if let Purpose::Copy { root, size } = self.purpose
+            && root == id
+        {
+            // The copy is not in the layout of the parent, which can give an element its size.
+            let size = size.map(|length| Some(gpui::Length::from(length)));
+            style.size = gpui::SizeRefinement {
+                width: size.width,
+                height: size.height,
+            };
+            style.min_size = style.size.clone();
+            style.max_size = style.size.clone();
+            style.margin = gpui::EdgesRefinement::default();
+        }
+    }
+
     /// `is_layer` means that the element shows over the other elements, so the mouse must not reach what is
     /// below it.
     fn div(
@@ -289,13 +395,14 @@ impl<S: EventSink> Builder<'_, S> {
     ) -> Built {
         let frame = &node.frame;
         let mut element = div();
-        refine(element.style(), &self.handles.motions.style(id, frame));
+        self.refine_base(element.style(), id, frame);
         let mut has_state = frame.has_state;
         let mut has_popup = false;
         let mut tooltip = None;
         for &child in &node.children {
             let layer = self.tree.layer(child);
             let built = match layer.placement() {
+                Some(_) if self.is_copy() => None,
                 Some(placement) => {
                     has_popup = true;
                     self.popup(child, id, placement, level + 1)
@@ -327,16 +434,11 @@ impl<S: EventSink> Builder<'_, S> {
                 });
             }
         }
-        let mut built = self.finish_with(element, id, frame, has_state, tooltip);
-        if has_popup {
-            built.element = Measured {
-                sink: self.sink.clone(),
-                id,
-                element: built.element,
-            }
-            .into_any_element();
-        }
-        built
+        let extras = Extras {
+            tooltip,
+            is_measured: has_popup,
+        };
+        self.finish_with(element, id, frame, has_state, extras)
     }
 
     /// A popup or a menu, as a child of the element that it belongs to.
@@ -380,27 +482,36 @@ impl<S: EventSink> Builder<'_, S> {
     where
         E: InteractiveElement + Styled + Element,
     {
-        self.finish_with(element, id, frame, has_state, None)
+        self.finish_with(element, id, frame, has_state, Extras::default())
     }
 
-    /// `tooltip` is the node of the tooltip with its level.
     fn finish_with<E>(
         &mut self,
         mut element: E,
         id: NodeId,
         frame: &Frame,
         has_state: bool,
-        tooltip: Option<(NodeId, usize)>,
+        extras: Extras,
     ) -> Built
     where
         E: InteractiveElement + Styled + Element,
     {
+        if self.is_copy() {
+            return Built {
+                element: element.into_any_element(),
+                has_state: false,
+            };
+        }
         listen(&mut element, id, frame.listeners, self.sink);
+        drag::accept_drops(&mut element, id, frame, self.sink);
+        if !frame.drops.is_empty() && !frame.styles.drag_over.is_empty() {
+            element = element.drag_over(drag::drag_over_style(self.sink, id, frame));
+        }
         // Only a build with `test-support` keeps the selector.
         let element = element.debug_selector(|| debug_selector(id));
         let element = if has_state {
             let mut element = self.with_state(element.id(element_id(id)), id, frame);
-            if let Some((id, level)) = tooltip.filter(|_| !self.is_covered) {
+            if let Some((id, level)) = extras.tooltip.filter(|_| !self.is_covered) {
                 let sink = self.sink.clone();
                 element = element.tooltip(move |_window, cx| {
                     let sink = sink.clone();
@@ -410,6 +521,12 @@ impl<S: EventSink> Builder<'_, S> {
             element.into_any_element()
         } else {
             element.into_any_element()
+        };
+        let element = if extras.is_measured || frame.drag.is_some() || !frame.drops.is_empty() {
+            let sink = self.sink.clone();
+            Measured { sink, id, element }.into_any_element()
+        } else {
+            element
         };
         Built { element, has_state }
     }
@@ -444,13 +561,10 @@ impl<S: EventSink> Builder<'_, S> {
             ImageColors::Original => false,
             ImageColors::Grayscale => true,
         });
-        refine(
-            element.style(),
-            &self.handles.motions.style(id, &node.frame),
-        );
+        self.refine_base(element.style(), id, &node.frame);
         let mut built = self.finish(element, id, &node.frame, node.frame.has_state);
         // An image has no children, so the invisible element goes around it.
-        if let Some(scrollers) = self.handles.take_reveal(id) {
+        if let Some(scrollers) = self.take_reveal(id) {
             let element = built.element;
             built.element = Revealed { element, scrollers }.into_any_element();
         }
@@ -485,10 +599,7 @@ impl<S: EventSink> Builder<'_, S> {
             )
         });
         let mut element = div();
-        refine(
-            element.style(),
-            &self.handles.motions.style(id, &node.frame),
-        );
+        self.refine_base(element.style(), id, &node.frame);
         let element = element
             .children(shape)
             .children(self.reveal_element(id, &node.frame));
@@ -498,12 +609,9 @@ impl<S: EventSink> Builder<'_, S> {
     /// A canvas has no size of its own, so the app must give one.
     fn canvas(&mut self, id: NodeId, node: &CanvasNode) -> Built {
         let mut element = div();
-        refine(
-            element.style(),
-            &self.handles.motions.style(id, &node.frame),
-        );
+        self.refine_base(element.style(), id, &node.frame);
         let element = element
-            .child(drawing_element(self.sink.clone(), id))
+            .child(drawing_element(self.sink.clone(), id, self.is_copy()))
             .children(self.reveal_element(id, &node.frame));
         self.finish(element, id, &node.frame, node.frame.has_state)
     }
@@ -511,6 +619,17 @@ impl<S: EventSink> Builder<'_, S> {
     /// GPUI gives no width to a field in a row by itself, so the app must give one.
     fn text_field(&mut self, id: NodeId, node: &TextFieldNode) -> Built {
         let frame = &node.frame;
+        if self.is_copy() {
+            let text = (self.sink).with_field(id, |field| text_field::drawn_text(field.editor()));
+            let text = text.filter(|text| !text.is_empty());
+            let text = text.unwrap_or_else(|| node.placeholder.clone());
+            #[cfg(any(test, feature = "drawn-texts"))]
+            self.drawn.texts.push(text.clone());
+            let mut element = div();
+            self.refine_base(element.style(), id, frame);
+            let element = element.child(text);
+            return self.finish(element, id, frame, false);
+        }
         let focus = frame
             .is_focusable()
             .then(|| self.handles.focus(id, frame.focusability, self.cx));
@@ -525,7 +644,7 @@ impl<S: EventSink> Builder<'_, S> {
                 .unwrap_or_else(|| node.placeholder.clone()),
         );
         let mut element = div().cursor_text();
-        refine(element.style(), &self.handles.motions.style(id, frame));
+        self.refine_base(element.style(), id, frame);
         let sink = self.sink.clone();
         let keys = self.sink.clone();
         let element = element
@@ -549,11 +668,11 @@ impl<S: EventSink> Builder<'_, S> {
     /// The rows come during the draw, because only GPUI knows the view.
     fn virtual_list(&mut self, id: NodeId, node: &ListNode, level: usize) -> Built {
         let mut element = div();
-        refine(
-            element.style(),
-            &self.handles.motions.style(id, &node.frame),
-        );
+        self.refine_base(element.style(), id, &node.frame);
         element.style().overflow.y = Some(gpui::Overflow::Scroll);
+        if self.is_copy() {
+            return self.finish(element, id, &node.frame, false);
+        }
         let element = element
             .child(RowsElement {
                 sink: self.sink.clone(),
@@ -566,10 +685,18 @@ impl<S: EventSink> Builder<'_, S> {
         self.finish(element, id, &node.frame, node.frame.has_state)
     }
 
+    fn take_reveal(&mut self, id: NodeId) -> Option<Vec<Scroller>> {
+        if self.is_copy() {
+            None
+        } else {
+            self.handles.take_reveal(id)
+        }
+    }
+
     /// An invisible child with the size of the node. GPUI tells it where it is, and it then scrolls
     /// the node into view. The next frame shows the result.
     fn reveal_element(&mut self, id: NodeId, frame: &Frame) -> Option<AnyElement> {
-        let scrollers = self.handles.take_reveal(id)?;
+        let scrollers = self.take_reveal(id)?;
         let border = focused_border(frame);
         let element = canvas(
             move |bounds, window, cx| {
@@ -623,6 +750,7 @@ impl<S: EventSink> Builder<'_, S> {
                 sink.emit(Event::Hover { node: id, event }, window, cx);
             });
         }
+        element = drag::drag(element, id, node, self.sink);
         if node.scrolls() {
             element = element.track_scroll(&self.handles.scroll(id));
         }
@@ -810,14 +938,14 @@ fn lines(value: f32) -> Lines {
         .expect("0 is a finite number")
 }
 
-fn position(point: Point<gpui::Pixels>) -> Position {
+pub(crate) fn position(point: Point<gpui::Pixels>) -> Position {
     Position {
         x: pixels(point.x),
         y: pixels(point.y),
     }
 }
 
-fn modifiers(modifiers: gpui::Modifiers) -> Modifiers {
+pub(crate) fn modifiers(modifiers: gpui::Modifiers) -> Modifiers {
     Modifiers {
         control: modifiers.control,
         alt: modifiers.alt,
@@ -938,7 +1066,7 @@ fn refine(style: &mut StyleRefinement, properties: &StyleTable) {
     }
 }
 
-fn refined(mut style: StyleRefinement, properties: &StyleTable) -> StyleRefinement {
+pub(crate) fn refined(mut style: StyleRefinement, properties: &StyleTable) -> StyleRefinement {
     refine(&mut style, properties);
     style
 }

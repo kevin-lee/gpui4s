@@ -163,7 +163,7 @@ object Style {
 }
 
 /** The styles of an element for its states. When more than one state is true, the later one of this order wins for each
-  * property, as in GPUI: `base`, `inFocus`, `focus`, `focusVisible`, `hover`, `active`.
+  * property, as in GPUI: `base`, `inFocus`, `focus`, `focusVisible`, `hover`, `dragOver`, `active`.
   *
   * @param base   always
   * @param hover  while the mouse is over the element
@@ -171,6 +171,7 @@ object Style {
   * @param inFocus while the element has the focus, or is inside an element that has it
   * @param focus while the element has the focus
   * @param focusVisible while the element has the focus and the last input came from the keyboard
+  * @param dragOver while a person drags something over the element that it accepts
   * @param presentation what is not a style, for example that the element is a popup. It is the same for all states
   */
 final case class StateStyles(
@@ -180,12 +181,14 @@ final case class StateStyles(
   inFocus: Style,
   focus: Style,
   focusVisible: Style,
+  dragOver: Style,
   presentation: Presentation,
 ) derives Eq,
       Show
 object StateStyles {
   val empty: StateStyles =
     StateStyles(
+      Style.empty,
       Style.empty,
       Style.empty,
       Style.empty,

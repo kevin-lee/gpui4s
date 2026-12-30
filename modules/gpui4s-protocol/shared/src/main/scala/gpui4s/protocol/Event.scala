@@ -61,6 +61,9 @@ enum Event derives Eq, Show {
     */
   case RowsNeeded(node: NodeId, first: RowIndex, count: RowCount, keep: List[NodeId])
 
+  /** A person dropped the node `source` on the node `target`, which accepts it. `bounds` is the place of `target`. */
+  case Dropped(target: NodeId, source: NodeId, position: Position, bounds: Bounds, modifiers: Set[ModifierKey])
+
   /** A canvas has this size in the frame that the backend draws now, and it needs a drawing for it. The runtime answers as
     * for `RowsNeeded`.
     */

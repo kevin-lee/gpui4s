@@ -16,6 +16,7 @@
 
 mod actions;
 pub mod app;
+mod drag;
 mod drawing;
 mod editor;
 pub mod element;

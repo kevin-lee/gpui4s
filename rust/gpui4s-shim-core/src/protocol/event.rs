@@ -235,6 +235,18 @@ pub enum Event {
     Dismissed {
         node: NodeId,
     },
+    /// A person dropped the node `source` on the node `target`, which accepts it.
+    Dropped {
+        target: NodeId,
+        source: NodeId,
+        /// Where the mouse is.
+        position: Position,
+        /// The place of the top left corner of `target`, and its size.
+        origin: Position,
+        width: Pixels,
+        height: Pixels,
+        modifiers: Modifiers,
+    },
     /// A canvas has this size in the frame that GPUI draws now, and it needs a drawing for it. Scala
     /// answers as for `RowsNeeded`.
     CanvasResized {
@@ -282,6 +294,7 @@ pub(super) mod code {
     pub const ROWS_NEEDED: u16 = 0x000c;
     pub const ACTION_CALLED: u16 = 0x000d;
     pub const DISMISSED: u16 = 0x000e;
+    pub const DROPPED: u16 = 0x000f;
     pub const CANVAS_RESIZED: u16 = 0x0010;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
@@ -380,6 +393,7 @@ impl Event {
             Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
+            | Event::Dropped { .. }
             | Event::CanvasResized { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
@@ -501,6 +515,23 @@ impl Event {
             Event::Dismissed { node } => {
                 writer.message(code::DISMISSED, |payload| node.write(payload));
             }
+            Event::Dropped {
+                target,
+                source,
+                position,
+                origin,
+                width,
+                height,
+                modifiers,
+            } => writer.message(code::DROPPED, |payload| {
+                target.write(payload);
+                source.write(payload);
+                position.write(payload);
+                origin.write(payload);
+                width.write(payload);
+                height.write(payload);
+                payload.u8(modifiers.mask());
+            }),
             Event::CanvasResized {
                 node,
                 width,

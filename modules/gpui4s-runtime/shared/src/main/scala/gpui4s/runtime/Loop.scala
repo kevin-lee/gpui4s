@@ -333,6 +333,8 @@ private[gpui4s] object Loop {
       handleNodeEvent(program, tree, progress, node, ())(_.actions.get(action).map(msg => _ => msg.some))
     case Event.Dismissed(node) =>
       handleNodeEvent(program, tree, progress, node, ())(_.dismiss.map(msg => _ => msg.some))
+    case Event.Dropped(target, source, position, bounds, modifiers) =>
+      drop(program, tree, progress, target, source, DropEvent(position, bounds, modifiers))
     // It is a request, and `answer` handles it.
     case Event.CanvasResized(node, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.RowsNeeded(node, _, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
@@ -363,6 +365,30 @@ private[gpui4s] object Loop {
     case Event.StartFailed(failure) =>
       fail(progress.copy(phase = Phase.Ended(EndReason.StartFailed(failure))), RuntimeError.StartFailed(failure))
   }
+
+  /** The backend knows only the name of a kind, so the runtime also compares the kinds. */
+  private def drop[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    tree: RenderedTree[Msg],
+    progress: Progress[F, Model, Msg],
+    target: NodeId,
+    source: NodeId,
+    event: DropEvent,
+  ): Progress[F, Model, Msg] =
+    tree.handlers(source).flatMap(_.drag) match {
+      case Some(dragged) =>
+        val hasOtherKind = tree.handlers(target).exists { handlers =>
+          handlers.drops.exists(_.dragType.name === dragged.dragType.name) &&
+          !handlers.drops.exists(_.dragType.isSame(dragged.dragType))
+        }
+        if (hasOtherKind)
+          fail(progress, RuntimeError.DragTypesDiffer(dragged.dragType.name))
+        else
+          handleNodeEvent(program, tree, progress, target, event) { handlers =>
+            handlers.drops.find(_.dragType.isSame(dragged.dragType)).map(handler => handler.accept(dragged, _).flatten)
+          }
+      case None => fail(progress, RuntimeError.HandlerNotFound(source))
+    }
 
   private def handleNodeEvent[F[*], Model, Msg, E](
     program: Program[F, Model, Msg],

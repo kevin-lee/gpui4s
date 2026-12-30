@@ -172,6 +172,16 @@ object EventCodec {
         payload.u32(count.value)
         payload.list(keep)(id => payload.u64(id.value))
       }
+    case Event.Dropped(target, source, position, Bounds(origin, width, height), modifiers) =>
+      writer.message(EventCode.Dropped.code) { payload =>
+        payload.u64(target.value)
+        payload.u64(source.value)
+        StyleCodec.writePosition(payload, position)
+        StyleCodec.writePosition(payload, origin)
+        payload.f32(width.value)
+        payload.f32(height.value)
+        writeModifiers(payload, modifiers)
+      }
     case Event.CanvasResized(node, width, height) =>
       writer.message(EventCode.CanvasResized.code) { payload =>
         payload.u64(node.value)
@@ -359,6 +369,16 @@ object EventCodec {
         count <- Decoder.nonNegativeInt(NumberKind.RowCount)(RowCount.from)
         keep  <- Decoder.list(8)(nodeId)
       } yield Event.RowsNeeded(node, first, count, keep)
+    case EventCode.Dropped =>
+      for {
+        target    <- nodeId
+        source    <- nodeId
+        position  <- StyleCodec.position
+        origin    <- StyleCodec.position
+        width     <- StyleCodec.pixels
+        height    <- StyleCodec.pixels
+        modifiers <- modifiers
+      } yield Event.Dropped(target, source, position, Bounds(origin, width, height), modifiers)
     case EventCode.CanvasResized =>
       for {
         node   <- nodeId

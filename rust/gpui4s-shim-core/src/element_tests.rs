@@ -252,8 +252,33 @@ impl EventSink for NoSink {
 
     fn emit(&self, _event: Event, _window: &Window, _cx: &mut App) {}
 
-    fn drawing(&self, _id: NodeId, _size: Size<gpui::Pixels>, _cx: &mut App) -> Drawing {
+    fn drawing(&self, _id: NodeId, _size: Option<Size<gpui::Pixels>>, _cx: &mut App) -> Drawing {
         Drawing::default()
+    }
+
+    fn drag_started(
+        &self,
+        _dragged: &Dragged,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Size<gpui::Pixels> {
+        Size::default()
+    }
+
+    fn accepts(&self, _target: NodeId, _dragged: &Dragged) -> bool {
+        false
+    }
+
+    fn dropped(&self, _target: NodeId, _up: &MouseUpEvent, _window: &mut Window, _cx: &mut App) {}
+
+    fn dragged_copy(
+        &self,
+        _id: NodeId,
+        _size: Size<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        None
     }
 
     fn with_handles<A>(

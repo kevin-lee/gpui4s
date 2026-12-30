@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::rc::Rc;
 
 use crate::drawing::Drawing;
 use crate::protocol::{
@@ -199,6 +200,7 @@ pub struct StateStyles {
     pub in_focus: StyleTable,
     pub focus: StyleTable,
     pub focus_visible: StyleTable,
+    pub drag_over: StyleTable,
 }
 
 impl StateStyles {
@@ -210,6 +212,7 @@ impl StateStyles {
             StyleState::InFocus => &mut self.in_focus,
             StyleState::Focus => &mut self.focus,
             StyleState::FocusVisible => &mut self.focus_visible,
+            StyleState::DragOver => &mut self.drag_over,
         }
     }
 
@@ -222,6 +225,7 @@ impl StateStyles {
             StyleState::InFocus => &self.in_focus,
             StyleState::Focus => &self.focus,
             StyleState::FocusVisible => &self.focus_visible,
+            StyleState::DragOver => &self.drag_over,
         }
     }
 
@@ -256,11 +260,15 @@ pub struct Frame {
     /// How a changed value of the base style moves. `None` means that it jumps.
     pub transition: Option<Transition>,
     pub animation: Option<Animation>,
+    /// The kind of thing that the node is when a person drags it. `None` means that nobody can drag it.
+    pub drag: Option<Rc<str>>,
+    /// The kinds of things that a person can drop on the node.
+    pub drops: Rc<[String]>,
     /// The node has a click listener, or had one before. It stays `true`, because GPUI ends a press
     /// only on an element that tracks clicks.
     pub tracks_clicks: bool,
     /// GPUI keeps state for the node, or did so before: a press, the mouse over it, a scroll offset,
-    /// or the focus. It stays `true`, so the state is still there when the node needs it again.
+    /// the focus, or the start of a drag. It stays `true`, so the state is still there when the node needs it again.
     pub has_state: bool,
     /// The node scrolls up and down with every style. Only a virtual list does.
     pub always_scrolls: bool,
@@ -292,7 +300,8 @@ impl Frame {
             || !self.styles.hover.is_empty()
             || !self.styles.active.is_empty()
             || self.scrolls()
-            || self.is_focusable();
+            || self.is_focusable()
+            || self.drag.is_some();
     }
 }
 
@@ -951,6 +960,13 @@ impl RetainedTree {
                 self.frame_mut(id, saved)?.animation = animation;
                 changes.redraw = true;
             }
+            Command::SetDragDrop { id, drag, drops } => {
+                let frame = self.frame_mut(id, saved)?;
+                frame.drag = drag.map(Rc::from);
+                frame.drops = drops.into();
+                frame.update_state();
+                changes.redraw = true;
+            }
             Command::SetDrawing { id, paints } => {
                 if !matches!(self.existing(id)?, Node::Canvas(_)) {
                     return Err(TreeError::WrongKind {
@@ -1176,7 +1192,7 @@ impl RetainedTree {
     /// that is gone. A node has a command for the style of a state, except for the base, only when
     /// that style has a property. It has a command for the focusability only when it can have the
     /// focus, one for its actions only when it handles some, one for its drawing only when that is not empty, one for its layer only when it is not in the
-    /// layout, one for its transition and one for its animation only when it has them, and one for the style of its image only when that is not the default.
+    /// layout, one for its drag and drop, one for its transition and one for its animation only when it has them, and one for the style of its image only when that is not the default.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -1328,6 +1344,13 @@ impl RetainedTree {
                         layer: frame.layer,
                     }),
                 )
+                .chain((frame.drag.is_some() || !frame.drops.is_empty()).then(|| {
+                    Command::SetDragDrop {
+                        id,
+                        drag: frame.drag.as_deref().map(str::to_owned),
+                        drops: frame.drops.to_vec(),
+                    }
+                }))
                 .chain(frame.transition.map(|transition| Command::SetTransition {
                     id,
                     transition: Some(transition),

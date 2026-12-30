@@ -258,6 +258,13 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 animation.write(payload);
             });
         }
+        Command::SetDragDrop { id, drag, drops } => {
+            writer.message(command_code::SET_DRAG_DROP, |payload| {
+                id.write(payload);
+                drag.write(payload);
+                payload.list(drops);
+            });
+        }
         Command::SetDrawing { id, paints } => {
             writer.message(command_code::SET_DRAWING, |payload| {
                 id.write(payload);
@@ -492,6 +499,15 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         },
         event_code::DISMISSED => Event::Dismissed {
             node: NodeId::read(reader)?,
+        },
+        event_code::DROPPED => Event::Dropped {
+            target: NodeId::read(reader)?,
+            source: NodeId::read(reader)?,
+            position: Position::read(reader)?,
+            origin: Position::read(reader)?,
+            width: Pixels::read(reader)?,
+            height: Pixels::read(reader)?,
+            modifiers: read_modifiers(reader)?,
         },
         event_code::CANVAS_RESIZED => Event::CanvasResized {
             node: NodeId::read(reader)?,
