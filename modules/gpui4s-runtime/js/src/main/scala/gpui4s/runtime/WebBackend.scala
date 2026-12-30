@@ -25,10 +25,12 @@ final class WebBackend private[gpui4s] (shim: ShimWebFunctions) extends Backend 
   /** It returns before the window opens. The events `WindowOpened` and `StartFailed` tell what happened. */
   override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] = {
     // An exception that goes into the shim leaves GPUI in the middle of its work.
-    val onEvent: js.Function1[Uint8Array, Unit] =
+    val onEvent: js.Function1[Uint8Array, Unit]   =
       batch => WebBackend.catching("event")(callbacks.onEvent(WebBackend.fromUint8Array(batch)))
+    val onRequest: js.Function1[Uint8Array, Unit] =
+      request => WebBackend.catching("request")(callbacks.onRequest(WebBackend.fromUint8Array(request)))
     for {
-      _ <- result(shim.setCallbacks(onEvent))
+      _ <- result(shim.setCallbacks(onEvent, onRequest))
       _ <- result(shim.start(WebBackend.toUint8Array(config)))
     } yield wakes.set(WebBackend.Wakes.Idle(callbacks))
   }

@@ -31,6 +31,9 @@ pub(crate) struct Handles {
     scroll: HashMap<NodeId, ScrollHandle>,
     /// The node that the next frame scrolls into view.
     reveal: Option<NodeId>,
+    /// The node that this frame scrolls into view, with the containers around it that scroll. A row of a
+    /// virtual list takes it later than the other nodes.
+    revealed_now: Option<(NodeId, Vec<Scroller>)>,
 }
 
 impl Handles {
@@ -75,21 +78,28 @@ impl Handles {
         self.reveal = Some(id);
     }
 
-    /// The node that must come into view now, and the containers around it that scroll, the inner one
-    /// first. It gives each request one time.
-    pub fn take_reveal(&mut self, tree: &RetainedTree) -> Option<(NodeId, Vec<Scroller>)> {
-        let id = self.reveal.take()?;
-        let scrollers = tree
-            .ancestors(id)
+    /// Call it at the start of a frame. A request is for one frame.
+    pub fn start_frame(&mut self, tree: &RetainedTree) {
+        self.revealed_now = self.reveal.take().map(|id| (id, self.scrollers(tree, id)));
+    }
+
+    /// The containers around the node that scroll, the inner one first, when the node must come into
+    /// view in this frame. It gives them one time.
+    pub fn take_reveal(&mut self, id: NodeId) -> Option<Vec<Scroller>> {
+        let (_, scrollers) = self.revealed_now.take_if(|(node, _)| *node == id)?;
+        Some(scrollers)
+    }
+
+    fn scrollers(&mut self, tree: &RetainedTree, id: NodeId) -> Vec<Scroller> {
+        tree.ancestors(id)
             .filter_map(|ancestor| {
-                let styles = &tree.node(ancestor).and_then(Node::frame)?.styles;
-                styles.scrolls().then(|| Scroller {
+                let frame = tree.node(ancestor).and_then(Node::frame)?;
+                frame.scrolls().then(|| Scroller {
                     handle: self.scroll(ancestor),
-                    axes: styles.scroll_axes(),
+                    axes: frame.scroll_axes(),
                 })
             })
-            .collect();
-        Some((id, scrollers))
+            .collect()
     }
 
     /// Forgets the nodes that are gone. When GPUI has the last handle of the node with the focus, it

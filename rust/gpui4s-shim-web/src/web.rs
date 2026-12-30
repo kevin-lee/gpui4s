@@ -13,6 +13,13 @@ use wasm_bindgen::prelude::*;
 use crate::boundary::{Boundary, Status};
 use crate::platform::{self, Font, StartProblem};
 
+/// The functions that Scala gives to `setCallbacks`.
+#[derive(Clone)]
+struct Callbacks {
+    on_event: Function,
+    on_request: Function,
+}
+
 /// The app of the page.
 struct Running {
     shim: Rc<Shim>,
@@ -21,7 +28,7 @@ struct Running {
 }
 
 thread_local! {
-    static BOUNDARY: Boundary<Function> = const { Boundary::new() };
+    static BOUNDARY: Boundary<Callbacks> = const { Boundary::new() };
     static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -48,7 +55,7 @@ pub fn prepare() {
     }));
 }
 
-fn guard(body: impl FnOnce(&Boundary<Function>) -> Result<(), Status>) -> i32 {
+fn guard(body: impl FnOnce(&Boundary<Callbacks>) -> Result<(), Status>) -> i32 {
     // The browser has one thread, so the reference to the state is valid for the whole call. A
     // callback can call the shim again, because `Boundary` keeps no borrow during a call.
     BOUNDARY.with(|boundary| boundary.call(|| body(boundary)))
@@ -63,16 +70,25 @@ fn apply_to(shim: &Shim, batch: &[u8]) -> Result<(), Status> {
     Ok(())
 }
 
-fn new_shim(on_event: Function) -> Rc<Shim> {
+/// Gives a batch to a callback. The array is a copy, because the memory of the shim can move.
+fn call(callback: &Function, name: &str, batch: &[u8]) {
+    if let Err(error) = callback.call1(&JsValue::NULL, &Uint8Array::from(batch)) {
+        shim_core::warn(&format!(
+            "The {name} callback threw an exception: {error:?}"
+        ));
+    }
+}
+
+fn new_shim(callbacks: Callbacks) -> Rc<Shim> {
+    let Callbacks {
+        on_event,
+        on_request,
+    } = callbacks;
     Shim::new(
-        Rc::new(move |batch: &[u8]| {
-            // The array is a copy, because the memory of the shim can move.
-            if let Err(error) = on_event.call1(&JsValue::NULL, &Uint8Array::from(batch)) {
-                shim_core::warn(&format!("The event callback threw an exception: {error:?}"));
-            }
-        }),
+        Rc::new(move |batch: &[u8]| call(&on_event, "event", batch)),
         // Scala does not wake the shim here.
         Rc::new(|| {}),
+        Rc::new(move |request: &[u8]| call(&on_request, "request", request)),
         // The page owns the event loop, so there is no loop to end.
         Rc::new(|_cx| ask_before_unload(false)),
         // No other part of a browser can ask the app to end.
@@ -86,12 +102,21 @@ pub fn protocol_version() -> u32 {
     PROTOCOL_VERSION
 }
 
-/// Stores the callback for a batch of events. Call it before `start`.
+/// Stores the callback for a batch of events, and the one for a request that Scala must answer with
+/// `apply` before it returns. Call it before `start`.
 ///
-/// Returns the status of an invalid argument when `on_event` is not a function.
+/// Returns the status of an invalid argument when one of them is not a function.
 #[wasm_bindgen(js_name = setCallbacks)]
-pub fn set_callbacks(on_event: JsValue) -> i32 {
-    guard(|boundary| boundary.set_on_event(on_event.dyn_into::<Function>().ok()))
+pub fn set_callbacks(on_event: JsValue, on_request: JsValue) -> i32 {
+    let function = |value: JsValue| value.dyn_into::<Function>().ok();
+    guard(|boundary| {
+        boundary.set_callbacks(function(on_event).zip(function(on_request)).map(
+            |(on_event, on_request)| Callbacks {
+                on_event,
+                on_request,
+            },
+        ))
+    })
 }
 
 /// Starts GPUI with the first batch of commands, and returns at once. The window is a canvas that
@@ -102,7 +127,7 @@ pub fn set_callbacks(on_event: JsValue) -> i32 {
 #[wasm_bindgen]
 pub fn start(config: &[u8]) -> i32 {
     guard(|boundary| {
-        let shim = new_shim(boundary.on_event()?);
+        let shim = new_shim(boundary.callbacks()?);
         apply_to(&shim, config)?;
         boundary.mark_started();
         let gpui = platform::start(

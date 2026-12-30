@@ -1,9 +1,12 @@
 use super::error::{CodeKind, ProtocolError};
 use super::image::{ImageSource, ImageStyle};
-use super::number::{ChildIndex, ImageId, NodeId, Pixels, RequestId, TextRevision, WindowId};
+use super::number::{
+    ChildIndex, ImageId, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision, WindowId,
+};
 use super::reader::{Read, Reader, Result};
 use super::style::{
-    MIN_STYLE_PROPERTY_SIZE, StyleProperty, StylePropertyName, StyleState, coded_enum,
+    AbsoluteLength, MIN_STYLE_PROPERTY_SIZE, StyleProperty, StylePropertyName, StyleState,
+    coded_enum,
 };
 
 coded_enum! {
@@ -17,6 +20,8 @@ coded_enum! {
         Svg = 3,
         /// A field with one line of text that a person can change.
         TextField = 4,
+        /// A container that scrolls and has only the rows near its view.
+        VirtualList = 5,
     }
 }
 
@@ -234,6 +239,16 @@ pub enum Command {
         id: NodeId,
         text: String,
     },
+    /// Says which row each child of a virtual list is. A change of the children takes this away, so it
+    /// comes after them.
+    SetRows {
+        id: NodeId,
+        /// The number of rows of the whole list.
+        count: RowCount,
+        height: AbsoluteLength,
+        /// One index for each child, from the smallest to the largest.
+        indexes: Vec<RowIndex>,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -291,6 +306,7 @@ pub(super) mod code {
     pub const SET_IMAGE_STYLE: u16 = 0x0017;
     pub const SET_FIELD_TEXT: u16 = 0x0018;
     pub const SET_PLACEHOLDER: u16 = 0x0019;
+    pub const SET_ROWS: u16 = 0x001a;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -373,6 +389,12 @@ impl Command {
             code::SET_PLACEHOLDER => Command::SetPlaceholder {
                 id: NodeId::read(reader)?,
                 text: reader.string()?,
+            },
+            code::SET_ROWS => Command::SetRows {
+                id: NodeId::read(reader)?,
+                count: RowCount::read(reader)?,
+                height: AbsoluteLength::read(reader)?,
+                indexes: reader.list(4)?,
             },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,

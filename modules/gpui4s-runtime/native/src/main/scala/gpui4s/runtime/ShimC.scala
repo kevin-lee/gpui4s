@@ -20,9 +20,14 @@ private[gpui4s] object ShimC {
   @name("g4s_protocol_version")
   def protocolVersion(): CUnsignedInt = extern
 
-  /** Stores the callbacks of the calling thread. The batch of `onEvent` is valid only during the call. */
+  /** Stores the callbacks of the calling thread. The batch of `onEvent` and of `onRequest` is valid only during the call.
+    */
   @name("g4s_set_callbacks")
-  def setCallbacks(onEvent: CFuncPtr2[Ptr[Byte], CSize, Unit], onWake: CFuncPtr0[Unit]): CInt = extern
+  def setCallbacks(
+    onEvent: CFuncPtr2[Ptr[Byte], CSize, Unit],
+    onWake: CFuncPtr0[Unit],
+    onRequest: CFuncPtr2[Ptr[Byte], CSize, Unit],
+  ): CInt = extern
 
   /** Starts GPUI, and blocks until the app ends.
     *

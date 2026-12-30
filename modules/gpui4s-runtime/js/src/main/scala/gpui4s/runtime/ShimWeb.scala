@@ -26,8 +26,8 @@ private[gpui4s] object ShimWeb extends js.Object {
 
   def protocolVersion(): Int = js.native
 
-  /** Stores the callback. The array of `onEvent` is a copy, so Scala can keep it. */
-  def setCallbacks(onEvent: js.Function1[Uint8Array, Unit]): Int = js.native
+  /** Stores the callbacks. The array that they get is a copy, so Scala can keep it. */
+  def setCallbacks(onEvent: js.Function1[Uint8Array, Unit], onRequest: js.Function1[Uint8Array, Unit]): Int = js.native
 
   /** Starts GPUI with the first batch, and returns before the window opens. */
   def start(config: Uint8Array): Int = js.native
@@ -47,7 +47,7 @@ private[gpui4s] object ShimWeb extends js.Object {
   */
 private[gpui4s] trait ShimWebFunctions {
   def protocolVersion(): Int
-  def setCallbacks(onEvent: js.Function1[Uint8Array, Unit]): Int
+  def setCallbacks(onEvent: js.Function1[Uint8Array, Unit], onRequest: js.Function1[Uint8Array, Unit]): Int
   def start(config: Uint8Array): Int
   def applyBatch(batch: Uint8Array): Int
   def lastError(): String
@@ -55,10 +55,13 @@ private[gpui4s] trait ShimWebFunctions {
 private[gpui4s] object ShimWebFunctions {
 
   object OfShim extends ShimWebFunctions {
-    override def protocolVersion(): Int                                     = ShimWeb.protocolVersion()
-    override def setCallbacks(onEvent: js.Function1[Uint8Array, Unit]): Int = ShimWeb.setCallbacks(onEvent)
-    override def start(config: Uint8Array): Int                             = ShimWeb.start(config)
-    override def applyBatch(batch: Uint8Array): Int                         = ShimWeb.applyBatch(batch)
-    override def lastError(): String                                        = ShimWeb.lastError()
+    override def protocolVersion(): Int             = ShimWeb.protocolVersion()
+    override def setCallbacks(
+      onEvent: js.Function1[Uint8Array, Unit],
+      onRequest: js.Function1[Uint8Array, Unit],
+    ): Int                                          = ShimWeb.setCallbacks(onEvent, onRequest)
+    override def start(config: Uint8Array): Int     = ShimWeb.start(config)
+    override def applyBatch(batch: Uint8Array): Int = ShimWeb.applyBatch(batch)
+    override def lastError(): String                = ShimWeb.lastError()
   }
 }

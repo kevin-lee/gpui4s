@@ -1,7 +1,7 @@
 use gpui4s_shim_core::protocol::{
     AbsoluteLength, ChildIndex, Command, DefiniteLength, Event, EventKind, Length, Listeners,
-    NodeId, NodeKind, Pixels, StyleProperty, StyleState, WindowId, WindowOptions, decode_events,
-    encode_commands,
+    NodeId, NodeKind, Pixels, RowCount, RowIndex, StyleProperty, StyleState, WindowId,
+    WindowOptions, decode_events, encode_commands,
 };
 
 use objc2_app_kit::NSApplicationTerminateReply;
@@ -15,6 +15,7 @@ static RESULTS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    static REQUESTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
     /// The callback sends this batch for a click.
     static REPLY: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static REPLY_STATUS: Cell<i32> = const { Cell::new(-1) };
@@ -38,6 +39,40 @@ unsafe extern "C" fn on_wake() {
     if SHOWS_RESULTS.get() {
         let results = RESULTS.load(Ordering::SeqCst);
         WAKE_STATUS.set(apply(&set_text(&results.to_string())));
+    }
+}
+
+/// Records the request, and gives the list 1 its first row, as Scala does.
+unsafe extern "C" fn on_request(request: *const u8, len: usize) {
+    let bytes = unsafe { std::slice::from_raw_parts(request, len) };
+    let requests = decode_events(bytes).expect("a valid request").messages;
+    REQUESTS.with_borrow_mut(|all| all.extend(requests));
+    let row = [
+        Command::CreateNode {
+            id: NodeId(2),
+            kind: NodeKind::Text,
+        },
+        Command::SetText {
+            id: NodeId(2),
+            text: "a row".to_owned(),
+        },
+        Command::InsertChild {
+            parent: NodeId(1),
+            index: ChildIndex::new(0).expect("a valid index"),
+            child: NodeId(2),
+        },
+        one_row(vec![RowIndex::new(0).expect("a valid index")]),
+    ];
+    assert_eq!(apply(&encode_commands(&row)), G4S_OK);
+}
+
+/// The list 1 has one row of 20 pixels.
+fn one_row(indexes: Vec<RowIndex>) -> Command {
+    Command::SetRows {
+        id: NodeId(1),
+        count: RowCount::new(1).expect("a valid count"),
+        height: AbsoluteLength::InPixels(Pixels::new(20.0).expect("valid pixels")),
+        indexes,
     }
 }
 
@@ -124,7 +159,10 @@ const OPENED: Event = Event::WindowOpened { id: WindowId(1) };
 const CLOSED: Event = Event::WindowClosed { id: WindowId(1) };
 
 fn started() {
-    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
+    assert_eq!(
+        g4s_set_callbacks(Some(on_event), Some(on_wake), Some(on_request)),
+        G4S_OK
+    );
     assert_eq!(start(&button_app()), G4S_OK);
 }
 
@@ -162,13 +200,51 @@ fn guard_gives_the_status_of_the_body_or_of_a_panic() {
 }
 
 #[test]
+fn a_list_gets_its_rows_from_the_request_callback_during_the_draw() {
+    assert_eq!(
+        g4s_set_callbacks(Some(on_event), Some(on_wake), Some(on_request)),
+        G4S_OK
+    );
+    let config = [
+        Command::CreateNode {
+            id: NodeId(1),
+            kind: NodeKind::VirtualList,
+        },
+        one_row(Vec::new()),
+        Command::OpenWindow {
+            id: WindowId(1),
+            options: WindowOptions {
+                title: "list".to_owned(),
+                width: Pixels::new(300.0).expect("valid pixels"),
+                height: Pixels::new(200.0).expect("valid pixels"),
+            },
+            root_node: NodeId(1),
+        },
+    ];
+    assert_eq!(start(&encode_commands(&config)), G4S_OK);
+    assert_eq!(drawn_texts(), "a row");
+    let request = Event::RowsNeeded {
+        node: NodeId(1),
+        first: RowIndex::new(0).expect("a valid index"),
+        count: RowCount::new(1).expect("a valid count"),
+        keep: Vec::new(),
+    };
+    assert_eq!(REQUESTS.take(), [request]);
+    assert_eq!(g4s_test_end(), G4S_OK);
+}
+
+#[test]
 fn the_start_needs_the_callbacks() {
     assert_eq!(
-        g4s_set_callbacks(None, Some(on_wake)),
+        g4s_set_callbacks(None, Some(on_wake), Some(on_request)),
         G4S_ERR_INVALID_ARGUMENT
     );
     assert_eq!(
-        g4s_set_callbacks(Some(on_event), None),
+        g4s_set_callbacks(Some(on_event), None, Some(on_request)),
+        G4S_ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        g4s_set_callbacks(Some(on_event), Some(on_wake), None),
         G4S_ERR_INVALID_ARGUMENT
     );
     // `g4s_run` returns before it starts GPUI, so this test opens no window.
@@ -178,7 +254,10 @@ fn the_start_needs_the_callbacks() {
 
 #[test]
 fn a_null_pointer_is_valid_only_with_the_length_0() {
-    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
+    assert_eq!(
+        g4s_set_callbacks(Some(on_event), Some(on_wake), Some(on_request)),
+        G4S_OK
+    );
     let null = std::ptr::null();
 
     assert_eq!(unsafe { g4s_run(null, 1) }, G4S_ERR_INVALID_ARGUMENT);
@@ -189,7 +268,10 @@ fn a_null_pointer_is_valid_only_with_the_length_0() {
 
 #[test]
 fn a_config_that_is_not_valid_starts_nothing_and_gives_the_reason() {
-    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
+    assert_eq!(
+        g4s_set_callbacks(Some(on_event), Some(on_wake), Some(on_request)),
+        G4S_OK
+    );
 
     assert_eq!(run(&set_text("a")), G4S_ERR_BATCH_REJECTED);
 
@@ -203,7 +285,10 @@ fn g4s_run_on_a_thread_that_is_not_the_main_thread_returns_the_panic_status() {
     // GPUI panics with "Mac platform not created on main thread" before it opens a window.
     // The test makes its own thread, so that it never runs on the main thread.
     let statuses = std::thread::spawn(|| {
-        assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
+        assert_eq!(
+            g4s_set_callbacks(Some(on_event), Some(on_wake), Some(on_request)),
+            G4S_OK
+        );
         let first = run(&button_app());
         // The app does not run any more after a panic.
         assert_eq!(apply(&set_text("a")), G4S_ERR_NOT_RUNNING);
@@ -374,7 +459,10 @@ fn g4s_wake_before_the_start_and_after_the_end_does_nothing() {
 
 #[test]
 fn g4s_wake_reaches_an_app_only_while_it_runs() {
-    assert_eq!(g4s_set_callbacks(Some(on_event), Some(on_wake)), G4S_OK);
+    assert_eq!(
+        g4s_set_callbacks(Some(on_event), Some(on_wake), Some(on_request)),
+        G4S_OK
+    );
     let shim = new_shim(&button_app(), Rc::new(|_cx| {}), Rc::new(|_ends| {}))
         .expect("a valid first batch");
     let is_registered = || {

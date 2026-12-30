@@ -106,11 +106,15 @@ finite_number!(
     |_| true
 );
 
+impl Pixels {
+    pub const ZERO: Self = Self(0.0);
+}
+
 /// Makes a type for the numbers from 0 to `i32::MAX`, which a Scala `Int` can have too.
 macro_rules! non_negative_int {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
         pub struct $name(u32);
 
         impl $name {
@@ -149,4 +153,12 @@ non_negative_int!(
 non_negative_int!(
     /// The number of clicks that follow each other. A double click has 2.
     ClickCount
+);
+non_negative_int!(
+    /// The place of a row in a virtual list. The first row has 0.
+    RowIndex
+);
+non_negative_int!(
+    /// A number of rows of a virtual list.
+    RowCount
 );

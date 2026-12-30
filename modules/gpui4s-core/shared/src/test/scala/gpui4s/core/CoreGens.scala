@@ -345,6 +345,7 @@ object CoreGens {
         3 -> genImage,
         2 -> genTextField.map(field => field: Element[Int]),
         5 -> genDivWith(depth, siblingKeys),
+        1 -> genVirtualList(depth, siblingKeys),
         1 -> (for {
           element <- genElementWith(depth - 1, siblingKeys)
           n       <- Gen.int(Range.linear(1, 10))
@@ -427,6 +428,30 @@ object CoreGens {
     } yield key
 
   def genDiv(depth: Int): Gen[Element[Int]] = genDivWith(depth, SiblingKeys.Unique)
+
+  /** A list whose rows can be each element, also a list. */
+  @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
+  private def genVirtualList(depth: Int, siblingKeys: SiblingKeys): Gen[Element[Int]] =
+    for {
+      styles   <- genStateStyles
+      handlers <- genHandlers
+      focus    <- genFocusOptions
+      height   <- genAbsoluteLength
+      rows     <- Gen.list(
+                    for {
+                      key     <- genKey
+                      element <- genElementWith(depth - 1, siblingKeys)
+                    } yield (key, element),
+                    Range.linear(0, 5),
+                  )
+    } yield {
+      val items = siblingKeys match {
+        case SiblingKeys.Unique => rows.distinctBy { case (key, _) => key }
+        case SiblingKeys.CanRepeat => rows
+      }
+      val list  = virtualList(items.toVector, height) { case (key, _) => key } { case (_, element) => element }
+      new Element.VirtualList(styles, handlers, focus, list.rowHeight, list.rows)
+    }
 
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
   private def genDivWith(depth: Int, siblingKeys: SiblingKeys): Gen[Element[Int]] =

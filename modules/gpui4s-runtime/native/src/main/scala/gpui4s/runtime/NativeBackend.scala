@@ -20,7 +20,8 @@ final class NativeBackend private[gpui4s] (run: (Ptr[Byte], CSize) => CInt) exte
   override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] = {
     NativeBackend.setCallbacks(callbacks)
     for {
-      _ <- NativeBackend.result(ShimC.setCallbacks(NativeBackend.onEvent, NativeBackend.onWake))
+      _ <-
+        NativeBackend.result(ShimC.setCallbacks(NativeBackend.onEvent, NativeBackend.onWake, NativeBackend.onRequest))
       _ <- NativeBackend.result(NativeBackend.withBytes(config)(run))
     } yield ()
   }
@@ -35,7 +36,7 @@ object NativeBackend {
   /** Opens real windows. `start` must run on the main thread of the process. */
   val desktop: Backend = new NativeBackend(ShimC.run(_, _))
 
-  /** A `CFuncPtr` cannot capture a value, so [[onEvent]] and [[onWake]] find the callbacks here.
+  /** A `CFuncPtr` cannot capture a value, so the functions below find the callbacks here.
     * The shim calls them on the thread that started the app.
     */
   private val callbacksOfThread: ThreadLocal[Option[Backend.Callbacks]] =
@@ -48,10 +49,19 @@ object NativeBackend {
 
   private val onWake: CFuncPtr0[Unit] = CFuncPtr0.fromScalaFunction(() => handleWake())
 
+  private val onRequest: CFuncPtr2[Ptr[Byte], CSize, Unit] =
+    CFuncPtr2.fromScalaFunction((request: Ptr[Byte], len: CSize) => handleRequest(request, len))
+
   private def handle(batch: Ptr[Byte], len: CSize): Unit =
     catching("event") {
       val bytes = readBytes(batch, len)
       callbacksOfThread.get.foreach(_.onEvent(bytes))
+    }
+
+  private def handleRequest(request: Ptr[Byte], len: CSize): Unit =
+    catching("request") {
+      val bytes = readBytes(request, len)
+      callbacksOfThread.get.foreach(_.onRequest(bytes))
     }
 
   private def handleWake(): Unit = catching("wake")(callbacksOfThread.get.foreach(_.onWake()))

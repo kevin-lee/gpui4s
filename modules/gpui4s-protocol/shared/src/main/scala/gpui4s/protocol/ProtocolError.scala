@@ -45,6 +45,8 @@ enum NumberKind derives Eq, Show {
   case Lines
   case ChildIndex
   case ClickCount
+  case RowIndex
+  case RowCount
 }
 
 /** Why a decoder could not read a batch. A `position` is the number of bytes before the wrong part.

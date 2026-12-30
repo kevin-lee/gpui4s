@@ -98,25 +98,45 @@ object NativeBackendSpec extends Properties {
     )
   }
 
-  private def textsOf[Msg](element: Element[Msg]): List[String] =
-    TreeShape.ofView(element).nodes.collect {
+  private def textsOf(shape: TreeShape): List[String] =
+    shape.nodes.collect {
       case TreeShape.Node(_, TreeShape.Content.Text(content)) => content
       // The window has one line for it.
       case TreeShape.Node(_, TreeShape.Content.TextField(_, _, _, text, placeholder)) =>
         if (text.isEmpty) placeholder else text.replace('\n', ' ')
     }
 
-  /** The button on top of each random element shows the next one. */
+  /** The shape without the virtual lists. */
+  private def withoutLists(shape: TreeShape): TreeShape = {
+    val (_, nodes) = shape.nodes.foldLeft((none[Int], List.empty[TreeShape.Node])) {
+      // Below a list.
+      case ((Some(list), nodes), node) if node.depth > list => (list.some, nodes)
+      case ((_, nodes), node) =>
+        node.content match {
+          case TreeShape.Content.VirtualList(_, _, _, _, _, _) => (node.depth.some, nodes)
+          case TreeShape.Content.Div(_, _, _) | TreeShape.Content.Text(_) | TreeShape.Content.Img(_, _, _, _, _) |
+               TreeShape.Content.Svg(_, _, _, _) | TreeShape.Content.TextField(_, _, _, _, _) =>
+            (none, node :: nodes)
+        }
+    }
+    TreeShape(nodes.reverse)
+  }
+
+  /** The button on top of each random element shows the next one.
+    *
+    * A list with random sizes can be outside the window, or can show some of its rows. So the window shows all texts
+    * outside of the lists, and in the lists only texts of the tree. `VirtualListHeadlessSpec` checks which rows show.
+    */
   def testRandomElements: Property =
     for {
       elements <- Gen.list(CoreGens.genElement(3), Range.linear(1, 5)).log("elements")
     } yield {
-      def view(index: Int): Element[Int]  =
+      def view(index: Int): Element[Int]        =
         div(
           button("next button").w(200.px).h(50.px).onClick(-1),
           elements.lift(index).getOrElse(text("end")).map(_ => 0),
         )
-      def shown(index: Int): List[String] = textsOf(view(index)).flatMap(_.split("\n")).filter(_.nonEmpty)
+      def lines(shape: TreeShape): List[String] = textsOf(shape).flatMap(_.split("\n")).filter(_.nonEmpty)
 
       runWithBrokenImages(
         Program[Id, Int, Int](
@@ -128,7 +148,18 @@ object NativeBackendSpec extends Properties {
       ) { app =>
         Result.all(
           (0 to elements.length).toList.flatMap { index =>
-            val shows = app.drawnTexts ==== shown(index)
+            val whole   = TreeShape.ofView(view(index))
+            val outside = lines(withoutLists(whole))
+            val drawn   = app.drawnTexts
+            val shows   =
+              if (outside === lines(whole)) drawn ==== outside
+              else
+                Result.all(
+                  List(
+                    outside.diff(drawn) ==== List.empty,
+                    drawn.diff(lines(app.shape.getOrElse(whole))) ==== List.empty,
+                  )
+                )
             List(shows, app.click("next button") ==== Right(()))
           }
         )
@@ -202,6 +233,7 @@ object NativeBackendSpec extends Properties {
       Backend.Callbacks(
         bytes => EventCodec.decode(bytes).foreach(_.messages.foreach(onEvent(backend))),
         onWake,
+        _ => (),
       ),
     )
     try test(backend, started)
@@ -278,7 +310,8 @@ object NativeBackendSpec extends Properties {
         case Event.MouseDown(_, _, _, _, _) | Event.MouseUp(_, _, _, _, _) | Event.MouseMove(_, _, _, _) |
              Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
              Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
-             Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) =>
+             Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
+             Event.RowsNeeded(_, _, _, _) =>
           ()
       },
     ) { (_, _) =>

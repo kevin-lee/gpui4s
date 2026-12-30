@@ -52,7 +52,10 @@ object Runtime {
         // On the desktop, `backend.start` returns when the app ends.
         runner.report(first.errors)
         val started =
-          backend.start(CommandCodec.encode(first.commands), Backend.Callbacks(runner.onEvent, () => runner.onWake()))
+          backend.start(
+            CommandCodec.encode(first.commands),
+            Backend.Callbacks(runner.onEvent, () => runner.onWake(), runner.onRequest),
+          )
         // The event `StartFailed` says more than the error of the backend, so it comes first.
         startResult(runner.phase).flatMap(_ => started.leftMap(StartError.BackendFailed(_)))
       }
@@ -95,6 +98,14 @@ object Runtime {
     }
 
     def onWake(): Unit = drain()
+
+    /** The backend draws a frame now, so no pass runs. The answer needs no pass, because it changes no model. */
+    def onRequest(bytes: Array[Byte]): Unit = {
+      val answer = Loop.answer(state.get, EventCodec.decode(bytes))
+      state.set(answer.state)
+      send(answer.commands)
+      report(answer.errors)
+    }
 
     private def put(inbound: Inbound[Msg]): Unit = {
       val _ = inbox.updateAndGet(_.enqueue(inbound))

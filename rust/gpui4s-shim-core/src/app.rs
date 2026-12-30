@@ -24,21 +24,26 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context, EntityId,
-    IntoElement, Keystroke, KeystrokeEvent, Modifiers, PromptButton, PromptLevel, Render,
+    AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context,
+    EntityId, IntoElement, Keystroke, KeystrokeEvent, Modifiers, PromptButton, PromptLevel, Render,
     TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 
 use crate::OnAppEnd;
-use crate::element::{EventSink, InputLayer, MAX_DRAWN_LEVELS, build_root};
+use crate::element::{
+    Drawn, EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_root, build_rows,
+};
 use crate::handles::Handles;
 use crate::images;
+use crate::list::needed_rows;
 use crate::protocol::{
-    ClipboardResult, Event, ImageId, NodeId, RequestId, StartFailure, WindowId, encode_events,
+    ClipboardResult, Event, ImageId, NodeId, RequestId, RowCount, RowIndex, StartFailure, WindowId,
+    encode_events,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::text_field::FieldInput;
@@ -48,6 +53,10 @@ use crate::wake::WakeSignal;
 
 /// The function that gets each batch of events. It must not panic.
 pub type OnEvent = Rc<dyn Fn(&[u8])>;
+
+/// The function that gets a request while GPUI draws, as a batch with one event. It must give the answer
+/// with [`Shim::apply`] before it returns, and it must not panic.
+pub type OnRequest = Rc<dyn Fn(&[u8])>;
 
 /// The function that the shim calls after another thread finished work. It must not panic.
 pub type OnWake = Rc<dyn Fn()>;
@@ -98,6 +107,10 @@ struct State {
     failure: Option<StartFailure>,
     /// The images that GPUI cannot show, and that Scala knows about.
     failed_images: HashSet<ImageId>,
+    /// Scala answers a request now. The frame that GPUI draws shows the answer.
+    answering: bool,
+    /// The children of each virtual list that must stay, as Scala knows them.
+    kept_rows: HashMap<NodeId, Vec<NodeId>>,
     #[cfg(any(test, feature = "drawn-texts"))]
     drawn_texts: Vec<String>,
     #[cfg(any(test, feature = "drawn-texts"))]
@@ -116,6 +129,7 @@ pub struct Shim {
     fields: RefCell<HashMap<NodeId, Field>>,
     on_event: OnEvent,
     on_wake: OnWake,
+    on_request: OnRequest,
     on_app_end: OnAppEnd,
     on_terminate_reply: OnTerminateReply,
     wake_signal: Arc<WakeSignal>,
@@ -127,6 +141,7 @@ impl Shim {
     pub fn new(
         on_event: OnEvent,
         on_wake: OnWake,
+        on_request: OnRequest,
         on_app_end: OnAppEnd,
         on_terminate_reply: OnTerminateReply,
     ) -> Rc<Self> {
@@ -135,6 +150,7 @@ impl Shim {
             fields: RefCell::default(),
             on_event,
             on_wake,
+            on_request,
             on_app_end,
             on_terminate_reply,
             wake_signal: Arc::new(WakeSignal::new()),
@@ -147,7 +163,7 @@ impl Shim {
     pub fn apply(&self, batch: &[u8]) -> Result<(), BatchError> {
         let mut state = self.state.borrow_mut();
         let changes = state.tree.apply_batch(batch)?;
-        state.redraw |= changes.redraw;
+        state.redraw |= changes.redraw && !state.answering;
         state.revision += u64::from(changes.redraw);
         state.tasks.extend(changes.tasks);
         let mut fields = self.fields.borrow_mut();
@@ -439,6 +455,60 @@ impl Shim {
         }
     }
 
+    /// Asks Scala for the rows that a virtual list needs in this frame, when the tree does not have them.
+    ///
+    /// GPUI draws now, and the shim holds no borrow of its state, so Scala can change the tree. `busy` has
+    /// the nodes whose row must stay because something happens in it now.
+    fn ask_for_rows(
+        self: &Rc<Self>,
+        list: NodeId,
+        visible: &Range<usize>,
+        busy: &[NodeId],
+        cx: &mut App,
+    ) {
+        let request = {
+            let state = self.state.borrow();
+            let Some(Node::VirtualList(node)) = state.tree.node(list) else {
+                return;
+            };
+            let fields = self.fields.borrow();
+            let used = (fields.iter())
+                .filter(|(_, field)| field.is_used)
+                .map(|(id, _)| id);
+            let used: HashSet<NodeId> = (used.chain(busy))
+                .filter_map(|id| state.tree.child_with(list, *id))
+                .collect();
+            let keep: Vec<NodeId> = (node.children.iter().copied())
+                .filter(|child| used.contains(child))
+                .collect();
+            let kept = state.kept_rows.get(&list).map_or(&[][..], Vec::as_slice);
+            needed_rows(node, visible, &keep, kept).map(|rows| (rows, keep))
+        };
+        let Some((rows, keep)) = request else { return };
+        {
+            let mut state = self.state.borrow_mut();
+            state.kept_rows.insert(list, keep.clone());
+            state.answering = true;
+        }
+        let event = Event::RowsNeeded {
+            node: list,
+            first: RowIndex::new(rows.start as u32).unwrap_or_default(),
+            count: RowCount::new(rows.len() as u32).unwrap_or_default(),
+            keep,
+        };
+        (self.on_request)(&encode_events(&[event]));
+        let has_tasks = {
+            let mut state = self.state.borrow_mut();
+            state.answering = false;
+            !state.tasks.is_empty()
+        };
+        if has_tasks {
+            // For example an image that no row shows any more. GPUI does no task during its draw.
+            let shim = self.clone();
+            cx.defer(move |cx| shim.after_callback(cx));
+        }
+    }
+
     fn has_question(&self) -> bool {
         self.state.borrow().tree.close_question().is_some()
     }
@@ -568,6 +638,7 @@ impl Shim {
                     shim,
                     window: id,
                     too_deep: false,
+                    has_deep_rows: false,
                     handles: Handles::default(),
                     drawn_revision: 0,
                     focus_after_question: None,
@@ -806,6 +877,8 @@ struct RootView {
     /// The last frame had nodes that are too deep. So each problem gives one message, not one for
     /// each frame.
     too_deep: bool,
+    /// The same for the rows of the virtual lists, for all frames.
+    has_deep_rows: bool,
     handles: Handles,
     /// The value of [`State::revision`] in the last frame.
     drawn_revision: u64,
@@ -850,6 +923,48 @@ impl RootView {
         if let Some(node) = self.focus_after_question.take() {
             self.focus(node, window, cx);
         }
+    }
+
+    fn warn_about_levels(&self) {
+        crate::warn(&format!(
+            "The window {} has elements with more than {MAX_DRAWN_LEVELS} levels. \
+             The deeper elements do not show.",
+            self.window.0 as i64
+        ));
+    }
+
+    /// Builds the rows of a virtual list during the draw.
+    fn rows(
+        &mut self,
+        list: NodeId,
+        visible: &Range<usize>,
+        busy: &[NodeId],
+        level: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(usize, AnyElement)> {
+        let shim = self.shim.clone();
+        let (rows, drawn) = {
+            let state = shim.state.borrow();
+            let handles = &mut self.handles;
+            let view = ListView {
+                list,
+                visible,
+                busy,
+                level,
+            };
+            let built = build_rows(&state.tree, &view, &shim, handles, cx);
+            self.subscribe(&state.tree, window, cx);
+            built
+        };
+        let Drawn { too_deep, .. } = drawn;
+        if too_deep && !self.has_deep_rows {
+            self.has_deep_rows = true;
+            self.warn_about_levels();
+        }
+        #[cfg(any(test, feature = "drawn-texts"))]
+        shim.state.borrow_mut().drawn_texts.extend(drawn.texts);
+        rows
     }
 
     fn subscribe(&mut self, tree: &RetainedTree, window: &mut Window, cx: &mut Context<Self>) {
@@ -905,9 +1020,9 @@ impl Render for RootView {
             .has_active_prompt()
             .then(|| InputLayer::new(window.viewport_size()));
         let shim = self.shim.clone();
+        let has_changed = shim.state.borrow().revision != self.drawn_revision;
         let (root, drawn) = {
             let state = shim.state.borrow();
-            let has_changed = state.revision != self.drawn_revision;
             self.drawn_revision = state.revision;
             if has_changed {
                 self.handles.retain(&state.tree);
@@ -923,11 +1038,7 @@ impl Render for RootView {
             built.unwrap_or_default()
         };
         if drawn.too_deep && !self.too_deep {
-            crate::warn(&format!(
-                "The window {} has elements with more than {MAX_DRAWN_LEVELS} levels. \
-                 The deeper elements do not show.",
-                self.window.0 as i64
-            ));
+            self.warn_about_levels();
         }
         self.too_deep = drawn.too_deep;
         #[cfg(any(test, feature = "drawn-texts"))]
@@ -937,6 +1048,10 @@ impl Render for RootView {
             // The images come later, when GPUI paints.
             state.drawn_images.clear();
             state.drawn_focus = self.handles.focused(window);
+        }
+        if has_changed {
+            let state = &mut *shim.state.borrow_mut();
+            (state.kept_rows).retain(|id, _| state.tree.node(*id).is_some());
         }
         root.unwrap_or_else(|| div().into_any_element())
     }
@@ -981,6 +1096,7 @@ impl EventSink for Rc<Shim> {
             | Event::MouseUp { .. }
             | Event::Hover { .. }
             | Event::TextChanged { .. }
+            | Event::RowsNeeded { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
@@ -988,6 +1104,29 @@ impl EventSink for Rc<Shim> {
             | Event::ImageFailed { .. }
             | Event::ClipboardRead { .. } => self.send(event, cx),
         }
+    }
+
+    fn rows(
+        &self,
+        list: NodeId,
+        visible: &Range<usize>,
+        level: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(usize, AnyElement)> {
+        let Some(Some(view)) = window.root::<RootView>() else {
+            return Vec::new();
+        };
+        // A field that lost the focus finishes the text of the Input Method Editor (IME) in its draw.
+        let busy: Vec<NodeId> = (self.fields.borrow().iter())
+            .filter(|(_, field)| field.editor().unfinished().is_some())
+            .map(|(id, _)| *id)
+            .chain(view.read(cx).handles.focused(window))
+            .collect();
+        self.ask_for_rows(list, visible, &busy, cx);
+        view.update(cx, |view, cx| {
+            view.rows(list, visible, &busy, level, window, cx)
+        })
     }
 
     fn image_drawn(&self, id: ImageId, result: Result<(), &str>, cx: &mut App) {

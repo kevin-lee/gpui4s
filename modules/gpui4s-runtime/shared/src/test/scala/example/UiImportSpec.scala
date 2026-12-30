@@ -20,6 +20,7 @@ object UiImportSpec extends Properties {
     example("a helper with the type Element.Div has the methods of a div", testDivType),
     example("a helper with the type Element.Img has the methods of an image", testImgType),
     example("a helper with the type Element.TextField has the methods of a text field", testTextFieldType),
+    example("a helper with the type Element.VirtualList has the methods of a list", testVirtualListType),
     example("a helper with the type Element.Svg has the methods of an svg", testSvgType),
   )
 
@@ -113,6 +114,7 @@ object UiImportSpec extends Properties {
           keyboard(model),
           images,
           textField("").placeholder("Name").onTextChanged(_.length),
+          virtualList(Vector(1, 2, 3), 20.px)(identity)(n => button(n.toString).onClick(n)).h(100.px).onFocus(1),
         )
     }
   }
@@ -120,9 +122,10 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 7
+      case Element.Div(_, _, _, children) => children.length ==== 8
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
-           Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
+           Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
+           Element.VirtualList(_, _, _, _, _) =>
         Result.failure
     }
   }
@@ -194,6 +197,14 @@ object UiImportSpec extends Properties {
         changed.handlers.textChanged.map(_("abc")) ==== Some(Some(3)),
       )
     )
+  }
+
+  private def rows: Element.VirtualList[Int] =
+    virtualList(Vector("a", "b"), 2.rems)(_.length)(name => text(name))
+
+  def testVirtualListType: Result = {
+    val changed: Element.VirtualList[Int] = rows.h(20.px).onFocus(3).tabIndex(0)
+    Result.all(List(changed.handlers.focus ==== Some(3), changed.rows.count ==== 2))
   }
 
   def testSvgType: Result = {

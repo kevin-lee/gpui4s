@@ -166,6 +166,45 @@ private[gpui4s] object Loop {
       }
   }
 
+  /** The answer to a request of the backend. It has no message and no effect, so the model stays the same. */
+  final case class Answer[Model, Msg](
+    state: LoopState[Model, Msg],
+    commands: List[Command],
+    errors: List[RuntimeError],
+  )
+
+  /** Answers a request that the backend sends while it draws a frame.
+    *
+    * It uses the rows of the last `view`. When a function of the app throws, the list keeps the rows that it has.
+    */
+  def answer[Model, Msg](
+    state: LoopState[Model, Msg],
+    request: Either[ProtocolError, Batch[Event]],
+  ): Answer[Model, Msg] = (state.phase, request) match {
+    case (Phase.Ended(_), _) => Answer(state, List.empty, List.empty)
+    case (Phase.Starting | Phase.Running, Left(error)) =>
+      Answer(state, List.empty, List(RuntimeError.EventsNotDecoded(error)))
+    case (Phase.Starting | Phase.Running, Right(Batch(events, _))) =>
+      events.foldLeft(Answer(state, List.empty, List.empty)) {
+        case (answer, Event.RowsNeeded(node, first, count, keep)) =>
+          // The sum of the 2 numbers can be larger than an `Int`.
+          val range    = Lists.RowRange(first.value, first.value + count.value.min(Int.MaxValue - first.value))
+          val answered = Either.catchNonFatal(RenderedTree.showRows(answer.state.tree, node, range, keep.toSet))
+          answered match {
+            case Right(Some(rendering)) =>
+              Answer(
+                answer.state.copy(tree = rendering.tree),
+                answer.commands ::: rendering.commands,
+                answer.errors ::: rendering.errors,
+              )
+            case Right(None) => answer.copy(errors = answer.errors ::: List(RuntimeError.HandlerNotFound(node)))
+            case Left(cause) =>
+              answer.copy(errors = answer.errors ::: List(RuntimeError.AppFailed(AppFunction.View, cause)))
+          }
+        case (answer, _) => answer
+      }
+  }
+
   /** If the tree still shows the model. */
   private enum Rendered {
     case Same
@@ -257,6 +296,8 @@ private[gpui4s] object Loop {
       } else {
         fail(progress, RuntimeError.HandlerNotFound(node))
       }
+    // It is a request, and `answer` handles it.
+    case Event.RowsNeeded(node, _, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.ClipboardRead(request, result) =>
       progress.requests.take(request) match {
         case Some((requests, toMsg)) =>

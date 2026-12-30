@@ -55,6 +55,8 @@ object RenderedTreeSpec extends Properties {
     @tailrec
     def go(waiting: List[Rendered[Any]], done: Map[NodeId, Shown]): Map[NodeId, Shown] = waiting match {
       case Nil => done
+      // The elements of this test have no list.
+      case Rendered.VirtualList(_, _, _, _) :: rest => go(rest, done)
       case Rendered.Memo(_, _, _, inner, _) :: rest => go(inner :: rest, done)
       case Rendered.Text(id, content) :: rest => go(rest, done.updated(id, Shown.Text(content)))
       case Rendered.Image(id, styles, handlers, focus, picture) :: rest =>

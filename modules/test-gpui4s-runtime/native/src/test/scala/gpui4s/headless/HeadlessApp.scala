@@ -4,7 +4,7 @@ import cats.syntax.all.*
 import gpui4s.core.{ImageSource, KeyPress}
 import gpui4s.protocol.{EventKind, ImageId, NodeId}
 import gpui4s.runtime.{BackendError, NativeBackend, StartError, UnsafeRun}
-import gpui4s.testkit.ReferenceNode
+import gpui4s.testkit.{ReferenceNode, TreeShape}
 import gpui4s.ui.AppEntry
 
 import java.nio.charset.StandardCharsets
@@ -53,6 +53,12 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
       .minByOption(_.value)
   }
 
+  /** The reference tree of the window. */
+  def shape: Option[TreeShape] = {
+    val tree = backend.referenceTree
+    tree.windows.values.headOption.flatMap(window => TreeShape.ofReference(tree, window.root))
+  }
+
   /** The node around this one. */
   def parentOf(node: NodeId): Option[NodeId] = backend.referenceTree.parents.get(node)
 
@@ -70,6 +76,25 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   /** Scrolls with the mouse over the node with this label. A negative `y` shows what is below. */
   def scroll(label: String, y: Float): Either[BackendError, Unit] = withNode(label)(ShimTestC.scroll(_, y))
+
+  def scrollNode(node: NodeId, y: Float): Either[BackendError, Unit] =
+    HeadlessBackend.result(ShimTestC.scroll(node.value, y))
+
+  /** The virtual lists, in the order of their IDs. */
+  def virtualLists: List[NodeId] = backend
+    .referenceTree
+    .nodes
+    .toList
+    .collect { case (id, ReferenceNode.VirtualList(_, _, _, _, _)) => id }
+    .sortBy(_.value)
+
+  /** The rows that a virtual list has now, also outside of the view. */
+  def rowNodes(list: NodeId): List[NodeId] = backend.referenceTree.nodes.get(list).toList.flatMap {
+    case ReferenceNode.VirtualList(_, _, _, children, _) => children.toList
+    case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
+         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+      List.empty
+  }
 
   /** Presses and releases a key, for example `enter` or `shift-tab`. */
   def key(key: String): Either[BackendError, Unit] = keyDown(key, KeyPress.New).flatMap(_ => keyUp(key))
@@ -134,6 +159,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
         nodes.get(id) match {
           case Some(ReferenceNode.Text(text)) => text.some
           case Some(ReferenceNode.Div(_, _, _, children)) => go(children.toList ::: rest)
+          case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => go(children.toList ::: rest)
           case Some(
                  ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
                  ReferenceNode.TextField(_, _, _, _, _)

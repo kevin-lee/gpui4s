@@ -98,6 +98,8 @@ object FixtureSpec extends Properties {
       Command.CreateNode(node(2), NodeKind.Text),
       Command.CreateNode(node(3), NodeKind.Img),
       Command.CreateNode(node(4), NodeKind.Svg),
+      Command.CreateNode(node(5), NodeKind.TextField),
+      Command.CreateNode(node(6), NodeKind.VirtualList),
     ),
     "remove-node"               -> List(Command.RemoveNode(node(3))),
     "insert-child"              -> List(Command.InsertChild(node(1), index(5), node(2))),
@@ -243,6 +245,10 @@ object FixtureSpec extends Properties {
       Command.SetFieldText(node(8), TextRevision(-1L), TextUpdate.Correct, ""),
     ),
     "set-placeholder"           -> List(Command.SetPlaceholder(node(8), "이름")),
+    "set-rows"                  -> List(
+      Command.SetRows(node(9), RowCount(100000), px(32f), List(0, 7, 99999).map(RowIndex.unsafeFrom)),
+      Command.SetRows(node(9), RowCount(0), rem(1.5f), List.empty),
+    ),
     "write-clipboard"           -> List(Command.WriteClipboard("é\n한글")),
     "read-clipboard"            -> List(Command.ReadClipboard(RequestId(-1L))),
     "open-window"               -> List(
@@ -345,6 +351,10 @@ object FixtureSpec extends Properties {
       Event.TextChanged(node(8), TextRevision(1L), "하"),
       Event.TextChanged(node(8), TextRevision(-1L), ""),
     ),
+    "rows-needed"      -> List(
+      Event.RowsNeeded(node(9), RowIndex(40), RowCount(25), List(node(12), node(-1))),
+      Event.RowsNeeded(node(9), RowIndex(0), RowCount(Int.MaxValue), List.empty),
+    ),
     "clipboard-read"   -> List(
       Right(None),
       Right(Some("é\n한글")),
@@ -374,7 +384,10 @@ object FixtureSpec extends Properties {
     "string-length-too-large"     -> ProtocolError.LengthTooLarge(MaxU32, 1, 26),
     "invalid-utf8"                -> ProtocolError.InvalidUtf8(30),
     "cut-off-utf8"                -> ProtocolError.InvalidUtf8(30),
-    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 5L, 26),
+    "row-count-too-large"         -> ProtocolError.NumberOutOfRange(NumberKind.RowCount, 26),
+    "row-index-too-large"         -> ProtocolError.NumberOutOfRange(NumberKind.RowIndex, 39),
+    "fraction-as-row-height"      -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 2L, 30),
+    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 6L, 26),
     "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 6L, 26),
     "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
     "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 43L, 31),

@@ -21,6 +21,7 @@ object ReferenceTreeSpec extends Properties {
     example("SetText, SetListeners and SetFocusability replace the earlier value", testReplace),
     example("images can have styles, listeners and the focus, and many nodes show 1 image", testImages),
     example("a text field keeps the last text and its placeholder", testTextField),
+    example("the rows of a list need one index for each child, in order", testRows),
     example("the window commands and Quit change the state", testWindows),
     example("a batch that does not decode, or has an unknown message, gives an error", testBatch),
     property("random commands give a tree or an error, and no exception", testRandom),
@@ -36,7 +37,7 @@ object ReferenceTreeSpec extends Properties {
 
   /** 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`) has no parent.
     * The window shows 1. 6 (`Img`) and 7 (`Svg`) have no parent and no image. The image 1 is a PNG, and the image 2 is an
-    * SVG. 8 (`TextField`) has no parent and no text.
+    * SVG. 8 (`TextField`) has no parent and no text. 9 (`VirtualList`) has no parent and no rows.
     */
   private val setup: List[Command] = List(
     Command.CreateNode(id(1L), NodeKind.Div),
@@ -47,6 +48,7 @@ object ReferenceTreeSpec extends Properties {
     Command.CreateNode(id(6L), NodeKind.Img),
     Command.CreateNode(id(7L), NodeKind.Svg),
     Command.CreateNode(id(8L), NodeKind.TextField),
+    Command.CreateNode(id(9L), NodeKind.VirtualList),
     Command.AddImage(ImageId(1L), png),
     Command.AddImage(ImageId(2L), svg),
     Command.InsertChild(id(1L), ChildIndex(0), id(2L)),
@@ -58,11 +60,20 @@ object ReferenceTreeSpec extends Properties {
   private def setFieldText(node: Long, text: String): Command =
     Command.SetFieldText(id(node), TextRevision(2L), TextUpdate.Replace, text)
 
+  private def setRows(node: Long, count: Int, indexes: Int*): Command =
+    Command.SetRows(
+      id(node),
+      RowCount.unsafeFrom(count),
+      AbsoluteLength.InPixels(20.px),
+      indexes.toList.map(RowIndex.unsafeFrom),
+    )
+
   private def after(commands: Command*): ReferenceTree.Applied[ReferenceTree] =
     ReferenceTree.empty.applyAll(setup ::: commands.toList)
 
   private def children(tree: ReferenceTree, id: NodeId): Vector[Long] = tree.nodes.get(id) match {
     case Some(ReferenceNode.Div(_, _, _, children)) => children.map(_.value)
+    case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => children.map(_.value)
     case Some(
            ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
            ReferenceNode.TextField(_, _, _, _, _)
@@ -126,8 +137,14 @@ object ReferenceTreeSpec extends Properties {
       setFieldText(1L, "a")                                    -> ReferenceError.WrongKind(id(1L), NodeKind.TextField),
       setFieldText(99L, "a")                                   -> ReferenceError.UnknownNode(unknown),
       Command.SetPlaceholder(id(3L), "a")                      -> ReferenceError.WrongKind(id(3L), NodeKind.TextField),
-      Command.CloseWindow(WindowId(2L))                        -> ReferenceError.UnknownWindow(WindowId(2L)),
-      Command.SetWindowTitle(WindowId(2L), "a")                -> ReferenceError.UnknownWindow(WindowId(2L)),
+      setRows(1L, 1)                            -> ReferenceError.WrongKind(id(1L), NodeKind.VirtualList),
+      setRows(99L, 1)                           -> ReferenceError.UnknownNode(unknown),
+      setRows(9L, 1, 0)                         -> ReferenceError.WrongRows(id(9L)),
+      Command.SetText(id(9L), "a")              -> ReferenceError.WrongKind(id(9L), NodeKind.Text),
+      Command.SetImage(id(9L), ImageId(1L))     -> ReferenceError.WrongKind(id(9L), NodeKind.Img),
+      Command.SetPlaceholder(id(9L), "a")       -> ReferenceError.WrongKind(id(9L), NodeKind.TextField),
+      Command.CloseWindow(WindowId(2L))         -> ReferenceError.UnknownWindow(WindowId(2L)),
+      Command.SetWindowTitle(WindowId(2L), "a") -> ReferenceError.UnknownWindow(WindowId(2L)),
     )
     Result.all(
       Result.assert(after().isRight).log("the setup is valid") ::
@@ -174,13 +191,13 @@ object ReferenceTreeSpec extends Properties {
     val removed  = after(Command.RemoveChild(id(1L), id(2L)), Command.RemoveNode(id(2L)))
     Result.all(
       List(
-        detached.map(tree => (children(tree, id(1L)), tree.nodes.size)) ==== Right((Vector(3L), 8)),
+        detached.map(tree => (children(tree, id(1L)), tree.nodes.size)) ==== Right((Vector(3L), 9)),
         after(
           Command.RemoveChild(id(1L), id(2L)),
           Command.InsertChild(id(5L), ChildIndex(0), id(2L)),
         ).map(children(_, id(5L))) ==== Right(Vector(2L)),
         removed.map(tree => (tree.nodes.keySet, tree.parents)) ====
-          Right((Set(id(1L), id(3L), id(5L), id(6L), id(7L), id(8L)), Map(id(3L) -> id(1L)))),
+          Right((Set(id(1L), id(3L), id(5L), id(6L), id(7L), id(8L), id(9L)), Map(id(3L) -> id(1L)))),
       )
     )
   }
@@ -189,7 +206,7 @@ object ReferenceTreeSpec extends Properties {
     case Some(ReferenceNode.Div(styles, _, _, _)) => styles.getOrElse(StyleState.Base, Map.empty).values.toSet
     case Some(
            ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-           ReferenceNode.TextField(_, _, _, _, _)
+           ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _)
          ) | None =>
       Set.empty
   }
@@ -222,7 +239,7 @@ object ReferenceTreeSpec extends Properties {
           styles.map { case (state, style) => state -> style.values.toSet }
         case Some(
                ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-               ReferenceNode.TextField(_, _, _, _, _)
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _)
              ) | None =>
           Map.empty
       }
@@ -259,9 +276,9 @@ object ReferenceTreeSpec extends Properties {
   def testImages: Result = {
     val style = ImageStyle(ObjectFit.Cover, ImageColors.Grayscale)
     val tree  = after(
-      Command.CreateNode(id(9L), NodeKind.Img),
+      Command.CreateNode(id(12L), NodeKind.Img),
       Command.SetImage(id(6L), ImageId(1L)),
-      Command.SetImage(id(9L), ImageId(1L)),
+      Command.SetImage(id(12L), ImageId(1L)),
       Command.SetImage(id(7L), ImageId(2L)),
       Command.SetImageStyle(id(6L), style),
       Command.SetListeners(id(6L), Set(EventKind.Click)),
@@ -273,7 +290,7 @@ object ReferenceTreeSpec extends Properties {
       List(
         tree.map(_.nodes.get(id(6L))) ====
           Right(Some(ReferenceNode.Img(Map.empty, Set(EventKind.Click), plain, Some(ImageId(1L)), style))),
-        tree.map(_.nodes.get(id(9L))) ====
+        tree.map(_.nodes.get(id(12L))) ====
           Right(Some(ReferenceNode.Img(Map.empty, Set.empty, plain, Some(ImageId(1L)), ImageStyle.default))),
         tree.map(_.nodes.get(id(7L))) ====
           Right(Some(ReferenceNode.Svg(Map.empty, Set.empty, Focusability.Focusable, Some(ImageId(2L))))),
@@ -284,7 +301,7 @@ object ReferenceTreeSpec extends Properties {
           .map(_.toCommands)
           .map(_.collect {
             case Command.SetImage(node, _) => node
-          }) ==== Right(List(id(6L), id(9L))),
+          }) ==== Right(List(id(6L), id(12L))),
       )
     )
   }
@@ -316,9 +333,9 @@ object ReferenceTreeSpec extends Properties {
       List(
         after().map(_.windows) ==== Right(Map(window -> ReferenceWindow("title", 10.px, 20.px, id(1L)))),
         after(Command.SetWindowTitle(window, "new")).map(_.windows.get(window).map(_.title)) ==== Right(Some("new")),
-        after(Command.CloseWindow(window)).map(tree => (tree.windows.size, tree.nodes.size)) ==== Right((0, 8)),
+        after(Command.CloseWindow(window)).map(tree => (tree.windows.size, tree.nodes.size)) ==== Right((0, 9)),
         after(Command.CloseWindow(window), Command.RemoveNode(id(1L))).map(_.nodes.keySet) ====
-          Right(Set(id(5L), id(6L), id(7L), id(8L))),
+          Right(Set(id(5L), id(6L), id(7L), id(8L), id(9L))),
         after().map(_.app) ==== Right(AppState.Open),
         after(Command.Quit).map(_.app) ==== Right(AppState.Quit),
       )
@@ -396,6 +413,32 @@ object ReferenceTreeSpec extends Properties {
   private def genImageId: Gen[ImageId] = Gen.long(Range.constant(1L, 3L)).map(ImageId(_))
 
   /** The IDs are from a small range, so that many commands are valid. */
+  def testRows: Result = {
+    val withRows = List(
+      Command.CreateNode(id(10L), NodeKind.Div),
+      Command.CreateNode(id(11L), NodeKind.Div),
+      Command.InsertChild(id(9L), ChildIndex(0), id(10L)),
+      Command.InsertChild(id(9L), ChildIndex(1), id(11L)),
+      setRows(9L, 100, 3, 99),
+    )
+
+    def rowsAfter(command: Command*): ReferenceTree.Applied[List[Int]] =
+      after((withRows ::: command.toList)*).map(_.nodes.get(id(9L)).toList.flatMap {
+        case ReferenceNode.VirtualList(_, _, _, _, rows) => rows.indexes.map(_.value)
+        case _ => List.empty
+      })
+
+    val wrong = List(setRows(9L, 100, 3), setRows(9L, 100, 3, 3), setRows(9L, 100, 4, 3), setRows(9L, 100, 3, 100))
+    Result.all(
+      (rowsAfter() ==== Right(List(3, 99))) ::
+        (rowsAfter(setRows(9L, 100)) ==== Right(List.empty)) ::
+        // After a change of the children, the indexes do not fit any more.
+        (rowsAfter(Command.MoveChild(id(9L), ChildIndex(0), ChildIndex(1))) ==== Right(List.empty)) ::
+        (rowsAfter(Command.RemoveChild(id(9L), id(10L))) ==== Right(List.empty)) ::
+        wrong.map(command => (rowsAfter(command) ==== Left(ReferenceError.WrongRows(id(9L)))).log(command.show))
+    )
+  }
+
   private[gpui4s] def genCommand: Gen[Command] = {
     val genIndex = Gen.int(Range.constant(0, 3)).map(ChildIndex.unsafeFrom)
     Gen.choice1(

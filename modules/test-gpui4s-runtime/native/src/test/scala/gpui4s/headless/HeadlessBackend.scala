@@ -18,7 +18,7 @@ final class HeadlessBackend private (native: NativeBackend, reference: Reference
 
   override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] = {
     // The app can send a batch before `native.start` returns, so the reference tree must be ready.
-    val _ = reference.start(config, Backend.Callbacks(_ => (), () => ()))
+    val _ = reference.start(config, Backend.Callbacks(_ => (), () => (), _ => ()))
     native.start(config, callbacks)
   }
 

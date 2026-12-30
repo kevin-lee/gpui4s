@@ -237,6 +237,17 @@ impl FieldHost for NoSink {
 }
 
 impl EventSink for NoSink {
+    fn rows(
+        &self,
+        _list: NodeId,
+        _visible: &std::ops::Range<usize>,
+        _level: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Vec<(usize, gpui::AnyElement)> {
+        Vec::new()
+    }
+
     fn image_drawn(&self, _id: ImageId, _result: Result<(), &str>, _cx: &mut App) {}
 
     fn emit(&self, _event: Event, _window: &Window, _cx: &mut App) {}

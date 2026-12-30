@@ -1,7 +1,7 @@
 package gpui4s.testkit
 
 import cats.syntax.all.*
-import gpui4s.core.{Element, Focusability, ImageFormat, ImageSource, ImageStyle, StateStyles}
+import gpui4s.core.{AbsoluteLength, Element, Focusability, ImageFormat, ImageSource, ImageStyle, StateStyles}
 import gpui4s.protocol.*
 import gpui4s.runtime.{RenderedTree, StyleProperties}
 
@@ -49,17 +49,28 @@ object TreeShape {
       text: String,
       placeholder: String,
     )
+
+    /** @param indexes the rows that the children are */
+    case VirtualList(
+      styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+      listeners: Set[EventKind],
+      focusability: Focusability,
+      count: Int,
+      rowHeight: AbsoluteLength,
+      indexes: List[Int],
+    )
   }
 
   /** The shape that a window must have for the result of `view`. A root that is not a `div` is inside a
-    * `div`.
+    * `div`. A virtual list has all its rows.
     */
   def ofView[Msg](element: Element[Msg]): TreeShape = {
     val shape = ofElement(element)
     shape.nodes match {
       case Node(
              _,
-             Content.Text(_) | Content.Img(_, _, _, _, _) | Content.Svg(_, _, _, _) | Content.TextField(_, _, _, _, _),
+             Content.Text(_) | Content.Img(_, _, _, _, _) | Content.Svg(_, _, _, _) | Content.TextField(_, _, _, _, _) |
+             Content.VirtualList(_, _, _, _, _, _),
            ) :: _ =>
         TreeShape(
           Node(0, Content.Div(Map.empty, Set.empty, Focusability.NotFocusable)) :: shape
@@ -104,6 +115,17 @@ object TreeShape {
           placeholder,
         )
         go(rest, Node(depth, content) :: done)
+      case (depth, Element.VirtualList(styles, handlers, focus, rowHeight, rows)) :: rest =>
+        val indexes = (0 until rows.count).toList
+        val content = Content.VirtualList(
+          stylesOf(styles),
+          RenderedTree.listeners(handlers),
+          focus.focusability,
+          rows.count,
+          rowHeight,
+          indexes,
+        )
+        go(indexes.map(index => (depth + 1, rows.elementAt(index))) ::: rest, Node(depth, content) :: done)
       case (depth, Element.Div(styles, handlers, focus, children)) :: rest =>
         val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers), focus.focusability)
         go(children.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)
@@ -128,6 +150,16 @@ object TreeShape {
           case Some(ReferenceNode.TextField(styles, listeners, focusability, text, placeholder)) =>
             val content = Content.TextField(styles, listeners, focusability, text.text, placeholder)
             go(rest, Node(depth, content) :: done)
+          case Some(ReferenceNode.VirtualList(styles, listeners, focusability, children, rows)) =>
+            val content = Content.VirtualList(
+              styles,
+              listeners,
+              focusability,
+              rows.count.value,
+              rows.height,
+              rows.indexes.map(_.value),
+            )
+            go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)
           case Some(ReferenceNode.Div(styles, listeners, focusability, children)) =>
             val content = Content.Div(styles, listeners, focusability)
             go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)

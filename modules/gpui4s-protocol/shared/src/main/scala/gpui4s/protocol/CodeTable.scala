@@ -38,6 +38,7 @@ private[protocol] object CodeTable {
       case NodeKind.Img => 2
       case NodeKind.Svg => 3
       case NodeKind.TextField => 4
+      case NodeKind.VirtualList => 5
     },
   )
 

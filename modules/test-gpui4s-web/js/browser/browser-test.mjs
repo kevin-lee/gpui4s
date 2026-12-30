@@ -704,6 +704,58 @@ async function testClipboard(chrome, { webTestJS }) {
   assert.deepEqual(await denied.errors(), []);
 }
 
+/** The page `?list`: the rows near the view, and a text field that keeps its state far away from it. */
+async function testVirtualList(chrome, { webTestJS }) {
+  const app = await openApp(chrome, `${webTestJS}?list`);
+  await app.waitForTexts("row 0", "row 1");
+  const rows = () => chrome.evaluate("gpui4sTest.countRows()");
+  const height = await chrome.evaluate("innerHeight");
+  // The view, and 10 rows below it. The window can get its size after the first frame, so there can be 2 requests.
+  const limit = Math.ceil(height / 40) + 21;
+  const first = await rows();
+  assert.ok(first > height / 40 && first <= limit, `the first view made ${first} rows, and the limit is ${limit}`);
+
+  const waitForEvent = (line) =>
+    waitFor(line, async () => (await eventLog(chrome)).at(-1) === line, async () => JSON.stringify(await eventLog(chrome)));
+  const field = async (text) =>
+    (await chrome.evaluate(`import("gpui4s-shim-web").then((shim) => shim.testFields())`)).find((state) =>
+      state.split("\n").slice(3).join("\n") === text);
+  await chrome.key("Tab", tab);
+  await chrome.type("ab");
+  await waitForEvent("text 0 ab");
+
+  // Far away, the row 0 still has the focus, so it gets the keys and the text of the IME.
+  const place = { x: 60, y: 100 };
+  const before = await rows();
+  await chrome.wheel(place, 50000 * 40);
+  await app.waitForTexts("row 50000", "row 50003");
+  const box = await waitFor("the row 50003 shows at its place", async () =>
+    (await findBoxes(chrome, await chrome.screenshot(), green)).find(({ left, right }) => right - left > 100),
+  );
+  assert.equal(box.top, 3 * 40);
+  assert.ok((await rows()) - before <= limit + 10, `the scroll made ${(await rows()) - before} rows`);
+  assert.ok(!(await app.texts()).includes("row 1"));
+  await app.saveScreenshot("virtual-list");
+  await chrome.type("c");
+  await waitForEvent("text 0 abc");
+  for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
+  await waitForEvent("text 0 abc한");
+  await chrome.wheel(place, -50000 * 40);
+  await app.waitForTexts("row 0", "row 1");
+  assert.equal((await field("abc한"))?.split("\n")[2], "한", "the text of the IME is still not finished");
+  await chrome.commit("한");
+  await waitFor("the IME finishes its text", async () => (await field("abc한"))?.split("\n")[2] === "");
+  assert.deepEqual(await eventLog(chrome), ["text 0 a", "text 0 ab", "text 0 abc", "text 0 abcㅎ", "text 0 abc하", "text 0 abc한"]);
+
+  // Tab goes through the rows, also to the ones that are below the view.
+  for (let i = 0; i < 60; i++) await chrome.key("Tab", tab);
+  await app.waitForTexts("row 60");
+  await chrome.type("z");
+  await waitForEvent("text 60 z");
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
 /** 30 x 20 pixels in one color (0x00bfa5). */
 const picture = "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAUCAIAAAAVyRqTAAAAHklEQVR42mNg2L+UVmjU6FGjR40eNXrU6FGjh6LRACNfQo6g8LeKAAAAAElFTkSuQmCC";
 
@@ -845,6 +897,7 @@ const tests = [
   ["text field: the keys, the mouse, unfinished Korean text and undo work", testTextField],
   ["text field: fast typing loses no character while update is slow", testSlowTextField],
   ["text field and commands: copy, cut and paste work, also with no clipboard or no permission", testClipboard],
+  ["virtual list: 100000 rows, only the ones near the view are made, and a used row keeps its field", testVirtualList],
   ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
   ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],

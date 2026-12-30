@@ -46,6 +46,8 @@ pub(crate) struct Field {
     /// A mouse button went down in the field and is still down.
     is_selecting: bool,
     pub focus: Option<FocusHandle>,
+    /// The field had the focus, so its cursor and its undo can be different from the ones of a new field.
+    pub is_used: bool,
 }
 
 /// The unfinished text that a field had.
@@ -659,7 +661,9 @@ impl<H: FieldHost> Element for FieldLine<H> {
     ) -> Option<LineLayout> {
         let is_focused = self.host.with_field(self.id, |field| {
             let focus = field.focus.as_ref();
-            focus.is_some_and(|focus| focus.is_focused(window))
+            let is_focused = focus.is_some_and(|focus| focus.is_focused(window));
+            field.is_used |= is_focused;
+            is_focused
         })?;
         if !is_focused {
             // The focus can go away while the IME is not done.

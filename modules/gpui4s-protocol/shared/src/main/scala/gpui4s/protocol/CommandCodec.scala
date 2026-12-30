@@ -177,6 +177,13 @@ object CommandCodec {
         payload.u64(id.value)
         payload.string(text)
       }
+    case Command.SetRows(id, count, height, indexes) =>
+      writer.message(CommandCode.SetRows.code) { payload =>
+        payload.u64(id.value)
+        payload.u32(count.value)
+        StyleCodec.writeAbsoluteLength(payload, height)
+        payload.list(indexes)(index => payload.u32(index.value))
+      }
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -222,6 +229,9 @@ object CommandCodec {
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
   private val imageId: Decoder[ImageId]   = Decoder.u64.map(ImageId(_))
   private val index: Decoder[ChildIndex]  = Decoder.nonNegativeInt(NumberKind.ChildIndex)(ChildIndex.from)
+
+  private val rowCount: Decoder[RowCount] = Decoder.nonNegativeInt(NumberKind.RowCount)(RowCount.from)
+  private val rowIndex: Decoder[RowIndex] = Decoder.nonNegativeInt(NumberKind.RowIndex)(RowIndex.from)
 
   private def payload(code: CommandCode): Decoder[Command] = code match {
     case CommandCode.CreateNode =>
@@ -298,6 +308,13 @@ object CommandCodec {
         id   <- nodeId
         text <- Decoder.string
       } yield Command.SetPlaceholder(id, text)
+    case CommandCode.SetRows =>
+      for {
+        id      <- nodeId
+        count   <- rowCount
+        height  <- StyleCodec.absoluteLength
+        indexes <- Decoder.list(4)(rowIndex)
+      } yield Command.SetRows(id, count, height, indexes)
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId
