@@ -184,6 +184,38 @@ enum Action {
     Redo,
 }
 
+/// What a menu can do with a text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldCommand {
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+}
+
+/// Runs a command that a person selected in a menu. A selection with the mouse does not go to the field, so
+/// the text of the IME must end first.
+pub(crate) fn run_command(
+    host: &impl FieldHost,
+    id: NodeId,
+    command: FieldCommand,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    finish_composition(host, id, window, cx);
+    let action = match command {
+        FieldCommand::SelectAll => Action::SelectAll,
+        FieldCommand::Copy => Action::Copy,
+        FieldCommand::Cut => Action::Cut,
+        FieldCommand::Paste => Action::Paste,
+        FieldCommand::Undo => Action::Undo,
+        FieldCommand::Redo => Action::Redo,
+    };
+    run_action(host, id, action, window, cx);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyUse {
     /// The platform gives the text to the [`InputHandler`] after the key.
@@ -289,6 +321,17 @@ pub(crate) fn press_key(
         Some(KeyUse::Do(action)) if is_composing == Some(false) => action,
         Some(KeyUse::Do(_) | KeyUse::Text) | None => return false,
     };
+    run_action(host, id, action, window, cx)
+}
+
+/// `false` means that the platform must do it.
+fn run_action(
+    host: &impl FieldHost,
+    id: NodeId,
+    action: Action,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let mut change = |change: &dyn Fn(&mut Editor)| {
         change_field(host, id, window, cx, change);
         true
@@ -417,7 +460,12 @@ fn follow_mouse(host: &impl FieldHost, id: NodeId, window: &mut Window) {
     });
 }
 
-fn finish_composition(host: &impl FieldHost, id: NodeId, window: &mut Window, cx: &mut App) {
+pub(crate) fn finish_composition(
+    host: &impl FieldHost,
+    id: NodeId,
+    window: &mut Window,
+    cx: &mut App,
+) {
     match host.with_field(id, Field::finish_composition) {
         Some(Finished::Nothing) | None => {}
         // The line below the text goes away, and the text of the model can show.

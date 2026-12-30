@@ -73,6 +73,7 @@ object EffectApp {
       WindowOptions("test", 300.px, 200.px),
       CloseQuestion.default,
       _ => List.empty,
+      _ => List.empty,
       backend
     ) { error =>
       val _ = errors.updateAndGet(error :: _)

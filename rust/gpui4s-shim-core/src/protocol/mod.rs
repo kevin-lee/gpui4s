@@ -8,11 +8,13 @@
 
 mod codec;
 mod command;
+mod dialog;
 mod drawing;
 mod error;
 mod event;
 mod image;
 mod layer;
+mod menu;
 mod motion;
 mod number;
 mod reader;
@@ -31,6 +33,7 @@ pub use command::{
     CloseQuestion, Command, EventKind, Focusability, KeyBinding, Listeners, NodeKind, Shortcut,
     TextUpdate, WindowOptions,
 };
+pub use dialog::{OpenOptions, PathCount, PathKind, PathsResult, SaveOptions};
 pub use drawing::{ArcDirection, ArcSize, Border, Paint, PathStep, TextAlign};
 pub use error::{CodeKind, NumberKind, ProtocolError};
 pub use event::{
@@ -39,6 +42,7 @@ pub use event::{
 };
 pub use image::{ImageColors, ImageFormat, ImageSource, ImageStyle, ObjectFit};
 pub use layer::{Alignment, Layer, Placement, Side};
+pub use menu::{Menu, MenuCommand, MenuItem, MenuMark};
 pub use motion::{Animation, Easing, Repeat, Transition};
 pub use number::{
     ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, Millis, NodeId, Opacity, Pixels,

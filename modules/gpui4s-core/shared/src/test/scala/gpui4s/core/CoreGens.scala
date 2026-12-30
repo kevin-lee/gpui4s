@@ -512,6 +512,44 @@ object CoreGens {
       action   <- genText
     } yield KeyBinding(shortcut, Action(action))
 
+  /** With at most 3 levels of submenus. */
+  def genMenu: Gen[Menu] = genMenuAt(3)
+
+  private def genMenuAt(depth: Int): Gen[Menu] =
+    for {
+      title <- genText
+      items <- Gen.list(genMenuItem(depth), Range.linear(0, 4))
+    } yield Menu(title, items)
+
+  private def genMenuItem(depth: Int): Gen[MenuItem] = {
+    val call     = for {
+      label  <- genText
+      action <- genText
+      mark   <- genOf(MenuMark.values)
+    } yield MenuItem.Call(label, Action(action), mark)
+    val standard = for {
+      label   <- genText
+      command <- genOf(MenuCommand.values)
+    } yield MenuItem.Standard(label, command)
+    val lines    = List(Gen.constant(MenuItem.Separator), call, standard)
+    if (depth > 0) Gen.choice1(genMenuAt(depth - 1).map(MenuItem.Submenu(_)), lines*)
+    else Gen.choice1(call, lines*)
+  }
+
+  def genOpenOptions: Gen[OpenOptions] =
+    for {
+      count <- genOf(PathCount.values)
+      label <- genText.option
+    } yield OpenOptions(count, label)
+
+  def genFilePath: Gen[FilePath] = genText.map(FilePath(_))
+
+  def genSaveOptions: Gen[SaveOptions] =
+    for {
+      folder <- genFilePath.option
+      name   <- genText.option
+    } yield SaveOptions(folder, name)
+
   /** If 2 children of one random parent can have the same key. */
   enum SiblingKeys derives Eq {
     case Unique

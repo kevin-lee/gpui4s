@@ -3,6 +3,7 @@ package gpui4s.runtime
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
+import gpui4s.core.PlatformFeature
 
 /** Moves bytes to and from the code that draws the User Interface (UI). It knows nothing about messages and models.
   *
@@ -16,6 +17,9 @@ trait Backend {
 
   /** The version of the protocol on the other side. */
   def protocolVersion: Int
+
+  /** What this platform does not have. The runtime reports each one to the app when the app uses it. */
+  def missing: Set[PlatformFeature]
 
   /** Opens the first window and starts to send events.
     *

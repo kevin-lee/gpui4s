@@ -303,12 +303,28 @@ object CommandCodec {
       writer.message(CommandCode.ReadClipboard.code)(_.u64(request.value))
     case Command.SetKeyBindings(bindings) =>
       writer.message(CommandCode.SetKeyBindings.code)(payload => payload.list(bindings)(writeKeyBinding(payload, _)))
+    case Command.SetMenus(menus) =>
+      writer.message(CommandCode.SetMenus.code)(payload => payload.list(menus)(MenuCodec.write(payload, _)))
+    case Command.ChoosePaths(request, kind, options) =>
+      writer.message(CommandCode.ChoosePaths.code) { payload =>
+        payload.u64(request.value)
+        CodeTable.pathKind.write(payload, kind)
+        DialogCodec.writeOpenOptions(payload, options)
+      }
+    case Command.ChooseSavePath(request, options) =>
+      writer.message(CommandCode.ChooseSavePath.code) { payload =>
+        payload.u64(request.value)
+        DialogCodec.writeSaveOptions(payload, options)
+      }
   }
 
   private val nodeId: Decoder[NodeId]     = Decoder.u64.map(NodeId(_))
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
   private val imageId: Decoder[ImageId]   = Decoder.u64.map(ImageId(_))
-  private val index: Decoder[ChildIndex]  = Decoder.nonNegativeInt(NumberKind.ChildIndex)(ChildIndex.from)
+
+  private val requestId: Decoder[RequestId] = Decoder.u64.map(RequestId(_))
+
+  private val index: Decoder[ChildIndex] = Decoder.nonNegativeInt(NumberKind.ChildIndex)(ChildIndex.from)
 
   private val rowCount: Decoder[RowCount] = Decoder.nonNegativeInt(NumberKind.RowCount)(RowCount.from)
   private val rowIndex: Decoder[RowIndex] = Decoder.nonNegativeInt(NumberKind.RowIndex)(RowIndex.from)
@@ -457,9 +473,21 @@ object CommandCodec {
       } yield Command.AddImage(id, source)
     case CommandCode.RemoveImage => imageId.map(Command.RemoveImage(_))
     case CommandCode.WriteClipboard => Decoder.string.map(Command.WriteClipboard(_))
-    case CommandCode.ReadClipboard => Decoder.u64.map(request => Command.ReadClipboard(RequestId(request)))
+    case CommandCode.ReadClipboard => requestId.map(Command.ReadClipboard(_))
     case CommandCode.SetKeyBindings =>
       Decoder.list(MinKeyBindingSize)(keyBinding).map(Command.SetKeyBindings(_))
+    case CommandCode.SetMenus => Decoder.list(MenuCodec.MinMenuSize)(MenuCodec.decoder).map(Command.SetMenus(_))
+    case CommandCode.ChoosePaths =>
+      for {
+        request <- requestId
+        kind    <- CodeTable.pathKind.decoder
+        options <- DialogCodec.openOptions
+      } yield Command.ChoosePaths(request, kind, options)
+    case CommandCode.ChooseSavePath =>
+      for {
+        request <- requestId
+        options <- DialogCodec.saveOptions
+      } yield Command.ChooseSavePath(request, options)
   }
 
 }

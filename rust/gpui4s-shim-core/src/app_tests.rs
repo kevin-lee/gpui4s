@@ -14,6 +14,8 @@ use crate::test_support::TestApp;
 
 #[path = "action_tests.rs"]
 mod actions;
+#[path = "dialog_tests.rs"]
+mod dialog;
 #[path = "drag_tests.rs"]
 mod drag;
 #[path = "drawing_tests.rs"]
@@ -28,6 +30,8 @@ mod image;
 mod layer;
 #[path = "list_tests.rs"]
 mod list;
+#[path = "menu_tests.rs"]
+mod menu;
 #[path = "motion_window_tests.rs"]
 mod motion;
 #[path = "mouse_tests.rs"]

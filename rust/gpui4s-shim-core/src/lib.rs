@@ -4,8 +4,10 @@
 //! - [`tree`]: the nodes and the windows that Scala described.
 //! - [`element`]: the GPUI elements for the nodes.
 //! - `editor`: the text of a text field, with the cursor, the selection and undo.
-//! - `layers`: popups, menus and tooltips.
+//! - `dialogs`: the file dialogs of the platform.
+//! - `layers`: popups, menus and tooltips inside a window.
 //! - `list`: the rows of a virtual list, and which ones Scala must give.
+//! - `menus`: the menus in the menu bar of the platform.
 //! - `text_field`: the text field in GPUI, with its keys, the mouse and the clipboard.
 //! - [`app`]: a running app, with its windows and its events.
 //! - [`question`]: the question before a close, for a platform with no dialog.
@@ -16,6 +18,7 @@
 
 mod actions;
 pub mod app;
+mod dialogs;
 mod drag;
 mod drawing;
 mod editor;
@@ -24,6 +27,7 @@ mod handles;
 mod images;
 mod layers;
 mod list;
+mod menus;
 mod motion;
 pub mod protocol;
 pub mod question;

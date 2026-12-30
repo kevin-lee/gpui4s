@@ -598,6 +598,53 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
             ],
         ),
         (
+            "set-menus",
+            vec![
+                Command::SetMenus { menus: menus() },
+                Command::SetMenus { menus: Vec::new() },
+            ],
+        ),
+        (
+            "choose-paths",
+            vec![
+                Command::ChoosePaths {
+                    request: RequestId(1),
+                    kind: PathKind::Files,
+                    options: OpenOptions {
+                        count: PathCount::Many,
+                        button_label: Some("가져오기".to_owned()),
+                    },
+                },
+                Command::ChoosePaths {
+                    request: RequestId(u64::MAX),
+                    kind: PathKind::Folders,
+                    options: OpenOptions {
+                        count: PathCount::One,
+                        button_label: None,
+                    },
+                },
+            ],
+        ),
+        (
+            "choose-save-path",
+            vec![
+                Command::ChooseSavePath {
+                    request: RequestId(2),
+                    options: SaveOptions {
+                        folder: Some("/tmp/새 폴더".to_owned()),
+                        name: Some("한글 파일.txt".to_owned()),
+                    },
+                },
+                Command::ChooseSavePath {
+                    request: RequestId(3),
+                    options: SaveOptions {
+                        folder: None,
+                        name: None,
+                    },
+                },
+            ],
+        ),
+        (
             "write-clipboard",
             vec![Command::WriteClipboard {
                 text: "é\n한글".to_owned(),
@@ -947,6 +994,29 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             }],
         ),
         (
+            "files-dropped",
+            vec![
+                Event::FilesDropped {
+                    target: node(1),
+                    files: vec!["/tmp/한글 파일.txt".to_owned(), "/tmp/b".to_owned()],
+                    position: at(1.0, 2.0),
+                    origin: at(-3.0, 4.5),
+                    width: pixels(5.0),
+                    height: pixels(6.0),
+                    modifiers: shift,
+                },
+                Event::FilesDropped {
+                    target: node(u64::MAX),
+                    files: Vec::new(),
+                    position: at(0.0, 0.0),
+                    origin: at(0.0, 0.0),
+                    width: pixels(0.0),
+                    height: pixels(0.0),
+                    modifiers: none,
+                },
+            ],
+        ),
+        (
             "canvas-resized",
             vec![Event::CanvasResized {
                 node: node(1),
@@ -967,6 +1037,27 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
                 },
             ]
             .map(|result| Event::ClipboardRead {
+                request: RequestId(1),
+                result,
+            })
+            .to_vec(),
+        ),
+        (
+            "paths-chosen",
+            [
+                PathsResult::Cancelled,
+                PathsResult::Chosen {
+                    paths: vec!["/tmp/한글 파일.txt".to_owned(), "/tmp/b".to_owned()],
+                },
+                PathsResult::Unavailable,
+                PathsResult::NotUnicode {
+                    path: "/tmp/\u{fffd}.txt".to_owned(),
+                },
+                PathsResult::Failed {
+                    message: "no dialog".to_owned(),
+                },
+            ]
+            .map(|result| Event::PathsChosen {
                 request: RequestId(1),
                 result,
             })
@@ -1022,6 +1113,58 @@ fn all_modifiers() -> Modifiers {
         platform: true,
         function: true,
     }
+}
+
+/// Each kind of item, each mark and each command.
+fn menus() -> Vec<Menu> {
+    let call = |label: &str, action: &str, mark| MenuItem::Call {
+        label: label.to_owned(),
+        action: action.to_owned(),
+        mark,
+    };
+    vec![
+        Menu {
+            title: "App".to_owned(),
+            items: (MenuCommand::ALL.iter())
+                .map(|&command| MenuItem::Standard {
+                    label: format!("{command:?}"),
+                    command,
+                })
+                .collect(),
+        },
+        Menu {
+            title: "파일".to_owned(),
+            items: vec![
+                call("열기", "open", MenuMark::Unchecked),
+                MenuItem::Separator,
+                call("Wrap", "wrap", MenuMark::Checked),
+                MenuItem::Submenu {
+                    menu: Menu {
+                        title: "Recent".to_owned(),
+                        items: vec![call("a", "a", MenuMark::Unchecked)],
+                    },
+                },
+            ],
+        },
+        Menu {
+            title: String::new(),
+            items: Vec::new(),
+        },
+    ]
+}
+
+/// The payload of `SetMenus` with one menu that has `levels` menus inside each other. The last one has the
+/// item `last`.
+fn nested_menus(levels: usize, last: &[u8]) -> Vec<u8> {
+    let mut payload = vec![1, 0, 0, 0];
+    let menu = [0, 0, 0, 0, 1, 0, 0, 0];
+    payload.extend(menu);
+    for _ in 0..levels {
+        payload.push(3);
+        payload.extend(menu);
+    }
+    payload.extend(last);
+    payload
 }
 
 fn binding(key: &str, modifiers: Modifiers, secondary: bool, action: &str) -> KeyBinding {
@@ -1553,6 +1696,45 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             unknown_code(CodeKind::TextAlign, 3, 43),
         ),
         (
+            "unknown-path-kind",
+            one(COMMANDS, 0x80, &[&ID, &[2, 0, 0]]),
+            unknown_code(CodeKind::PathKind, 2, 26),
+        ),
+        (
+            "unknown-path-count",
+            one(COMMANDS, 0x80, &[&ID, &[0, 2, 0]]),
+            unknown_code(CodeKind::PathCount, 2, 27),
+        ),
+        (
+            "unknown-menu-item",
+            one(COMMANDS, 0x61, &[&nested_menus(0, &[4])]),
+            unknown_code(CodeKind::MenuItem, 4, 30),
+        ),
+        (
+            "unknown-menu-mark",
+            one(
+                COMMANDS,
+                0x61,
+                &[&nested_menus(0, &[1, 0, 0, 0, 0, 0, 0, 0, 0, 2])],
+            ),
+            unknown_code(CodeKind::MenuMark, 2, 39),
+        ),
+        (
+            "unknown-menu-command",
+            one(COMMANDS, 0x61, &[&nested_menus(0, &[2, 0, 0, 0, 0, 13])]),
+            unknown_code(CodeKind::MenuCommand, 13, 35),
+        ),
+        (
+            "menu-count-too-large",
+            one(COMMANDS, 0x61, &[&[2, 0, 0, 0], &[0; 15]]),
+            too_large(2, 15, 18),
+        ),
+        (
+            "too-many-menu-levels",
+            one(COMMANDS, 0x61, &[&nested_menus(9, &[0])]),
+            unknown_code(CodeKind::MenuItem, 3, 102),
+        ),
+        (
             "image-length-too-large",
             one(COMMANDS, 0x40, &[&ID, &[0, 0], &[3, 0, 0, 0], &[1, 2]]),
             too_large(3, 2, 28),
@@ -1649,6 +1831,11 @@ fn broken_event_cases() -> Vec<BrokenCase> {
             "unknown-clipboard-result",
             one(EVENTS, 0x50, &[&ID, &[4]]),
             unknown_code(CodeKind::ClipboardResult, 4, 26),
+        ),
+        (
+            "unknown-paths-result",
+            one(EVENTS, 0x60, &[&ID, &[5]]),
+            unknown_code(CodeKind::PathsResult, 5, 26),
         ),
         (
             "unknown-start-failure",
@@ -1765,4 +1952,10 @@ fn fixture_files_with_unknown_messages_skip_them() {
         decode_events(&events),
         Ok(batch(vec![Event::WindowOpened { id: window(1) }], skipped))
     );
+}
+
+#[test]
+fn a_menu_can_have_8_levels_of_menus_inside_it() {
+    let batch = one(COMMANDS, 0x61, &[&nested_menus(Menu::MAX_LEVELS, &[0])]);
+    assert!(decode_commands(&batch).is_ok());
 }

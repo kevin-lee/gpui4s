@@ -11,7 +11,10 @@ import gpui4s.core.{
   ImageStyle,
   KeyBinding,
   Layer,
+  Menu,
+  OpenOptions,
   Paint,
+  SaveOptions,
   Transition,
   WindowOptions
 }
@@ -47,6 +50,12 @@ enum TextUpdate derives Eq, Show {
     * can belong to something else.
     */
   case Replace
+}
+
+/** What a person can select in a dialog. */
+enum PathKind derives Eq, Show {
+  case Files
+  case Folders
 }
 
 /** The kind of event that a node can listen to. */
@@ -164,4 +173,13 @@ enum Command derives Eq, Show {
 
   /** Replaces the key bindings of the app. */
   case SetKeyBindings(bindings: List[KeyBinding])
+
+  /** Replaces the menus in the menu bar of the platform. A platform with no menu bar ignores it. */
+  case SetMenus(menus: List[Menu])
+
+  /** Shows the dialog that opens files or folders. The event `PathsChosen` has the answer. */
+  case ChoosePaths(request: RequestId, kind: PathKind, options: OpenOptions)
+
+  /** Shows the dialog for the place of a new file. The event `PathsChosen` has the answer, with at most 1 path. */
+  case ChooseSavePath(request: RequestId, options: SaveOptions)
 }

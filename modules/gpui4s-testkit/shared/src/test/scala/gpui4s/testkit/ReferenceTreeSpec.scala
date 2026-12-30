@@ -23,7 +23,10 @@ object ReferenceTreeSpec extends Properties {
     example("images can have styles, listeners and the focus, and many nodes show 1 image", testImages),
     example("a text field keeps the last text and its placeholder", testTextField),
     example("the rows of a list need one index for each child, in order", testRows),
-    example("SetActions and SetKeyBindings replace the earlier values, and a removed node has no actions", testActions),
+    example(
+      "SetActions, SetKeyBindings and SetMenus replace the earlier values, and a removed node has no actions",
+      testActions
+    ),
     example("the window commands and Quit change the state", testWindows),
     example("a batch that does not decode, or has an unknown message, gives an error", testBatch),
     property("random commands give a tree or an error, and no exception", testRandom),
@@ -350,6 +353,14 @@ object ReferenceTreeSpec extends Properties {
         after(Command.SetKeyBindings(bindings)).map(_.keyBindings) ==== Right(bindings),
         after(Command.SetKeyBindings(bindings), Command.SetKeyBindings(List.empty)).map(_.keyBindings) ====
           Right(List.empty),
+        after(Command.SetMenus(Menu.standard)).map(_.menus) ==== Right(Menu.standard),
+        after(Command.SetMenus(Menu.standard), Command.SetMenus(List.empty)).map(_.menus) ==== Right(List.empty),
+        after(Command.SetMenus(Menu.standard)).map(_.toCommands.lastOption) ====
+          Right(Some(Command.SetMenus(Menu.standard))),
+        after(
+          Command.ChoosePaths(RequestId(1L), PathKind.Files, OpenOptions.one),
+          Command.ChooseSavePath(RequestId(2L), SaveOptions.default),
+        ) ==== after(),
       )
     )
   }
@@ -463,6 +474,9 @@ object ReferenceTreeSpec extends Properties {
       } yield Command.SetPlaceholder(id, text),
       CoreGens.genText.map(Command.WriteClipboard(_)),
       Gen.constant(Command.ReadClipboard(RequestId(1L))),
+      Gen.list(CoreGens.genMenu, Range.linear(0, 2)).map(Command.SetMenus(_)),
+      CoreGens.genOpenOptions.map(Command.ChoosePaths(RequestId(1L), PathKind.Files, _)),
+      CoreGens.genSaveOptions.map(Command.ChooseSavePath(RequestId(1L), _)),
       for {
         id     <- genImageId
         source <- CoreGens.genImageSource

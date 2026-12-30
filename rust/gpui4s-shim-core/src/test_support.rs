@@ -1,13 +1,15 @@
 //! Runs an app in GPUI test windows, with no display.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClipboardItem, InputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    OperatingSystem, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
-    VisualTestContext, point, px,
+    Action, App, ClipboardItem, ExternalPaths, FileDropEvent, InputHandler, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, OperatingSystem, OwnedMenu, OwnedMenuItem,
+    PathPromptOptions, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    TestDispatcher, VisualTestContext, point, px,
 };
 
 use crate::app::Shim;
@@ -234,6 +236,145 @@ impl TestApp {
         found
     }
 
+    /// Drags files from another app to a place in the first window.
+    pub fn drag_files(&self, x: f32, y: f32, files: &[PathBuf]) {
+        self.file_drop(FileDropEvent::Entered {
+            position: point(px(x), px(y)),
+            paths: ExternalPaths(files.iter().cloned().collect()),
+        });
+    }
+
+    pub fn move_files(&self, x: f32, y: f32) {
+        self.file_drop(FileDropEvent::Pending {
+            position: point(px(x), px(y)),
+        });
+    }
+
+    /// Drops the files, with the events of macOS.
+    pub fn drop_files(&self, x: f32, y: f32) {
+        self.file_drop(FileDropEvent::Submit {
+            position: point(px(x), px(y)),
+        });
+        self.file_drop(FileDropEvent::Exited);
+    }
+
+    /// The person moves the files out of the window.
+    pub fn leave_with_files(&self) {
+        self.file_drop(FileDropEvent::Exited);
+    }
+
+    fn file_drop(&self, event: FileDropEvent) {
+        if let Some(mut window) = self.window() {
+            window.update(|window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
+        }
+        self.cx.run_until_parked();
+    }
+
+    /// If a dialog that opens files or folders waits for an answer.
+    pub fn has_open_dialog(&self) -> bool {
+        self.cx.did_prompt_for_paths()
+    }
+
+    /// If a dialog for the place of a new file waits for an answer.
+    pub fn has_save_dialog(&self) -> bool {
+        self.cx.did_prompt_for_new_path()
+    }
+
+    /// Selects the paths in the oldest dialog that opens files or folders. `None` cancels it. It gives the
+    /// options of the dialog, or `None` when no dialog is open.
+    pub fn choose_paths(&self, paths: Option<Vec<PathBuf>>) -> Option<PathPromptOptions> {
+        let mut found = None;
+        if self.has_open_dialog() {
+            self.cx.simulate_path_prompt_response(|options| {
+                found = Some(options.clone());
+                paths
+            });
+            self.cx.run_until_parked();
+        }
+        found
+    }
+
+    /// Selects the place in the oldest dialog for a new file. `None` cancels it. It gives the folder where
+    /// the dialog started, or `None` when no dialog is open.
+    pub fn choose_new_path(&self, path: Option<PathBuf>) -> Option<PathBuf> {
+        let mut found = None;
+        if self.has_save_dialog() {
+            self.cx.simulate_new_path_selection(|folder| {
+                found = Some(folder.to_path_buf());
+                path
+            });
+            self.cx.run_until_parked();
+        }
+        found
+    }
+
+    /// The menus of the platform as lines, for example `File > Save [cmd-s]`. A gray item has `(gray)` at the
+    /// end, and an item with a check mark has `(checked)`.
+    pub fn menu_lines(&self) -> Vec<String> {
+        (self.menu_items().into_iter())
+            .map(|item| {
+                let keys = (item.keys).map_or(String::new(), |keys| format!(" [{keys}]"));
+                let gray = if item.is_gray { " (gray)" } else { "" };
+                let checked = if item.is_checked { " (checked)" } else { "" };
+                format!("{}{keys}{gray}{checked}", item.path)
+            })
+            .collect()
+    }
+
+    /// Clicks a menu item with the mouse, for example `File > Save`. `false` means that the item is gray, or
+    /// that there is none.
+    pub fn click_menu(&self, path: &str) -> bool {
+        let item = (self.menu_items().into_iter()).find(|item| item.path == path && !item.is_gray);
+        let is_found = item.is_some();
+        if let Some(item) = item {
+            self.cx
+                .update(|cx| cx.dispatch_action(item.action.as_ref()));
+        }
+        self.cx.run_until_parked();
+        is_found
+    }
+
+    /// Presses a key as macOS does for a key with Command: the window gets it first, and the menus get it when
+    /// the window did not use it. It gives the menu item that had the key.
+    pub fn key_with_menus(&self, stroke: &str) -> Option<String> {
+        let keystroke = parsed(stroke);
+        let down = PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        let propagates = (self.window()).is_none_or(|mut window| {
+            window.update(|window, cx| window.dispatch_event(down, cx).propagate)
+        });
+        // AppKit calls the menu before the app handles its next task.
+        let item = (self.menu_items().into_iter())
+            .filter(|_| propagates)
+            .find(|item| {
+                !item.is_gray
+                    && item
+                        .keys
+                        .as_ref()
+                        .is_some_and(|keys| parsed(keys) == keystroke)
+            });
+        if let Some(item) = &item {
+            self.cx
+                .update(|cx| cx.dispatch_action(item.action.as_ref()));
+        }
+        self.cx.run_until_parked();
+        self.key_up(stroke);
+        item.map(|item| item.path)
+    }
+
+    fn menu_items(&self) -> Vec<TestMenuItem> {
+        self.cx.update(|cx| {
+            let mut items = Vec::new();
+            for menu in cx.get_menus().unwrap_or_default() {
+                collect_items(&menu, menu.name.as_ref(), cx, &mut items);
+            }
+            items
+        })
+    }
+
     /// The text in the clipboard of the test platform.
     pub fn clipboard(&self) -> Option<String> {
         self.cx.read_from_clipboard()?.text()
@@ -456,6 +597,53 @@ impl TestApp {
     fn window(&self) -> Option<VisualTestContext> {
         let window = *self.cx.windows().first()?;
         Some(VisualTestContext::from_window(window, &self.cx))
+    }
+}
+
+struct TestMenuItem {
+    path: String,
+    action: Box<dyn Action>,
+    keys: Option<String>,
+    is_gray: bool,
+    is_checked: bool,
+}
+
+/// Follows the rules of GPUI for the menus of macOS: the first key binding of an action gives the keys, and
+/// an item is gray when nothing listens to the type of its action.
+fn collect_items(menu: &OwnedMenu, path: &str, cx: &mut App, items: &mut Vec<TestMenuItem>) {
+    for item in &menu.items {
+        match item {
+            OwnedMenuItem::Action {
+                name,
+                action,
+                checked,
+                ..
+            } => {
+                let keys = {
+                    let keymap = cx.key_bindings();
+                    let keymap = keymap.borrow();
+                    keymap
+                        .bindings_for_action(action.as_ref())
+                        .next()
+                        .map(|binding| {
+                            let keys = binding.keystrokes().iter();
+                            let keys = keys.map(|key| key.unparse(OperatingSystem::Mac));
+                            keys.collect::<Vec<_>>().join(" ")
+                        })
+                };
+                items.push(TestMenuItem {
+                    path: format!("{path} > {name}"),
+                    is_gray: !cx.is_action_available(action.as_ref()),
+                    action: action.boxed_clone(),
+                    keys,
+                    is_checked: *checked,
+                });
+            }
+            OwnedMenuItem::Submenu(submenu) => {
+                collect_items(submenu, &format!("{path} > {}", submenu.name), cx, items);
+            }
+            OwnedMenuItem::Separator | OwnedMenuItem::SystemMenu(_) => {}
+        }
     }
 }
 

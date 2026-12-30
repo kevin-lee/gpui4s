@@ -39,6 +39,24 @@ object Cmd {
 
     case WriteClipboard[F[*], Msg](text: String) extends Action[F, Msg]
 
+    /** Shows the dialog of the platform that opens files. */
+    case OpenFiles[F[*], Msg](
+      options: OpenOptions,
+      toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg,
+    ) extends Action[F, Msg]
+
+    /** The same for folders. */
+    case OpenFolders[F[*], Msg](
+      options: OpenOptions,
+      toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg,
+    ) extends Action[F, Msg]
+
+    /** Shows the dialog of the platform that asks for the place of a new file. */
+    case SaveFile[F[*], Msg](
+      options: SaveOptions,
+      toMsg: Either[FileDialogError, Option[FilePath]] => Msg,
+    ) extends Action[F, Msg]
+
     /** Ends the app. While work with [[OnClose.Ask]] runs, a person gets the question first. */
     case Quit[F[*], Msg]() extends Action[F, Msg]
 
@@ -77,6 +95,32 @@ object Cmd {
     */
   def writeClipboard[F[*], Msg](text: String): Cmd[F, Msg] = Cmd(Chain.one(Action.WriteClipboard(text)))
 
+  /** Shows the dialog that opens files, and gives the paths. `None` means that the person cancelled.
+    *
+    * The app continues to work while the dialog is open, so a person can open a second one. An app that wants only one
+    * keeps that in its model. The app reads the files itself, for example with `Cmd.attempt`.
+    *
+    * A browser has no such dialog, and gives `FileDialogError.Unavailable`.
+    */
+  def openFiles[F[*], Msg](options: OpenOptions)(
+    toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg
+  ): Cmd[F, Msg] = Cmd(Chain.one(Action.OpenFiles(options, toMsg)))
+
+  /** The same as [[openFiles]] for folders. */
+  def openFolders[F[*], Msg](options: OpenOptions)(
+    toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg
+  ): Cmd[F, Msg] = Cmd(Chain.one(Action.OpenFolders(options, toMsg)))
+
+  /** Shows the dialog that asks for the place and the name of a new file, and gives its path. `None` means that the person
+    * cancelled. When a file with this name exists, the dialog asks if the app can replace it. The app writes the file
+    * itself.
+    *
+    * A browser has no such dialog, and gives `FileDialogError.Unavailable`.
+    */
+  def saveFile[F[*], Msg](options: SaveOptions)(
+    toMsg: Either[FileDialogError, Option[FilePath]] => Msg
+  ): Cmd[F, Msg] = Cmd(Chain.one(Action.SaveFile(options, toMsg)))
+
   /** Ends the app, as a click on the close button does. While work with `askBeforeClose` runs, a person gets the
     * question first, also for work of the same command.
     */
@@ -102,6 +146,9 @@ object Cmd {
       case Action.Focus(handle) => Action.Focus(handle)
       case Action.ReadClipboard(toMsg) => Action.ReadClipboard(toMsg)
       case Action.WriteClipboard(text) => Action.WriteClipboard(text)
+      case Action.OpenFiles(options, toMsg) => Action.OpenFiles(options, toMsg)
+      case Action.OpenFolders(options, toMsg) => Action.OpenFolders(options, toMsg)
+      case Action.SaveFile(options, toMsg) => Action.SaveFile(options, toMsg)
       case Action.Quit() => Action.Quit()
       case Action.QuitNow() => Action.QuitNow()
     })

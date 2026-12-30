@@ -23,6 +23,19 @@ final class DragType[A] private (val name: String) {
 object DragType {
   def apply[A](name: String): DragType[A] = new DragType[A](name)
 
+  /** Files and folders that a person drags into the window from another app, for example from the Finder:
+    * {{{
+    * div.onDrop(DragType.files)(files => Msg.Open(files))
+    * }}}
+    *
+    * It works only on the desktop. In a browser no such drop arrives, and `onError` gets
+    * `RuntimeError.NotSupported` one time.
+    *
+    * GPUI gives each path as text. When the path is not valid Unicode, the text has the replacement character `\uFFFD`,
+    * and it does not open the file.
+    */
+  val files: DragType[List[FilePath]] = new DragType("gpui4s.files")
+
   extension (dragType: DragType[?]) {
 
     /** Only the same object is the same kind. */

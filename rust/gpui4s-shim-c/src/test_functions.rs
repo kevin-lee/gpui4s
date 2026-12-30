@@ -6,6 +6,9 @@
 //! not have to be the main thread.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{Modifiers, ScrollDelta, point, px};
@@ -301,6 +304,110 @@ pub unsafe extern "C" fn g4s_test_bounds(node: u64, out: *mut [f32; 4]) -> i32 {
         unsafe { out.write([x, y, width, height]) };
         Ok(())
     })
+}
+
+/// The paths in `bytes`, one on each line. A path does not have to be valid Unicode.
+fn paths_of(bytes: &[u8]) -> Vec<PathBuf> {
+    (bytes.split(|&byte| byte == b'\n'))
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+        .collect()
+}
+
+/// Drags files from another app to a place in the first window. `paths` has one path on each line.
+///
+/// # Safety
+///
+/// `paths` must point to `len` bytes that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_drag_files(paths: *const u8, len: usize, x: f32, y: f32) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let paths = paths_of(unsafe { bytes_of(paths, len) }?);
+        with_app(|app| app.drag_files(x, y, &paths))
+    })
+}
+
+/// Drops the files of `g4s_test_drag_files`.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_drop_files(x: f32, y: f32) -> i32 {
+    guard(|| with_app(|app| app.drop_files(x, y)))
+}
+
+/// Which file dialog waits for an answer: 0 none, 1 one that opens files or folders, 2 one for a new file.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_dialog() -> i32 {
+    with_app(|app| match (app.has_open_dialog(), app.has_save_dialog()) {
+        (true, _) => 1,
+        (false, true) => 2,
+        (false, false) => 0,
+    })
+    .unwrap_or(0)
+}
+
+/// Selects the paths in the file dialog that waits, one on each line. With no path, it cancels the dialog.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no dialog is open.
+///
+/// # Safety
+///
+/// `paths` must point to `len` bytes that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_answer_dialog(paths: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let paths = paths_of(unsafe { bytes_of(paths, len) }?);
+        found(with_app(|app| {
+            if app.has_open_dialog() {
+                let paths = Some(paths).filter(|paths| !paths.is_empty());
+                app.choose_paths(paths).is_some()
+            } else {
+                let path = paths.into_iter().next();
+                app.choose_new_path(path).is_some()
+            }
+        })?)
+    })
+}
+
+/// Copies the items of the menus, one on each line, and returns the full length. A line is for example
+/// `File > Save [cmd-s] (gray)`.
+///
+/// # Safety
+///
+/// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_menus(buffer: *mut u8, capacity: usize) -> usize {
+    let lines = with_app(|app| app.menu_lines()).unwrap_or_default();
+    // SAFETY: the caller promises it.
+    unsafe { copy_out(lines.join("\n").as_bytes(), buffer, capacity) }
+}
+
+/// Clicks a menu item, for example `File > Save`.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when it is gray, or when there is none.
+///
+/// # Safety
+///
+/// `path` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_click_menu(path: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let path = unsafe { text_of(path, len) }?;
+        found(with_app(|app| app.click_menu(path))?)
+    })
+}
+
+/// Presses and releases a key, and gives it to the menus when the window does not use it, as macOS does for a
+/// key with Command. Returns 1 when a menu item had the key, and 0 when not.
+///
+/// # Safety
+///
+/// `key` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_key_with_menus(key: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller promises it.
+    (unsafe { text_of(key, len) })
+        .and_then(|key| with_app(|app| app.key_with_menus(key)))
+        .map_or(0, |item| i32::from(item.is_some()))
 }
 
 /// Clicks the close button of the first window, as a person does.

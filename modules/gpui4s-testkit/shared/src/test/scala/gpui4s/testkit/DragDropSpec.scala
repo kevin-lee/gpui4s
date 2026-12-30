@@ -18,6 +18,9 @@ import java.util.concurrent.atomic.AtomicReference
 object DragDropSpec extends Properties {
 
   override def tests: List[Test] = List(
+    example("DragType.files gets the paths of files from another app, next to other kinds", testFiles),
+    example("files with no handler, or with a different kind of the same name, are reported", testFilesWithNoTarget),
+    example("without files from outside, the first target is reported one time", testMissingFiles),
     example("a drop gives the value of the dragged element to the target", testDrop),
     example("the value and the message go through map, a memo and a row of a list", testInside),
     example("a target gets the drop of the kind that it has a handler for", testKinds),
@@ -68,8 +71,10 @@ object DragDropSpec extends Properties {
   private def at(x: Int, y: Int): Position = Position(x.px, y.px)
 
   /** Each message goes to the end of the model, and the last text of the window shows the model. */
-  private def start(view: Element[String]): App = {
-    val app = App(ReferenceBackend.create(), new AtomicReference(List.empty))
+  private def start(view: Element[String]): App = startWith(ReferenceBackend.create())(view)
+
+  private def startWith(backend: ReferenceBackend)(view: Element[String]): App = {
+    val app = App(backend, new AtomicReference(List.empty))
     val _   = Runtime.start(
       Program[Id, String, String](
         ("", Cmd.none),
@@ -79,6 +84,7 @@ object DragDropSpec extends Properties {
       ),
       WindowOptions("test", 300.px, 200.px),
       CloseQuestion.default,
+      _ => List.empty,
       _ => List.empty,
       app.backend,
     ) { error =>
@@ -143,6 +149,61 @@ object DragDropSpec extends Properties {
         seen.get ==== List(DropEvent(at(5, 6), Bounds(at(1, 2), 30.px, 40.px), Set(ModifierKey.Alt))),
         app.model ==== "".some,
         app.errors.get ==== List.empty,
+      )
+    )
+  }
+
+  private val file: FilePath = FilePath("/tmp/한글 파일.txt")
+
+  private def dropFiles(app: App): Unit = app.targets.foreach { target =>
+    app
+      .backend
+      .send(
+        List(Event.FilesDropped(target, List(file, FilePath("/b")), at(5, 6), Bounds(at(1, 2), 3.px, 4.px), Set.empty))
+      )
+  }
+
+  def testFiles: Result = {
+    val target = div.onDrop(CardDrag)(id => show"card $id").onDropWith(DragType.files) { (files, event) =>
+      s"${files.map(_.name).mkString(",")} at ${event.position.x.value.toInt.show}".some
+    }
+    val app    = start(div(div.draggable(CardDrag, 1), target))
+    dropFiles(app)
+    app.dropAll()
+    Result.all(List(app.model ==== "[한글 파일.txt,b at 5][card 1]".some, app.errors.get ==== List.empty))
+  }
+
+  def testFilesWithNoTarget: Result = {
+    val other: DragType[String] = DragType(DragType.files.name)
+    val gone                    = start(div(div.onDrop(CardDrag)(_.toString)))
+    val same                    = start(div(div.onDrop(other)(identity)))
+    dropFiles(gone)
+    dropFiles(same)
+    Result.all(
+      List(
+        gone.errors.get ==== gone.targets.map(RuntimeError.HandlerNotFound(_)),
+        same.errors.get ==== List(RuntimeError.DragTypesDiffer(DragType.files.name)),
+        (gone.model, same.model) ==== (("".some, "".some)),
+      )
+    )
+  }
+
+  def testMissingFiles: Result = {
+    val backend = ReferenceBackend.without(Set(PlatformFeature.OutsideFiles))
+    // The list makes its rows later, and each row is a target.
+    val app     = startWith(backend)(
+      div(
+        div.onDrop(CardDrag)(_.toString),
+        virtualList(Vector(1, 2, 3), 20.px)(identity)(_ => div.onDrop(DragType.files)(_ => "files")),
+      )
+    )
+    val none    = startWith(ReferenceBackend.without(Set(PlatformFeature.OutsideFiles)))(div.onDrop(CardDrag)(_.show))
+    app.dropAll()
+    Result.all(
+      List(
+        app.targets.length ==== 4,
+        app.errors.get ==== List(RuntimeError.NotSupported(PlatformFeature.OutsideFiles)),
+        none.errors.get ==== List.empty,
       )
     )
   }

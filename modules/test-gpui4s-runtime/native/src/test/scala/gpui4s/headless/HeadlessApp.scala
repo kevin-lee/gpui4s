@@ -1,6 +1,8 @@
 package gpui4s.headless
 
+import cats.derived.*
 import cats.syntax.all.*
+import cats.{Eq, Show}
 import gpui4s.core.{ImageSource, KeyPress}
 import gpui4s.protocol.{EventKind, ImageId, NodeId}
 import gpui4s.runtime.{BackendError, NativeBackend, StartError, UnsafeRun}
@@ -242,6 +244,34 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
     else if (ShimTestC.waitForWakes((wakeCount + 1).toUInt, 10000.toUInt) === 0) awaitTexts(expected)
     else drawnTexts === expected
 
+  /** Drags files from another app to a place in the window, and drops them there. */
+  def dropFiles(paths: List[String], x: Float, y: Float): Either[BackendError, Unit] =
+    withText(paths.mkString("\n"))(ShimTestC.dragFiles(_, _, x, y))
+      .flatMap(_ => HeadlessBackend.result(ShimTestC.dropFiles(x, y)))
+
+  /** The file dialog that waits for an answer. */
+  def dialog: Option[HeadlessApp.Dialog] = ShimTestC.dialog() match {
+    case 1 => HeadlessApp.Dialog.Open.some
+    case 2 => HeadlessApp.Dialog.Save.some
+    case _ => none
+  }
+
+  /** Selects the paths in the file dialog. An empty list cancels it. */
+  def answerDialog(paths: List[String]): Either[BackendError, Unit] =
+    withText(paths.mkString("\n"))(ShimTestC.answerDialog(_, _))
+
+  /** The menu items, for example `File > Save [cmd-s] (gray)`. */
+  def menuLines: List[String] = NativeBackend.readText(ShimTestC.menus(_, _)).split("\n").toList.filter(_.nonEmpty)
+
+  /** Clicks a menu item, for example `File > Save`. It gives an error for a gray item. */
+  def clickMenu(path: String): Either[BackendError, Unit] = withText(path)(ShimTestC.clickMenu(_, _))
+
+  /** Presses a key as macOS does for a key with Command: the window gets it first, and then the menus. It gives `true`
+    * when a menu item had the key.
+    */
+  def keyWithMenus(key: String): Boolean =
+    NativeBackend.withBytes(key.getBytes(StandardCharsets.UTF_8))(ShimTestC.keyWithMenus(_, _)) === 1
+
   def title: String = NativeBackend.readText(ShimTestC.title(_, _))
 
   /** Clicks the close button. It gives an error when the window stays open. */
@@ -274,6 +304,11 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
   def treesAgree: Boolean = HeadlessBackend.shimTree === HeadlessBackend.treeOf(backend.referenceTree)
 }
 object HeadlessApp {
+
+  enum Dialog derives Eq, Show {
+    case Open
+    case Save
+  }
 
   /** In pixels, from the top left corner of the window content. */
   final case class Bounds(x: Float, y: Float, width: Float, height: Float)

@@ -45,6 +45,12 @@ enum CodeKind derives Eq, Show {
   case TextAlign
   case ArcSize
   case ArcDirection
+  case PathKind
+  case PathCount
+  case PathsResult
+  case MenuItem
+  case MenuMark
+  case MenuCommand
 }
 
 /** The part of a message that has a number with limits. */

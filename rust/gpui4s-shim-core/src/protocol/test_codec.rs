@@ -5,6 +5,7 @@ use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
 use super::command::{
     Command, Focusability, KeyBinding, Shortcut, code as command_code, focusability,
 };
+use super::dialog::PathsResult;
 use super::error::{CodeKind, ProtocolError};
 use super::event::{
     ClickSource, ClipboardResult, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton,
@@ -326,6 +327,24 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 payload.list(bindings)
             });
         }
+        Command::SetMenus { menus } => {
+            writer.message(command_code::SET_MENUS, |payload| payload.list(menus));
+        }
+        Command::ChoosePaths {
+            request,
+            kind,
+            options,
+        } => writer.message(command_code::CHOOSE_PATHS, |payload| {
+            request.write(payload);
+            kind.write(payload);
+            options.write(payload);
+        }),
+        Command::ChooseSavePath { request, options } => {
+            writer.message(command_code::CHOOSE_SAVE_PATH, |payload| {
+                request.write(payload);
+                options.write(payload);
+            });
+        }
     }
 }
 
@@ -509,6 +528,15 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
             height: Pixels::read(reader)?,
             modifiers: read_modifiers(reader)?,
         },
+        event_code::FILES_DROPPED => Event::FilesDropped {
+            target: NodeId::read(reader)?,
+            files: reader.list(4)?,
+            position: Position::read(reader)?,
+            origin: Position::read(reader)?,
+            width: Pixels::read(reader)?,
+            height: Pixels::read(reader)?,
+            modifiers: read_modifiers(reader)?,
+        },
         event_code::CANVAS_RESIZED => Event::CanvasResized {
             node: NodeId::read(reader)?,
             width: Pixels::read(reader)?,
@@ -531,6 +559,10 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         event_code::CLIPBOARD_READ => Event::ClipboardRead {
             request: RequestId::read(reader)?,
             result: read_clipboard_result(reader)?,
+        },
+        event_code::PATHS_CHOSEN => Event::PathsChosen {
+            request: RequestId::read(reader)?,
+            result: PathsResult::read(reader)?,
         },
         _ => return Ok(None),
     };

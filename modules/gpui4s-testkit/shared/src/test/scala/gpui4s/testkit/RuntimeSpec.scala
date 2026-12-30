@@ -80,6 +80,8 @@ object RuntimeSpec extends Properties {
   ) extends Backend {
     override def protocolVersion: Int = version
 
+    override def missing: Set[PlatformFeature] = reference.missing
+
     override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] =
       reference.start(config, callbacks).flatMap(_ => onStart(callbacks))
 
@@ -99,7 +101,9 @@ object RuntimeSpec extends Properties {
     App(
       reference,
       errors,
-      Runtime.start(program, options, CloseQuestion.default, _ => List.empty, backendOf(reference))(errors.add)
+      Runtime.start(program, options, CloseQuestion.default, _ => List.empty, _ => List.empty, backendOf(reference))(
+        errors.add
+      )
     )
   }
 
@@ -655,7 +659,7 @@ object RuntimeSpec extends Properties {
   def testOnErrorFails: Result = {
     val backend = ReferenceBackend.create()
     val started =
-      Runtime.start(Counter.program, options, CloseQuestion.default, _ => List.empty, backend)(error =>
+      Runtime.start(Counter.program, options, CloseQuestion.default, _ => List.empty, _ => List.empty, backend)(error =>
         sys.error(error.message)
       )
     backend.sendBytes(Array.empty)

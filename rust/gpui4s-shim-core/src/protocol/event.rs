@@ -1,4 +1,5 @@
 use super::command::EventKind;
+use super::dialog::{PathsResult, write_paths};
 use super::number::{
     ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision,
     WindowId,
@@ -247,6 +248,17 @@ pub enum Event {
         height: Pixels,
         modifiers: Modifiers,
     },
+    /// A person dropped files from another app on the node `target`, which accepts them. The other fields
+    /// are the same as in `Dropped`.
+    FilesDropped {
+        target: NodeId,
+        files: Vec<String>,
+        position: Position,
+        origin: Position,
+        width: Pixels,
+        height: Pixels,
+        modifiers: Modifiers,
+    },
     /// A canvas has this size in the frame that GPUI draws now, and it needs a drawing for it. Scala
     /// answers as for `RowsNeeded`.
     CanvasResized {
@@ -276,6 +288,11 @@ pub enum Event {
         request: RequestId,
         result: ClipboardResult,
     },
+    /// The answer to `ChoosePaths` and to `ChooseSavePath`.
+    PathsChosen {
+        request: RequestId,
+        result: PathsResult,
+    },
 }
 
 /// The operation codes of the events.
@@ -296,12 +313,14 @@ pub(super) mod code {
     pub const DISMISSED: u16 = 0x000e;
     pub const DROPPED: u16 = 0x000f;
     pub const CANVAS_RESIZED: u16 = 0x0010;
+    pub const FILES_DROPPED: u16 = 0x0011;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
     pub const CLOSE_DELAYED: u16 = 0x0031;
     pub const IMAGE_FAILED: u16 = 0x0040;
     pub const CLIPBOARD_READ: u16 = 0x0050;
+    pub const PATHS_CHOSEN: u16 = 0x0060;
 }
 
 /// The first byte of the payload of [`Event::StartFailed`].
@@ -394,13 +413,15 @@ impl Event {
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
             | Event::Dropped { .. }
+            | Event::FilesDropped { .. }
             | Event::CanvasResized { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
             | Event::CloseDelayed
             | Event::ImageFailed { .. }
-            | Event::ClipboardRead { .. } => None,
+            | Event::ClipboardRead { .. }
+            | Event::PathsChosen { .. } => None,
         }
     }
 
@@ -532,6 +553,23 @@ impl Event {
                 height.write(payload);
                 payload.u8(modifiers.mask());
             }),
+            Event::FilesDropped {
+                target,
+                files,
+                position,
+                origin,
+                width,
+                height,
+                modifiers,
+            } => writer.message(code::FILES_DROPPED, |payload| {
+                target.write(payload);
+                write_paths(files, payload);
+                position.write(payload);
+                origin.write(payload);
+                width.write(payload);
+                height.write(payload);
+                payload.u8(modifiers.mask());
+            }),
             Event::CanvasResized {
                 node,
                 width,
@@ -569,6 +607,12 @@ impl Event {
             }
             Event::ClipboardRead { request, result } => {
                 writer.message(code::CLIPBOARD_READ, |payload| {
+                    request.write(payload);
+                    result.write(payload);
+                });
+            }
+            Event::PathsChosen { request, result } => {
+                writer.message(code::PATHS_CHOSEN, |payload| {
                     request.write(payload);
                     result.write(payload);
                 });

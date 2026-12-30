@@ -13,6 +13,8 @@ export gpui4s.core.{ClipboardError, CloseQuestion, Cmd, Program, Sub, WindowOpti
 export gpui4s.core.{ClickEvent, Color, CursorStyle, Fraction, Key, Opacity, Pixels, Rems, Style}
 export gpui4s.core.{HoverEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent}
 export gpui4s.core.{ImageBytes, ImageFormat, ImageSource, ObjectFit}
+export gpui4s.core.{FileDialogError, FilePath, OpenOptions, SaveOptions}
+export gpui4s.core.{Menu, MenuCommand, MenuItem, MenuMark}
 export gpui4s.core.{Action, KeyBinding, Shortcut, ShortcutKey}
 export gpui4s.core.{FocusHandle, KeyDownEvent, KeyName, KeyPress, KeyUpEvent, Keystroke, ModifierKey}
 

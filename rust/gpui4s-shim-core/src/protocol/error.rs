@@ -44,6 +44,12 @@ pub enum CodeKind {
     TextAlign,
     ArcSize,
     ArcDirection,
+    PathKind,
+    PathCount,
+    PathsResult,
+    MenuItem,
+    MenuMark,
+    MenuCommand,
 }
 
 /// The part of a message that has a number with limits.
