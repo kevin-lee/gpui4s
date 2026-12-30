@@ -144,6 +144,97 @@ pub unsafe extern "C" fn g4s_test_key_up(key: *const u8, len: usize) -> i32 {
     })
 }
 
+/// Types a text into the field with the focus, one character after the other.
+///
+/// # Safety
+///
+/// `text` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_type_text(text: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let text = unsafe { text_of(text, len) }?;
+        with_app(|app| app.type_text(text))
+    })
+}
+
+/// Shows text of the Input Method Editor (IME) that is not finished.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no field has the focus.
+///
+/// # Safety
+///
+/// `text` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_compose(text: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let text = unsafe { text_of(text, len) }?;
+        found(with_app(|app| app.compose(text))?)
+    })
+}
+
+/// The IME finishes its text.
+/// Returns `G4S_ERR_INVALID_ARGUMENT` when no field has the focus.
+///
+/// # Safety
+///
+/// `text` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_commit(text: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let text = unsafe { text_of(text, len) }?;
+        found(with_app(|app| app.commit(text))?)
+    })
+}
+
+/// Copies what a text field shows, and returns the full length. It has 4 lines: the start of the
+/// selection, the cursor, the text that the IME did not finish, and the whole text. The first 2 are
+/// numbers of UTF-16 units. It is empty when no window shows the field.
+///
+/// # Safety
+///
+/// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_field(node: u64, buffer: *mut u8, capacity: usize) -> usize {
+    let field = SHIM.with_borrow(|shim| {
+        shim.as_ref()
+            .and_then(|shim| shim.field_state(NodeId(node)))
+            .map_or(String::new(), |field| field.to_lines())
+    });
+    // SAFETY: the caller promises it.
+    unsafe { copy_out(field.as_bytes(), buffer, capacity) }
+}
+
+/// Copies the text in the clipboard of the test platform, and returns the full length.
+///
+/// # Safety
+///
+/// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_clipboard(buffer: *mut u8, capacity: usize) -> usize {
+    let text = with_app(|app| app.clipboard())
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    // SAFETY: the caller promises it.
+    unsafe { copy_out(text.as_bytes(), buffer, capacity) }
+}
+
+/// Puts a text into the clipboard of the test platform, as another app does.
+///
+/// # Safety
+///
+/// `text` must point to `len` bytes of UTF-8 that nobody changes during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn g4s_test_set_clipboard(text: *const u8, len: usize) -> i32 {
+    guard(|| {
+        // SAFETY: the caller promises it.
+        let text = unsafe { text_of(text, len) }?;
+        with_app(|app| app.set_clipboard(text))
+    })
+}
+
 /// The node that had the focus in the last frame. It is 0 when no node had it, because Scala gives
 /// no node this ID.
 #[unsafe(no_mangle)]

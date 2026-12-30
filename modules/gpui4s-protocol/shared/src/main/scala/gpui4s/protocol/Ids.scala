@@ -21,6 +21,16 @@ object WindowId extends Newtype[Long], CatsEqShow[Long]
 type ImageId = ImageId.Type
 object ImageId extends Newtype[Long], CatsEqShow[Long]
 
+/** The number of the last change of a text field that a message knows. It starts with 0, and the shim adds 1 for each
+  * change of a person.
+  */
+type TextRevision = TextRevision.Type
+object TextRevision extends Newtype[Long], CatsEqShow[Long]
+
+/** The ID of a question to the shim. The Scala runtime makes it, and the answer has it too. */
+type RequestId = RequestId.Type
+object RequestId extends Newtype[Long], CatsEqShow[Long]
+
 /** The place of a node in the list of children of its parent. The first child has 0. */
 type ChildIndex = ChildIndex.Type
 object ChildIndex extends InlinedNumericMin[Int], CatsEqShow[Int] {

@@ -31,6 +31,8 @@ enum CodeKind derives Eq, Show {
   case ImageFormat
   case ObjectFit
   case ImageColors
+  case TextUpdate
+  case ClipboardResult
 }
 
 /** The part of a message that has a number with limits. */

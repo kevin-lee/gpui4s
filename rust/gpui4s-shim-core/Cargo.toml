@@ -19,6 +19,8 @@ drawn-texts = []
 
 [dependencies]
 gpui.workspace = true
+# The cursor of a text field moves over whole characters.
+unicode-segmentation.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen.workspace = true

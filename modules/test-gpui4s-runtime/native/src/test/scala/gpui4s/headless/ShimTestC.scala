@@ -64,6 +64,32 @@ object ShimTestC {
   @blocking
   def keyUp(key: Ptr[Byte], len: CSize): CInt = extern
 
+  /** Types a text into the field with the focus, one character after the other. */
+  @name("g4s_test_type_text")
+  @blocking
+  def typeText(text: Ptr[Byte], len: CSize): CInt = extern
+
+  /** The Input Method Editor (IME) shows a text that is not finished. */
+  @name("g4s_test_compose")
+  @blocking
+  def compose(text: Ptr[Byte], len: CSize): CInt = extern
+
+  /** The IME finishes its text. */
+  @name("g4s_test_commit")
+  @blocking
+  def commit(text: Ptr[Byte], len: CSize): CInt = extern
+
+  /** 4 lines: the start of the selection, the cursor, the unfinished text of the IME, and the whole text. */
+  @name("g4s_test_field")
+  def field(node: CLongLong, buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  /** The text in the clipboard of the test platform. */
+  @name("g4s_test_clipboard")
+  def clipboard(buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  @name("g4s_test_set_clipboard")
+  def setClipboard(text: Ptr[Byte], len: CSize): CInt = extern
+
   /** The node that had the focus in the last frame, or 0. */
   @name("g4s_test_focus")
   def focus(): CLongLong = extern

@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels,
-    Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, point, px,
+    App, ClipboardItem, InputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    OperatingSystem, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
+    VisualTestContext, point, px,
 };
 
 use crate::app::Shim;
@@ -21,6 +22,7 @@ use crate::wake::WakeSignal;
 /// it. It does not have to be the main thread of the process.
 pub struct TestApp {
     cx: TestAppContext,
+    shim: Rc<Shim>,
     dispatcher: TestDispatcher,
     wake_signal: Arc<WakeSignal>,
 }
@@ -38,6 +40,7 @@ impl TestApp {
         cx.run_until_parked();
         let app = Self {
             cx,
+            shim: shim.clone(),
             dispatcher,
             wake_signal: shim.wake_signal().clone(),
         };
@@ -170,6 +173,69 @@ impl TestApp {
         self.cx.run_until_parked();
     }
 
+    /// Types a text into the field with the focus, one character after the other. The platform first
+    /// gives each key to the app, and then the text to the field.
+    pub fn type_text(&self, text: &str) {
+        for character in text.chars() {
+            let key = match character {
+                ' ' => "space".to_owned(),
+                '\n' => "enter".to_owned(),
+                other => other.to_lowercase().to_string(),
+            };
+            let keystroke = Keystroke {
+                modifiers: Modifiers::none(),
+                key,
+                key_char: Some(character.to_string()),
+            };
+            if let Some(mut window) = self.window() {
+                window.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+            }
+        }
+        self.cx.run_until_parked();
+    }
+
+    /// Does what the Input Method Editor (IME) of the platform does while its text is not finished.
+    /// `false` means that no field has the focus.
+    pub fn compose(&self, text: &str) -> bool {
+        self.with_input(|input, window, cx| {
+            input.replace_and_mark_text_in_range(None, text, None, window, cx);
+        })
+    }
+
+    /// The IME finishes its text.
+    pub fn commit(&self, text: &str) -> bool {
+        self.with_input(|input, window, cx| {
+            input.replace_text_in_range(None, text, window, cx);
+        })
+    }
+
+    pub(crate) fn with_input(
+        &self,
+        act: impl FnOnce(&mut dyn InputHandler, &mut gpui::Window, &mut App),
+    ) -> bool {
+        let found = self.window().is_some_and(|mut window| {
+            window.update(|window, cx| match self.shim.focused_input(window, cx) {
+                Some(mut input) => {
+                    act(&mut input, window, cx);
+                    true
+                }
+                None => false,
+            })
+        });
+        self.cx.run_until_parked();
+        found
+    }
+
+    /// The text in the clipboard of the test platform.
+    pub fn clipboard(&self) -> Option<String> {
+        self.cx.read_from_clipboard()?.text()
+    }
+
+    pub fn set_clipboard(&self, text: &str) {
+        self.cx
+            .write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    }
+
     /// Does what GPUI does directly before it draws a frame. The test platform has no frames.
     pub fn next_frame(&self) {
         if let Some(mut window) = self.window() {
@@ -268,6 +334,18 @@ impl TestApp {
         self.cx.run_until_parked();
     }
 
+    /// Presses and releases the left mouse button, as the last one of `count` fast clicks.
+    pub fn press_times(&self, x: f32, y: f32, count: usize) {
+        if let Some(mut window) = self.window() {
+            window.simulate_event(gpui::MouseDownEvent {
+                position: point(px(x), px(y)),
+                click_count: count,
+                ..Default::default()
+            });
+        }
+        self.button_up(x, y, MouseButton::Left);
+    }
+
     /// The message and the detail of the question that waits for an answer.
     pub fn question(&self) -> Option<(String, String)> {
         self.cx.pending_prompt()
@@ -315,6 +393,7 @@ impl TestApp {
     pub fn end(self) {
         let Self {
             cx,
+            shim: _,
             dispatcher,
             wake_signal,
         } = self;

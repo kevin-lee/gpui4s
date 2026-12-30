@@ -140,6 +140,22 @@ fn show(id: u64, image: u64) -> Command {
     }
 }
 
+fn field_text(id: u64, revision: u64, update: TextUpdate, text: &str) -> Command {
+    Command::SetFieldText {
+        id: node(id),
+        revision: TextRevision(revision),
+        update,
+        text: text.to_owned(),
+    }
+}
+
+fn placeholder(id: u64, text: &str) -> Command {
+    Command::SetPlaceholder {
+        id: node(id),
+        text: text.to_owned(),
+    }
+}
+
 fn image_style(id: u64, object_fit: ObjectFit) -> Command {
     Command::SetImageStyle {
         id: node(id),
@@ -177,7 +193,7 @@ fn title(window: u64, title: &str) -> Command {
 
 /// 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`)
 /// has no parent. The window 1 shows 1. 6 (`Img`) and 7 (`Svg`) have no parent and no image. The image
-/// 1 is a PNG, and the image 2 is an SVG. `ReferenceTreeSpec` has the same tree.
+/// 1 is a PNG, and the image 2 is an SVG. 8 (`TextField`) has no parent and no text. `ReferenceTreeSpec` has the same tree.
 fn setup() -> Vec<Command> {
     vec![
         create(1, NodeKind::Div),
@@ -187,6 +203,7 @@ fn setup() -> Vec<Command> {
         create(5, NodeKind::Div),
         create(6, NodeKind::Img),
         create(7, NodeKind::Svg),
+        create(8, NodeKind::TextField),
         add_image(1, bytes(ImageFormat::Png, &[1, 2])),
         add_image(2, bytes(ImageFormat::Svg, b"<svg/>")),
         insert(1, 0, 2),
@@ -310,6 +327,22 @@ fn error_cases() -> Vec<(Command, TreeError)> {
             TreeError::DuplicateImage { id: ImageId(1) },
         ),
         (remove_image(99), unknown_image),
+        (insert(8, 0, 5), wrong(8, NodeKind::Div)),
+        (text(8, "a"), wrong(8, NodeKind::Text)),
+        (show(8, 1), wrong(8, NodeKind::Img)),
+        (image_style(8, ObjectFit::Fill), wrong(8, NodeKind::Img)),
+        (focus(8), TreeError::NotFocusable { id: node(8) }),
+        (field_text(99, 0, TextUpdate::Correct, "a"), unknown_node),
+        (
+            field_text(1, 0, TextUpdate::Correct, "a"),
+            wrong(1, NodeKind::TextField),
+        ),
+        (
+            field_text(3, 0, TextUpdate::Correct, "a"),
+            wrong(3, NodeKind::TextField),
+        ),
+        (placeholder(99, "a"), unknown_node),
+        (placeholder(6, "a"), wrong(6, NodeKind::TextField)),
     ]
 }
 
@@ -338,6 +371,14 @@ fn commands_to_undo() -> Vec<Command> {
         image_style(6, ObjectFit::Cover),
         add_image(3, ImageSource::Uri { uri: "new".into() }),
         remove_image(1),
+        field_text(8, 3, TextUpdate::Replace, "changed"),
+        placeholder(8, "changed"),
+        Command::WriteClipboard {
+            text: "copied".to_owned(),
+        },
+        Command::ReadClipboard {
+            request: RequestId(1),
+        },
         Command::Quit,
     ]
 }
@@ -433,6 +474,7 @@ fn a_focus_is_a_task_and_only_a_node_that_can_have_it_gets_it() {
     let expected = Changes {
         redraw: false,
         tasks: vec![WindowTask::Focus { id: node(4) }],
+        fields: vec![],
     };
     assert_eq!(tree.apply_all(vec![focus(4)]), Ok(expected));
     assert!(tree.is_focusable(node(4)));
@@ -459,8 +501,8 @@ fn a_node_knows_the_nodes_around_it_and_its_window() {
 }
 
 #[test]
-fn images_can_have_styles_listeners_and_the_focus() {
-    for id in [6, 7] {
+fn images_and_text_fields_can_have_styles_listeners_and_the_focus() {
+    for id in [6, 7, 8] {
         let tree = tree_after(vec![
             style(id, vec![StyleProperty::Display(Display::Flex)]),
             listen(id, &[EventKind::Click]),
@@ -492,17 +534,17 @@ fn an_img_always_has_an_id_because_gpui_keeps_its_place_in_an_animation() {
 #[test]
 fn many_nodes_show_one_image_and_a_removed_image_is_a_task() {
     let mut tree = tree_after(vec![
-        create(8, NodeKind::Img),
+        create(9, NodeKind::Img),
         show(6, 1),
         show(7, 2),
-        show(8, 1),
+        show(9, 1),
     ]);
     let image_of = |tree: &RetainedTree, id| match tree.node(node(id)) {
         Some(Node::Img(img)) => img.image,
         Some(Node::Svg(svg)) => svg.image,
         other => panic!("not an image: {other:?}"),
     };
-    assert_eq!(image_of(&tree, 6), image_of(&tree, 8));
+    assert_eq!(image_of(&tree, 6), image_of(&tree, 9));
     assert_eq!(image_of(&tree, 7), Some(ImageId(2)));
 
     let png = bytes(ImageFormat::Png, &[1, 2]);
@@ -514,6 +556,7 @@ fn many_nodes_show_one_image_and_a_removed_image_is_a_task() {
             id: ImageId(1),
             source: png,
         }],
+        fields: vec![],
     };
     assert_eq!(removed, Ok(expected));
     assert_eq!(tree.image(ImageId(1)), None);
@@ -521,6 +564,43 @@ fn many_nodes_show_one_image_and_a_removed_image_is_a_task() {
     // An image that no node shows changes no window.
     let added = tree.apply_all(vec![add_image(9, ImageSource::Uri { uri: "a".into() })]);
     assert_eq!(added, Ok(Changes::default()));
+}
+
+#[test]
+fn a_batch_says_what_it_did_with_the_text_fields_and_the_clipboard() {
+    let mut tree = RetainedTree::default();
+    let text = FieldText {
+        revision: TextRevision(2),
+        update: TextUpdate::Replace,
+        text: "한글".to_owned(),
+    };
+    let read = RequestId(7);
+    let changes = tree.apply_all(vec![
+        create(1, NodeKind::TextField),
+        create(2, NodeKind::Div),
+        field_text(1, 2, TextUpdate::Replace, "한글"),
+        Command::WriteClipboard {
+            text: "copied".to_owned(),
+        },
+        Command::ReadClipboard { request: read },
+    ]);
+    let expected = Changes {
+        redraw: true,
+        tasks: vec![
+            WindowTask::WriteClipboard {
+                text: "copied".to_owned(),
+            },
+            WindowTask::ReadClipboard { request: read },
+        ],
+        fields: vec![
+            FieldChange::Created { id: node(1) },
+            FieldChange::TextSet { id: node(1), text },
+        ],
+    };
+    assert_eq!(changes, Ok(expected));
+    assert!(tree.is_text_field(node(1)));
+    assert!(!tree.is_text_field(node(2)));
+    assert!(!tree.is_text_field(node(99)));
 }
 
 #[test]
@@ -577,7 +657,7 @@ fn remove_child_keeps_the_node_and_remove_node_removes_all_below_it() {
     let tree = tree_after(vec![remove_child(1, 2), remove(2)]);
     assert_eq!(tree.node(node(2)), None);
     assert_eq!(tree.node(node(4)), None);
-    assert_eq!(tree.nodes.len(), 5);
+    assert_eq!(tree.nodes.len(), 6);
     assert_eq!(tree.parents.len(), 1);
 }
 
@@ -601,7 +681,8 @@ fn a_batch_says_what_changed() {
                 },
                 WindowTask::Quit,
                 WindowTask::Close { id: WindowId(1) },
-            ]
+            ],
+            fields: vec![],
         }
     );
     assert!(tree.has_quit());
@@ -614,6 +695,8 @@ fn a_batch_says_what_changed() {
         insert(1, 0, 5),
         move_child(1, 0, 1),
         remove_child(1, 5),
+        field_text(8, 0, TextUpdate::Correct, "a"),
+        placeholder(8, "a"),
     ] {
         let changes = tree.apply_all(vec![command.clone()]);
         assert_eq!(
@@ -685,6 +768,20 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
                 bytes(ImageFormat::Png, &[2])
             }
         )),
+        (
+            id(),
+            0_u64..3,
+            prop::sample::select(TextUpdate::ALL),
+            "[a-c]{0,3}"
+        )
+            .prop_map(|(id, revision, update, text)| field_text(id, revision, update, &text)),
+        (id(), "[a-c]{0,3}").prop_map(|(id, text)| placeholder(id, &text)),
+        Just(Command::WriteClipboard {
+            text: "random".to_owned()
+        }),
+        Just(Command::ReadClipboard {
+            request: RequestId(1)
+        }),
         image().prop_map(remove_image),
         id().prop_map(remove),
         (id(), at(), id()).prop_map(|(parent, at, child)| insert(parent, at, child)),
@@ -924,6 +1021,36 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![remove_image(1), remove_image(2)],
                 vec![add_image(1, bytes(ImageFormat::Gif, &[]))],
                 vec![remove_child(1, 6), remove(6), remove_image(1)],
+            ]),
+        ),
+        (
+            "text-fields",
+            encoded(vec![
+                vec![
+                    insert(1, 0, 8),
+                    field_text(8, 0, TextUpdate::Correct, "é 한글 😀"),
+                    placeholder(8, "이름"),
+                    style(8, vec![StyleProperty::Background(color(1))]),
+                    listen(8, &[EventKind::KeyDown]),
+                    focusability(8, Focusability::TabStop { index: 0 }),
+                    focus(8),
+                ],
+                // The tree keeps each text. The shim compares the revision with what a person typed.
+                vec![field_text(8, u64::MAX, TextUpdate::Replace, "")],
+                vec![
+                    field_text(8, 1, TextUpdate::Correct, "older"),
+                    placeholder(8, ""),
+                ],
+                vec![
+                    Command::WriteClipboard {
+                        text: "copied".to_owned(),
+                    },
+                    Command::ReadClipboard {
+                        request: RequestId(1),
+                    },
+                ],
+                vec![remove_child(1, 8), remove(8)],
+                vec![field_text(8, 1, TextUpdate::Correct, "gone")],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

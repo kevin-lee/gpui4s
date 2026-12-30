@@ -14,6 +14,15 @@ pub struct WindowId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageId(pub u64);
 
+/// The number of the last change of a text field that a message knows. It starts with 0, and the shim
+/// adds 1 for each change that a person makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TextRevision(pub u64);
+
+/// The ID of a question to the shim. Scala makes it, and the answer has it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RequestId(pub u64);
+
 macro_rules! id_codec {
     ($($name:ident),*) => {$(
         impl Read for $name {
@@ -30,7 +39,7 @@ macro_rules! id_codec {
     )*};
 }
 
-id_codec!(NodeId, WindowId, ImageId);
+id_codec!(NodeId, WindowId, ImageId, TextRevision, RequestId);
 
 /// Makes a type for the `f32` values that `$accepts` accepts. NaN and infinity are never valid.
 macro_rules! finite_number {

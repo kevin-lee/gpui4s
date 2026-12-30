@@ -1,6 +1,6 @@
 use super::error::{CodeKind, ProtocolError};
 use super::image::{ImageSource, ImageStyle};
-use super::number::{ChildIndex, ImageId, NodeId, Pixels, WindowId};
+use super::number::{ChildIndex, ImageId, NodeId, Pixels, RequestId, TextRevision, WindowId};
 use super::reader::{Read, Reader, Result};
 use super::style::{
     MIN_STYLE_PROPERTY_SIZE, StyleProperty, StylePropertyName, StyleState, coded_enum,
@@ -15,6 +15,19 @@ coded_enum! {
         Img = 2,
         /// The shape of an SVG image in the text color.
         Svg = 3,
+        /// A field with one line of text that a person can change.
+        TextField = 4,
+    }
+}
+
+coded_enum! {
+    /// Why Scala gives a text to a text field.
+    TextUpdate (TextUpdate) {
+        /// The answer to a change of a person. The person can still undo the earlier changes.
+        Correct = 0,
+        /// A new text, for example an empty one after the app used the old one. The person cannot undo
+        /// it, because the old text can belong to something else.
+        Replace = 1,
     }
 }
 
@@ -208,6 +221,19 @@ pub enum Command {
         id: NodeId,
         style: ImageStyle,
     },
+    /// The text that a text field must show. The shim ignores it when a person changed the field after
+    /// `revision`, because Scala then answers the newer change too.
+    SetFieldText {
+        id: NodeId,
+        revision: TextRevision,
+        update: TextUpdate,
+        text: String,
+    },
+    /// The text that an empty text field shows.
+    SetPlaceholder {
+        id: NodeId,
+        text: String,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -239,6 +265,13 @@ pub enum Command {
     RemoveImage {
         id: ImageId,
     },
+    WriteClipboard {
+        text: String,
+    },
+    /// The event `ClipboardRead` has the answer.
+    ReadClipboard {
+        request: RequestId,
+    },
 }
 
 /// The operation codes of the commands.
@@ -256,6 +289,8 @@ pub(super) mod code {
     pub const FOCUS_NODE: u16 = 0x0015;
     pub const SET_IMAGE: u16 = 0x0016;
     pub const SET_IMAGE_STYLE: u16 = 0x0017;
+    pub const SET_FIELD_TEXT: u16 = 0x0018;
+    pub const SET_PLACEHOLDER: u16 = 0x0019;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -265,6 +300,8 @@ pub(super) mod code {
     pub const ASK_BEFORE_QUIT: u16 = 0x0033;
     pub const ADD_IMAGE: u16 = 0x0040;
     pub const REMOVE_IMAGE: u16 = 0x0041;
+    pub const WRITE_CLIPBOARD: u16 = 0x0050;
+    pub const READ_CLIPBOARD: u16 = 0x0051;
 }
 
 impl Command {
@@ -327,6 +364,16 @@ impl Command {
                 id: NodeId::read(reader)?,
                 style: ImageStyle::read(reader)?,
             },
+            code::SET_FIELD_TEXT => Command::SetFieldText {
+                id: NodeId::read(reader)?,
+                revision: TextRevision::read(reader)?,
+                update: TextUpdate::read(reader)?,
+                text: reader.string()?,
+            },
+            code::SET_PLACEHOLDER => Command::SetPlaceholder {
+                id: NodeId::read(reader)?,
+                text: reader.string()?,
+            },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,
                 options: WindowOptions {
@@ -360,6 +407,12 @@ impl Command {
             },
             code::REMOVE_IMAGE => Command::RemoveImage {
                 id: ImageId::read(reader)?,
+            },
+            code::WRITE_CLIPBOARD => Command::WriteClipboard {
+                text: reader.string()?,
+            },
+            code::READ_CLIPBOARD => Command::ReadClipboard {
+                request: RequestId::read(reader)?,
             },
             _ => return Ok(None),
         };

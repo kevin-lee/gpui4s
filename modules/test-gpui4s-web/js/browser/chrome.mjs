@@ -138,17 +138,47 @@ async function connect(socket) {
     /** `type` is `mouseMoved`, `mousePressed` or `mouseReleased`. */
     mouse: (type, { x, y }) =>
       call("Input.dispatchMouseEvent", { type, x, y, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) }),
+    /** Moves the mouse while its left button is down. */
+    drag: ({ x, y }) => call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 }),
     /** A positive `y` shows what is below, as in a browser. */
     wheel: ({ x, y }, deltaY) => call("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY }),
     /** Presses and releases a key. `key` is the name of the browser, and `code` its number on Windows. Chrome moves its
      * own focus for the Tab key only when it knows the number.
      */
-    key: async (key, { code = 0, text, shift = false, repeats = 0 } = {}) => {
-      const event = { key, windowsVirtualKeyCode: code, modifiers: shift ? 8 : 0 };
-      const down = { type: text ? "keyDown" : "rawKeyDown", text, ...event };
+    key: async (key, { code = 0, text, shift = false, command = false, repeats = 0, edits = [] } = {}) => {
+      // The command key is Meta on macOS, and Control on the other systems.
+      const commandBit = process.platform === "darwin" ? 4 : 2;
+      const event = { key, windowsVirtualKeyCode: code, modifiers: (shift ? 8 : 0) + (command ? commandBit : 0) };
+      // `edits` are the names of what the browser itself does for the key, for example `paste`. On macOS, the menu of
+      // Chrome does it, and a test has no menu.
+      const down = { type: text ? "keyDown" : "rawKeyDown", text, commands: edits, ...event };
       await call("Input.dispatchKeyEvent", down);
       for (let i = 0; i < repeats; i++) await call("Input.dispatchKeyEvent", { ...down, autoRepeat: true });
       await call("Input.dispatchKeyEvent", { type: "keyUp", ...event });
+    },
+    /** Types a text, one key after the other. It does not wait for the page, so the keys come as fast as possible. */
+    type: (text) =>
+      Promise.all(
+        [...text].flatMap((character) => [
+          call("Input.dispatchKeyEvent", { type: "keyDown", key: character, text: character }),
+          call("Input.dispatchKeyEvent", { type: "keyUp", key: character }),
+        ]),
+      ),
+    /** What the Input Method Editor (IME) does while its text is not finished. */
+    compose: (text) =>
+      call("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }),
+    /** The IME finishes its text. */
+    commit: (text) => call("Input.insertText", { text }),
+    /** The page can use the clipboard, also with no question to the person. */
+    allowClipboard: async () => {
+      await call("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await call("Browser.grantPermissions", { permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+    },
+    /** The browser refuses each use of the clipboard, as after a click on "Block". */
+    denyClipboard: async () => {
+      await call("Emulation.setFocusEmulationEnabled", { enabled: true });
+      for (const name of ["clipboard-read", "clipboard-write"])
+        await call("Browser.setPermission", { permission: { name }, setting: "denied" });
     },
     /** Waits until the browser drew 2 more frames. */
     nextFrames: () =>

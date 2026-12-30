@@ -19,6 +19,7 @@ object UiImportSpec extends Properties {
     example("the import does not bring the packages of gpui4s", testPackages),
     example("a helper with the type Element.Div has the methods of a div", testDivType),
     example("a helper with the type Element.Img has the methods of an image", testImgType),
+    example("a helper with the type Element.TextField has the methods of a text field", testTextFieldType),
     example("a helper with the type Element.Svg has the methods of an svg", testSvgType),
   )
 
@@ -86,6 +87,13 @@ object UiImportSpec extends Properties {
         svg(icon).size(16.px).textColor(Color.rgb(0x2e7d32)).hover(Style.empty.opacity(Opacity(0.5f))),
       )
 
+    def paste: Cmd[Id, Int] = Cmd.readClipboard {
+      case Right(text) => text.fold(0)(_.length)
+      case Left(ClipboardError.Unavailable | ClipboardError.Denied(_)) => -1
+    }
+
+    def copy: Cmd[Id, Int] = Cmd.writeClipboard("copied")
+
     private def view(model: Int): Element[Int] = {
       val style: Style   = Style.empty.bg(Color.rgb(0x2e7d32)).p(1.rems)
       val width: Pixels  = 100.px
@@ -104,6 +112,7 @@ object UiImportSpec extends Properties {
           mouse(model),
           keyboard(model),
           images,
+          textField("").placeholder("Name").onTextChanged(_.length),
         )
     }
   }
@@ -111,9 +120,9 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 6
+      case Element.Div(_, _, _, children) => children.length ==== 7
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
-           Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+           Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
         Result.failure
     }
   }
@@ -127,6 +136,7 @@ object UiImportSpec extends Properties {
         save.actions.length ==== 1L,
         Cmd.quitNow[Id, Int].actions.length ==== 1L,
         App.focusField.actions.length ==== 1L,
+        (App.paste.actions.length, App.copy.actions.length) ==== ((1L, 1L)),
         App.closeQuestion.message ==== "Saving",
         App.closeQuestion.waitLabel ==== CloseQuestion.default.waitLabel,
       )
@@ -139,6 +149,8 @@ object UiImportSpec extends Properties {
   private def box: Element.Div[Int] = div(text("a"))
 
   private def picture: Element.Img[Int] = img(ImageSource.uri("https://example.com/a.png"))
+
+  private def input: Element.TextField[Int] = textField("a")
 
   private def shape: Element.Svg[Int] = svg(ImageBytes.ofText("<svg/>"))
 
@@ -168,6 +180,18 @@ object UiImportSpec extends Properties {
       List(
         changed.imageStyle.objectFit ==== ObjectFit.Cover,
         changed.handlers.blur ==== Some(2),
+      )
+    )
+  }
+
+  def testTextFieldType: Result = {
+    val changed: Element.TextField[Int] =
+      input.placeholder("Name").w(20.px).onFocus(4).onTextChanged(_.length).onKeyDown(KeyName.Enter, 5)
+    Result.all(
+      List(
+        (changed.content, changed.placeholderText) ==== (("a", "Name")),
+        changed.handlers.focus ==== Some(4),
+        changed.handlers.textChanged.map(_("abc")) ==== Some(Some(3)),
       )
     )
   }

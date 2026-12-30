@@ -3,6 +3,8 @@
 //! - [`protocol`]: the messages between Scala and the shim.
 //! - [`tree`]: the nodes and the windows that Scala described.
 //! - [`element`]: the GPUI elements for the nodes.
+//! - `editor`: the text of a text field, with the cursor, the selection and undo.
+//! - `text_field`: the text field in GPUI, with its keys, the mouse and the clipboard.
 //! - [`app`]: a running app, with its windows and its events.
 //! - [`question`]: the question before a close, for a platform with no dialog.
 //! - [`wake`]: how another thread asks the UI thread to call Scala.
@@ -11,11 +13,13 @@
 //! `WakeSignal::wake`. The crate calls the functions that the front end gives only on that thread.
 
 pub mod app;
+mod editor;
 pub mod element;
 mod handles;
 mod images;
 pub mod protocol;
 pub mod question;
+mod text_field;
 pub mod tree;
 pub mod wake;
 
@@ -25,6 +29,54 @@ use gpui::App;
 
 /// The function that the shim calls when the app has no window left, or when it cannot open one.
 pub type OnAppEnd = Rc<dyn Fn(&mut App)>;
+
+/// If the platform has a clipboard for the app. A page of a browser has none when it does not use HTTPS,
+/// except for a page of the own computer. GPUI does not check that before it writes, and then the
+/// browser throws an error into the shim.
+#[cfg(target_family = "wasm")]
+pub(crate) fn clipboard_is_available() -> bool {
+    browser::has_clipboard()
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn clipboard_is_available() -> bool {
+    true
+}
+
+/// Ends the text of the Input Method Editor (IME) that the platform still has, after a text field
+/// finished it. On macOS, GPUI does so for a click.
+///
+/// In a browser, the text belongs to an invisible field of the page. It ends when that field loses the
+/// focus. The browser then calls GPUI, so it must happen when GPUI does nothing else.
+#[cfg(target_family = "wasm")]
+pub(crate) fn end_platform_composition(cx: &mut App) {
+    cx.spawn(async move |_cx| browser::focus_again()).detach();
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn end_platform_composition(_cx: &mut App) {}
+
+#[cfg(target_family = "wasm")]
+mod browser {
+    use wasm_bindgen::prelude::wasm_bindgen;
+
+    #[wasm_bindgen(inline_js = "
+        export const hasClipboard = () => navigator.clipboard !== undefined;
+        export const focusAgain = () => {
+          const element = document.activeElement;
+          if (element instanceof HTMLTextAreaElement) {
+            element.blur();
+            element.focus({ preventScroll: true });
+          }
+        };
+    ")]
+    extern "C" {
+        #[wasm_bindgen(js_name = hasClipboard)]
+        pub fn has_clipboard() -> bool;
+        #[wasm_bindgen(js_name = focusAgain)]
+        pub fn focus_again();
+    }
+}
 
 /// Tells the developer of an app about a problem that no event can carry. The line goes to the
 /// standard error stream, or to the browser console.

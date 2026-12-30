@@ -6,16 +6,17 @@ import cats.syntax.all.*
 import gpui4s.core.FlexFactor
 import gpui4s.ui.*
 
-/** A list of tasks that scrolls. It shows the styles for the mouse, the scroll offset, the mouse events, the keys, the
-  * focus, a picture and icons.
+/** A list of tasks that scrolls. It shows a text field, the styles for the mouse, the scroll offset, the mouse events,
+  * the keys, the focus, a picture and icons.
   *
   * It also works with the keyboard only:
   *
-  *   - Tab and Shift+Tab go through "Add", the tasks and their buttons, and Enter or Space clicks a button.
+  *   - Tab and Shift+Tab go through the text field, "Add", the tasks and their buttons, and Enter or Space clicks a
+  *     button.
+  *   - Enter in the text field adds the task, as "Add" does. Then the field is empty and has the focus, for the next
+  *     title.
   *   - Up and Down go to the task above and below.
   *   - Delete or Backspace removes the task, and the next task gets the focus.
-  *
-  * gpui4s has no text field yet, so "Add" makes a task with a number.
   *
   * @author Kevin Lee
   * @since 2026-12-29
@@ -35,13 +36,24 @@ object Todo {
     case Inside(x: Int, y: Int)
   }
 
-  /** @param nextId  the ID of the next task. An ID is never used again
+  /** @param draft   the title in the text field
+    * @param nextId  the ID of the next task. An ID is never used again
     * @param pointed the task below the mouse
     * @param scrolls the number of scroll events over the list
     */
-  final case class Model(tasks: List[Task], nextId: Int, pointed: Option[Int], pointer: Pointer, scrolls: Int)
+  final case class Model(
+    draft: String,
+    tasks: List[Task],
+    nextId: Int,
+    pointed: Option[Int],
+    pointer: Pointer,
+    scrolls: Int,
+  )
 
   enum Msg {
+    case ChangeDraft(text: String)
+
+    /** Add a task with the title in the text field. A title with only spaces adds nothing. */
     case Add
     case Toggle(id: Int)
     case MoveUp(id: Int)
@@ -58,10 +70,10 @@ object Todo {
 
   val initial: Model = {
     val count = 12
-    Model((1 to count).toList.map(newTask), count + 1, none, Pointer.Outside, 0)
+    Model("", (1 to count).toList.map(id => newTask(id, s"Task ${id.show}")), count + 1, none, Pointer.Outside, 0)
   }
 
-  private def newTask(id: Int): Task = Task(id, s"Task ${id.show}", Status.Open)
+  private def newTask(id: Int, title: String): Task = Task(id, title, Status.Open)
 
   def update[F[*]](msg: Msg, model: Model): (Model, Cmd[F, Msg]) =
     (next(msg, model), nextFocus(msg, model).fold(Cmd.none)(Cmd.focus(_)))
@@ -83,18 +95,27 @@ object Todo {
       case Msg.FocusBelow(id) =>
         val (_, below) = around(id)
         below.map(handleOf)
-      case Msg.Add | Msg.Toggle(_) | Msg.MoveUp(_) | Msg.Point(_, _) | Msg.PointerMoved(_) | Msg.PointerHovered(_) |
-           Msg.Scrolled =>
+      case Msg.Add => draftHandle.some
+      case Msg.ChangeDraft(_) | Msg.Toggle(_) | Msg.MoveUp(_) | Msg.Point(_, _) | Msg.PointerMoved(_) |
+           Msg.PointerHovered(_) | Msg.Scrolled =>
         none
     }
   }
+
+  private[todo] val draftHandle: FocusHandle = FocusHandle(Key("draft"))
 
   private[todo] val addHandle: FocusHandle = FocusHandle(Key("add"))
 
   private[todo] def handleOf(task: Task): FocusHandle = FocusHandle.of(task.id)
 
   private def next(msg: Msg, model: Model): Model = msg match {
-    case Msg.Add => model.copy(tasks = newTask(model.nextId) :: model.tasks, nextId = model.nextId + 1)
+    case Msg.ChangeDraft(text) => model.copy(draft = text)
+    case Msg.Add =>
+      val title = model.draft.trim
+      if (title.isEmpty)
+        model
+      else
+        model.copy(draft = "", tasks = newTask(model.nextId, title) :: model.tasks, nextId = model.nextId + 1)
     case Msg.Toggle(id) =>
       model.copy(tasks = model.tasks.map(task => if (task.id === id) task.copy(status = other(task.status)) else task))
     case Msg.MoveUp(id) => model.copy(tasks = movedUp(id, model.tasks))
@@ -139,8 +160,9 @@ object Todo {
         div
           .flex
           .itemsCenter
-          .justifyBetween(
+          .gap(12.px)(
             div.flex.itemsCenter.gap(10.px)(img(Pictures.logo).size(32.px), text(summary(model.tasks))),
+            draftField(model.draft),
             button("Add")
               .withStyle(buttonStyle)
               .hover(buttonHover)
@@ -167,6 +189,22 @@ object Todo {
           .onMouseMove(Msg.PointerMoved(_))
           .onHover(Msg.PointerHovered(_))(text(pointerText(model.pointer))),
       )
+
+  /** The Input Method Editor (IME) uses Enter too. The app gets the key only when the IME is done. */
+  private def draftField(draft: String): Element[Msg] =
+    textField(draft)
+      .placeholder("New task")
+      .flexGrow(FlexFactor(1f))
+      .px(8.px)
+      .py(6.px)
+      .bg(Color.rgb(0xffffff))
+      .rounded(6.px)
+      .border(2.px)
+      .borderColor(Color.rgb(0xbdbdbd))
+      .trackFocus(draftHandle)
+      .focus(focusBorder)
+      .onTextChanged(Msg.ChangeDraft(_))
+      .onKeyDown(KeyName.Enter, Msg.Add)
 
   /** It has a key, so a task that moves keeps its node and the mouse over it. */
   private def row(task: Task): Element[Msg] = {

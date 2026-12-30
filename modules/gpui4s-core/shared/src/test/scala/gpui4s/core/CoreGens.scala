@@ -163,6 +163,7 @@ object CoreGens {
     scroll: ScrollEvent,
     keyDown: KeyDownEvent,
     keyUp: KeyUpEvent,
+    text: String,
   ) {
 
     /** The result of each handler, in the order of the fields. The outer `None` means that there is no handler. */
@@ -177,6 +178,7 @@ object CoreGens {
       handlers.keyUp.map(_(keyUp)),
       handlers.focus.map(_.some),
       handlers.blur.map(_.some),
+      handlers.textChanged.map(_(text)),
     )
   }
   object NodeEvents {
@@ -191,6 +193,7 @@ object CoreGens {
       ScrollEvent(at, ScrollDelta.InPixels(Pixels(0f), Pixels(-1f)), Set.empty),
       KeyDownEvent(Keystroke(KeyName("a"), "A".some, Set(ModifierKey.Shift)), KeyPress.New),
       KeyUpEvent(Keystroke(KeyName.Enter, none, Set.empty)),
+      "typed",
     )
   }
 
@@ -204,6 +207,7 @@ object CoreGens {
       scroll <- genScrollEvent
       key    <- genKeyDownEvent
       keyUp  <- genKeystroke.map(KeyUpEvent(_))
+      text   <- genText
     } yield NodeEvents(
       click,
       down,
@@ -213,6 +217,7 @@ object CoreGens {
       scroll,
       key,
       keyUp,
+      text,
     )
 
   /** Sets one property to a random value. There is one generator for each field of [[Style]]. */
@@ -315,7 +320,7 @@ object CoreGens {
       keyUp     <- some[KeyUpEvent](_.keystroke.modifiers.size, _.keystroke.modifiers.isEmpty)
       focus     <- Gen.int(Range.linear(0, 100)).option
       blur      <- Gen.int(Range.linear(0, 100)).option
-    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll, keyDown, keyUp, focus, blur)
+    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll, keyDown, keyUp, focus, blur, none)
   }
 
   /** If 2 children of one random parent can have the same key. */
@@ -338,6 +343,7 @@ object CoreGens {
       Gen.frequency1(
         2 -> genText,
         3 -> genImage,
+        2 -> genTextField.map(field => field: Element[Int]),
         5 -> genDivWith(depth, siblingKeys),
         1 -> (for {
           element <- genElementWith(depth - 1, siblingKeys)
@@ -398,6 +404,17 @@ object CoreGens {
       focus    <- genFocusOptions
       data     <- genImageBytes
     } yield new Element.Svg(styles, handlers, focus, data)
+
+  /** It has few different texts, so a field often keeps its text. */
+  def genTextField: Gen[Element.TextField[Int]] =
+    for {
+      styles      <- genStateStyles
+      handlers    <- genHandlers
+      textChanged <- genHandler[String](_.length, _.isEmpty).option
+      focus       <- genFocusOptions
+      text        <- Gen.element1("", "a", "한글 😀")
+      placeholder <- Gen.element1("", "Name")
+    } yield new Element.TextField(styles, handlers.copy(textChanged = textChanged), focus, text, placeholder)
 
   /** An `img` or an `svg`. */
   def genImage: Gen[Element[Int]] =

@@ -50,7 +50,7 @@ object TreeComparisonSpec extends Properties {
   private def genNodeBatch: Gen[List[Command]] = Gen.list(ReferenceTreeSpec.genNodeCommand, Range.linear(1, 3))
 
   private val nodes: List[Command] =
-    Command.CreateNode(NodeId(5L), NodeKind.Text) ::
+    Command.CreateNode(NodeId(5L), NodeKind.Text) :: Command.CreateNode(NodeId(6L), NodeKind.TextField) ::
       List(1L, 2L, 3L, 4L).map(id => Command.CreateNode(NodeId(id), NodeKind.Div))
 
   /** The first batch makes nodes. Without it, most commands of the next batches are for a node that does not exist. */

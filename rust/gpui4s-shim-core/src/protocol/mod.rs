@@ -25,17 +25,17 @@ mod test_codec;
 
 pub use codec::{Batch, decode_commands, encode_events};
 pub use command::{
-    CloseQuestion, Command, EventKind, Focusability, Listeners, NodeKind, WindowOptions,
+    CloseQuestion, Command, EventKind, Focusability, Listeners, NodeKind, TextUpdate, WindowOptions,
 };
 pub use error::{CodeKind, NumberKind, ProtocolError};
 pub use event::{
-    ClickSource, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton, Position,
-    ScrollDelta, StartFailure,
+    ClickSource, ClipboardResult, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton,
+    Position, ScrollDelta, StartFailure,
 };
 pub use image::{ImageColors, ImageFormat, ImageSource, ImageStyle, ObjectFit};
 pub use number::{
     ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, NodeId, Opacity, Pixels, Rems,
-    WindowId,
+    RequestId, TextRevision, WindowId,
 };
 pub use style::{
     AbsoluteLength, AlignContent, AlignItems, Color, CursorStyle, DefiniteLength, Display,

@@ -37,6 +37,7 @@ object WebTestMain {
           }(JSExecutionContext.queue)
       case "?mouse" => MouseTestApp.main(args)
       case "?keys" => KeyTestApp.main(args)
+      case "?text" | "?text-slow" => TextTestApp.main(args)
       case "?images" => ImageTestApp.main(args)
       case _ => WebTestApp.main(args)
     }

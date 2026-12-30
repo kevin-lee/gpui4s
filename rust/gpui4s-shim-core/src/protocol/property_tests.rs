@@ -41,6 +41,14 @@ arbitrary! {
     NodeId => any::<u64>().prop_map(NodeId);
     WindowId => any::<u64>().prop_map(WindowId);
     ImageId => any::<u64>().prop_map(ImageId);
+    TextRevision => any::<u64>().prop_map(TextRevision);
+    RequestId => any::<u64>().prop_map(RequestId);
+    ClipboardResult => prop_oneof![
+        Just(ClipboardResult::NoText),
+        any::<String>().prop_map(|text| ClipboardResult::Text { text }),
+        Just(ClipboardResult::Unavailable),
+        any::<String>().prop_map(|message| ClipboardResult::Denied { message }),
+    ];
     ImageStyle => (one_of(ObjectFit::ALL), one_of(ImageColors::ALL))
         .prop_map(|(object_fit, colors)| ImageStyle { object_fit, colors });
     ImageSource => prop_oneof![
@@ -117,6 +125,12 @@ arbitrary! {
         any::<(NodeId, ImageId)>().prop_map(|(id, image)| Command::SetImage { id, image }),
         any::<(NodeId, ImageStyle)>()
             .prop_map(|(id, style)| Command::SetImageStyle { id, style }),
+        (any::<(NodeId, TextRevision, String)>(), one_of(TextUpdate::ALL)).prop_map(
+            |((id, revision, text), update)| Command::SetFieldText { id, revision, update, text }
+        ),
+        any::<(NodeId, String)>().prop_map(|(id, text)| Command::SetPlaceholder { id, text }),
+        any::<String>().prop_map(|text| Command::WriteClipboard { text }),
+        any::<RequestId>().prop_map(|request| Command::ReadClipboard { request }),
         any::<(ImageId, ImageSource)>()
             .prop_map(|(id, source)| Command::AddImage { id, source }),
         any::<ImageId>().prop_map(|id| Command::RemoveImage { id }),
@@ -190,6 +204,10 @@ arbitrary! {
             .prop_map(|(node, keystroke)| Event::KeyUp { node, keystroke }),
         any::<NodeId>().prop_map(|node| Event::Focus { node }),
         any::<NodeId>().prop_map(|node| Event::Blur { node }),
+        any::<(NodeId, TextRevision, String)>()
+            .prop_map(|(node, revision, text)| Event::TextChanged { node, revision, text }),
+        any::<(RequestId, ClipboardResult)>()
+            .prop_map(|(request, result)| Event::ClipboardRead { request, result }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
         any::<WindowId>().prop_map(|id| Event::WindowClosed { id }),
         any::<(WindowId, String)>().prop_map(|(id, message)| Event::StartFailed {
@@ -273,7 +291,7 @@ proptest! {
     #[test]
     fn random_bytes_after_the_header_never_make_the_decoder_panic(
         count in 0_u32..4,
-        code in 0_u16..0x42,
+        code in 0_u16..0x54,
         payload in vec(any::<u8>(), 0..64),
         rest in vec(any::<u8>(), 0..32),
     ) {

@@ -104,6 +104,21 @@ enum ReferenceNode {
     focusability: Focusability,
     image: Option[ImageId],
   )
+
+  /** @param text the last text that Scala gave. What a person typed is not here, because no command says it */
+  case TextField(
+    styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+    listeners: Set[EventKind],
+    focusability: Focusability,
+    text: FieldText,
+    placeholder: String,
+  )
+}
+
+/** The text of a `SetFieldText`. */
+final case class FieldText(revision: TextRevision, update: TextUpdate, text: String) derives Eq, Show
+object FieldText {
+  val empty: FieldText = FieldText(TextRevision(0L), TextUpdate.Correct, "")
 }
 
 final case class ReferenceWindow(title: String, width: Pixels, height: Pixels, root: NodeId) derives Eq, Show
@@ -164,6 +179,8 @@ object ReferenceTree {
           case NodeKind.Img =>
             ReferenceNode.Img(Map.empty, Set.empty, Focusability.NotFocusable, none[ImageId], ImageStyle.default)
           case NodeKind.Svg => ReferenceNode.Svg(Map.empty, Set.empty, Focusability.NotFocusable, none[ImageId])
+          case NodeKind.TextField =>
+            ReferenceNode.TextField(Map.empty, Set.empty, Focusability.NotFocusable, FieldText.empty, "")
         }
         Either.cond(!tree.nodes.contains(id), tree.put(id, node), ReferenceError.DuplicateNode(id))
 
@@ -207,7 +224,8 @@ object ReferenceTree {
       case Command.SetText(id, text) =>
         tree.node(id).flatMap {
           case ReferenceNode.Text(_) => tree.put(id, ReferenceNode.Text(text)).asRight
-          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) =>
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
+               ReferenceNode.TextField(_, _, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Text).asLeft
         }
 
@@ -240,7 +258,7 @@ object ReferenceTree {
                 tree.put(id, ReferenceNode.Svg(styles, listeners, focusability, image.some)).asRight
               case ImageSource.Bytes(_, _) | ImageSource.Uri(_) => ReferenceError.NotSvg(image).asLeft
             }
-          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) =>
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.TextField(_, _, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Img).asLeft
         }
 
@@ -248,9 +266,21 @@ object ReferenceTree {
         tree.node(id).flatMap {
           case ReferenceNode.Img(styles, listeners, focusability, image, _) =>
             tree.put(id, ReferenceNode.Img(styles, listeners, focusability, image, style)).asRight
-          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Svg(_, _, _, _) =>
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Svg(_, _, _, _) |
+               ReferenceNode.TextField(_, _, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Img).asLeft
         }
+
+      case Command.SetFieldText(id, revision, update, text) =>
+        tree.fieldNode(id).map { field =>
+          tree.put(id, field.copy(text = FieldText(revision, update, text)))
+        }
+
+      case Command.SetPlaceholder(id, text) =>
+        tree.fieldNode(id).map(field => tree.put(id, field.copy(placeholder = text)))
+
+      // The clipboard is not a part of the tree.
+      case Command.WriteClipboard(_) | Command.ReadClipboard(_) => tree.asRight
 
       case Command.AddImage(id, source) =>
         Either.cond(
@@ -302,6 +332,12 @@ object ReferenceTree {
         case (id, ReferenceNode.Svg(styles, listeners, focusability, image)) =>
           Command.CreateNode(id, NodeKind.Svg) ::
             Frame(styles, listeners, focusability).commandsOf(id) ::: tree.setImage(id, image)
+        case (id, ReferenceNode.TextField(styles, listeners, focusability, text, placeholder)) =>
+          Command.CreateNode(id, NodeKind.TextField) :: Frame(styles, listeners, focusability).commandsOf(id) :::
+            List(
+              Command.SetFieldText(id, text.revision, text.update, text.text),
+              Command.SetPlaceholder(id, placeholder)
+            )
       }
       val children = nodes.flatMap {
         case (parent, _) =>
@@ -328,14 +364,24 @@ object ReferenceTree {
 
     private def divNode(id: NodeId): Applied[ReferenceNode.Div] = tree.node(id).flatMap {
       case div @ ReferenceNode.Div(_, _, _, _) => div.asRight
-      case ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) =>
+      case ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
+           ReferenceNode.TextField(_, _, _, _, _) =>
         ReferenceError.WrongKind(id, NodeKind.Div).asLeft
+    }
+
+    private def fieldNode(id: NodeId): Applied[ReferenceNode.TextField] = tree.node(id).flatMap {
+      case field @ ReferenceNode.TextField(_, _, _, _, _) => field.asRight
+      case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
+           ReferenceNode.Svg(_, _, _, _) =>
+        ReferenceError.WrongKind(id, NodeKind.TextField).asLeft
     }
 
     private def frameOf(id: NodeId): Applied[Frame] = tree.node(id).flatMap {
       case ReferenceNode.Div(styles, listeners, focusability, _) => Frame(styles, listeners, focusability).asRight
       case ReferenceNode.Img(styles, listeners, focusability, _, _) => Frame(styles, listeners, focusability).asRight
       case ReferenceNode.Svg(styles, listeners, focusability, _) => Frame(styles, listeners, focusability).asRight
+      case ReferenceNode.TextField(styles, listeners, focusability, _, _) =>
+        Frame(styles, listeners, focusability).asRight
       case ReferenceNode.Text(_) => ReferenceError.WrongKind(id, NodeKind.Div).asLeft
     }
 
@@ -352,6 +398,8 @@ object ReferenceTree {
             ReferenceNode.Img(frame.styles, frame.listeners, frame.focusability, image, imageStyle)
           case ReferenceNode.Svg(_, _, _, image) =>
             ReferenceNode.Svg(frame.styles, frame.listeners, frame.focusability, image)
+          case ReferenceNode.TextField(_, _, _, text, placeholder) =>
+            ReferenceNode.TextField(frame.styles, frame.listeners, frame.focusability, text, placeholder)
           case ReferenceNode.Text(_) => node
         },
       )
@@ -387,7 +435,10 @@ object ReferenceTree {
 
     private def childrenOf(id: NodeId): Vector[NodeId] = tree.nodes.get(id) match {
       case Some(ReferenceNode.Div(_, _, _, children)) => children
-      case Some(ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None =>
+      case Some(
+             ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
+             ReferenceNode.TextField(_, _, _, _, _)
+           ) | None =>
         Vector.empty
     }
 

@@ -29,4 +29,5 @@ export const lastError = shim.lastError;
 export const testPanic = shim.testPanic && catchPanic(shim.testPanic);
 export const testBreakFont = shim.testBreakFont;
 export const testDrawnTexts = shim.testDrawnTexts;
+export const testFields = shim.testFields;
 export const testDrawnImages = shim.testDrawnImages;

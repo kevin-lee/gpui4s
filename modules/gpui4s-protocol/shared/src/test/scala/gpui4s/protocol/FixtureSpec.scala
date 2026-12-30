@@ -237,6 +237,14 @@ object FixtureSpec extends Properties {
       )
     ).map(Command.AddImage(ImageId(9L), _)),
     "remove-image"              -> List(Command.RemoveImage(ImageId(-1L))),
+    "set-field-text"            -> List(
+      Command.SetFieldText(node(8), TextRevision(0L), TextUpdate.Correct, "한글 😀"),
+      Command.SetFieldText(node(8), TextRevision(0L), TextUpdate.Replace, "한글 😀"),
+      Command.SetFieldText(node(8), TextRevision(-1L), TextUpdate.Correct, ""),
+    ),
+    "set-placeholder"           -> List(Command.SetPlaceholder(node(8), "이름")),
+    "write-clipboard"           -> List(Command.WriteClipboard("é\n한글")),
+    "read-clipboard"            -> List(Command.ReadClipboard(RequestId(-1L))),
     "open-window"               -> List(
       Command.OpenWindow(window(1), WindowOptions("Counter 카운터", Pixels(480f), Pixels(320f)), node(7))
     ),
@@ -333,6 +341,16 @@ object FixtureSpec extends Properties {
     ),
     "close-delayed"    -> List(Event.CloseDelayed),
     "image-failed"     -> List(Event.ImageFailed(ImageId(9L), "not an image: 그림")),
+    "text-changed"     -> List(
+      Event.TextChanged(node(8), TextRevision(1L), "하"),
+      Event.TextChanged(node(8), TextRevision(-1L), ""),
+    ),
+    "clipboard-read"   -> List(
+      Right(None),
+      Right(Some("é\n한글")),
+      Left(ClipboardError.Unavailable),
+      Left(ClipboardError.Denied("not allowed")),
+    ).map(Event.ClipboardRead(RequestId(1L), _)),
     "several-messages" -> List(
       Event.WindowOpened(window(1)),
       click(ClickSource.Mouse, 3f, 4f, 1),
@@ -356,7 +374,7 @@ object FixtureSpec extends Properties {
     "string-length-too-large"     -> ProtocolError.LengthTooLarge(MaxU32, 1, 26),
     "invalid-utf8"                -> ProtocolError.InvalidUtf8(30),
     "cut-off-utf8"                -> ProtocolError.InvalidUtf8(30),
-    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 4L, 26),
+    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 5L, 26),
     "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 6L, 26),
     "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
     "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 43L, 31),
@@ -384,26 +402,28 @@ object FixtureSpec extends Properties {
     "unknown-image-colors"        -> ProtocolError.UnknownCode(CodeKind.ImageColors, 2L, 27),
     "unknown-image-source"        -> ProtocolError.UnknownCode(CodeKind.ImageSource, 2L, 26),
     "unknown-image-format"        -> ProtocolError.UnknownCode(CodeKind.ImageFormat, 9L, 27),
+    "unknown-text-update"         -> ProtocolError.UnknownCode(CodeKind.TextUpdate, 2L, 34),
     "image-length-too-large"      -> ProtocolError.LengthTooLarge(3L, 2, 28),
   )
 
   private lazy val brokenEventCases: List[(String, ProtocolError)] = List(
-    "magic-of-commands"      -> ProtocolError.WrongMagic(0x43533447L),
-    "wrong-version"          -> ProtocolError.WrongVersion(MaxU32),
-    "unknown-click-source"   -> ProtocolError.UnknownCode(CodeKind.ClickSource, 3L, 26),
-    "position-nan"           -> ProtocolError.NumberOutOfRange(NumberKind.Pixels, 31),
-    "unknown-modifier"       -> ProtocolError.UnknownCode(CodeKind.Modifiers, 0xa0L, 35),
-    "click-count-too-large"  -> ProtocolError.NumberOutOfRange(NumberKind.ClickCount, 36),
-    "unknown-mouse-button"   -> ProtocolError.UnknownCode(CodeKind.MouseButton, 5L, 26),
-    "unknown-pressed-button" -> ProtocolError.UnknownCode(CodeKind.MouseButton, 5L, 34),
-    "unknown-hover-event"    -> ProtocolError.UnknownCode(CodeKind.HoverEvent, 2L, 26),
-    "unknown-scroll-unit"    -> ProtocolError.UnknownCode(CodeKind.ScrollUnit, 2L, 34),
-    "scroll-lines-nan"       -> ProtocolError.NumberOutOfRange(NumberKind.Lines, 39),
-    "unknown-key-press"      -> ProtocolError.UnknownCode(CodeKind.KeyPress, 2L, 33),
-    "unknown-key-char"       -> ProtocolError.UnknownCode(CodeKind.KeyChar, 2L, 31),
-    "unknown-start-failure"  -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
-    "invalid-utf8"           -> ProtocolError.InvalidUtf8(23),
-    "payload-too-long"       -> ProtocolError.TrailingBytes(1, 26),
+    "magic-of-commands"        -> ProtocolError.WrongMagic(0x43533447L),
+    "wrong-version"            -> ProtocolError.WrongVersion(MaxU32),
+    "unknown-click-source"     -> ProtocolError.UnknownCode(CodeKind.ClickSource, 3L, 26),
+    "position-nan"             -> ProtocolError.NumberOutOfRange(NumberKind.Pixels, 31),
+    "unknown-modifier"         -> ProtocolError.UnknownCode(CodeKind.Modifiers, 0xa0L, 35),
+    "click-count-too-large"    -> ProtocolError.NumberOutOfRange(NumberKind.ClickCount, 36),
+    "unknown-mouse-button"     -> ProtocolError.UnknownCode(CodeKind.MouseButton, 5L, 26),
+    "unknown-pressed-button"   -> ProtocolError.UnknownCode(CodeKind.MouseButton, 5L, 34),
+    "unknown-hover-event"      -> ProtocolError.UnknownCode(CodeKind.HoverEvent, 2L, 26),
+    "unknown-scroll-unit"      -> ProtocolError.UnknownCode(CodeKind.ScrollUnit, 2L, 34),
+    "scroll-lines-nan"         -> ProtocolError.NumberOutOfRange(NumberKind.Lines, 39),
+    "unknown-key-press"        -> ProtocolError.UnknownCode(CodeKind.KeyPress, 2L, 33),
+    "unknown-clipboard-result" -> ProtocolError.UnknownCode(CodeKind.ClipboardResult, 4L, 26),
+    "unknown-key-char"         -> ProtocolError.UnknownCode(CodeKind.KeyChar, 2L, 31),
+    "unknown-start-failure"    -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
+    "invalid-utf8"             -> ProtocolError.InvalidUtf8(23),
+    "payload-too-long"         -> ProtocolError.TrailingBytes(1, 26),
   )
 
   private val skipped: List[Int] = List(0x7fff, 0xffff)

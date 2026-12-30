@@ -87,6 +87,40 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
   def keyUp(key: String): Either[BackendError, Unit] =
     HeadlessBackend.result(NativeBackend.withBytes(key.getBytes(StandardCharsets.UTF_8))(ShimTestC.keyUp(_, _)))
 
+  private def withText(text: String)(act: (Ptr[Byte], CSize) => Int): Either[BackendError, Unit] =
+    HeadlessBackend.result(NativeBackend.withBytes(text.getBytes(StandardCharsets.UTF_8))(act))
+
+  /** Types a text into the field with the focus, one character after the other. */
+  def typeText(text: String): Either[BackendError, Unit] = withText(text)(ShimTestC.typeText(_, _))
+
+  /** The Input Method Editor (IME) shows a text that is not finished. */
+  def compose(text: String): Either[BackendError, Unit] = withText(text)(ShimTestC.compose(_, _))
+
+  /** The IME finishes its text. */
+  def commit(text: String): Either[BackendError, Unit] = withText(text)(ShimTestC.commit(_, _))
+
+  /** The text in the clipboard of the test platform. */
+  def clipboard: String = NativeBackend.readText(ShimTestC.clipboard(_, _))
+
+  def setClipboard(text: String): Either[BackendError, Unit] = withText(text)(ShimTestC.setClipboard(_, _))
+
+  /** The text field with this placeholder. */
+  def fieldNode(placeholder: String): Option[NodeId] = backend
+    .referenceTree
+    .nodes
+    .toList
+    .collect { case (id, ReferenceNode.TextField(_, _, _, _, shown)) if shown === placeholder => id }
+    .minByOption(_.value)
+
+  /** What the window shows in the text field with this placeholder. */
+  def field(placeholder: String): Option[HeadlessApp.Field] = fieldNode(placeholder).flatMap { node =>
+    NativeBackend.readText(ShimTestC.field(node.value, _, _)).split("\n", 4).toList match {
+      case anchor :: head :: marked :: text :: Nil =>
+        (anchor.toIntOption, head.toIntOption).mapN(HeadlessApp.Field(text, _, _, marked))
+      case _ => none
+    }
+  }
+
   /** The node that had the focus in the last frame. */
   def focused: Option[NodeId] = Option(ShimTestC.focus()).filter(_ =!= 0L).map(NodeId(_))
 
@@ -100,7 +134,11 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
         nodes.get(id) match {
           case Some(ReferenceNode.Text(text)) => text.some
           case Some(ReferenceNode.Div(_, _, _, children)) => go(children.toList ::: rest)
-          case Some(ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _)) | None => go(rest)
+          case Some(
+                 ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
+                 ReferenceNode.TextField(_, _, _, _, _)
+               ) | None =>
+            go(rest)
         }
     }
     go(focused.toList)
@@ -194,6 +232,11 @@ object HeadlessApp {
 
   /** In pixels, from the top left corner of the window content. */
   final case class Bounds(x: Float, y: Float, width: Float, height: Float)
+
+  /** The selection goes from `anchor` to the cursor at `head`, in UTF-16 units. `marked` is the text that the Input
+    * Method Editor (IME) did not finish.
+    */
+  final case class Field(text: String, anchor: Int, head: Int, marked: String)
 
   /** Starts the app, runs the test, and ends the app. */
   def run[F[*]: UnsafeRun, Model, Msg, A](entry: AppEntry[F, Model, Msg])(test: HeadlessApp => A): A = {

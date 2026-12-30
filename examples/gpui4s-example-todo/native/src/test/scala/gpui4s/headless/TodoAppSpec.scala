@@ -17,6 +17,7 @@ object TodoAppSpec extends Properties {
     example("the list keeps its scroll offset when a task goes away and a new one comes", testScroll),
     example("the window shows the task below the mouse and the position of the mouse", testMouse),
     example("the app works with the keyboard only", testKeyboard),
+    example("a person types a title, and Enter or Add makes the task and empties the field", testTitle),
     example("the window shows the picture and the icons, and each image is there one time", testImages),
   )
 
@@ -27,12 +28,13 @@ object TodoAppSpec extends Properties {
     val scrolled                          = top("Task 1")
     val frame                             = app.nextFrame()
     val before                            = top("Task 5")
-    val add                               = app.click("Add")
-    val shown                             = top("Task 13")
+    val field                             = app.fieldNode("New task").traverse_(app.clickNode(_))
+    val add                               = app.typeText("Buy milk").flatMap(_ => app.click("Add"))
+    val shown                             = top("Buy milk")
     Result.all(
       List(
         app.started ==== Right(()),
-        List(scroll, frame, add).sequence_ ==== Right(()),
+        List(scroll, frame, field, add).sequence_ ==== Right(()),
         scrolled ==== first.map(_ - 60f),
         // The new task takes the place of the first one, which is above the visible part.
         shown ==== scrolled,
@@ -55,9 +57,11 @@ object TodoAppSpec extends Properties {
     }
     Result.all(
       List(
-        after("tab", "enter") ==== Right(Some("Add")),
+        app.key("tab").flatMap(_ => app.typeText("Buy milk")).flatMap(_ => app.key("enter")) ==== Right(()),
+        app.focused ==== app.fieldNode("New task"),
         Result.assert(app.drawnTexts.contains("13 of 13 open")).log(app.drawnTexts.toString),
-        after("tab") ==== Right(Some("Task 13")),
+        after("tab") ==== Right(Some("Add")),
+        after("tab") ==== Right(Some("Buy milk")),
         after("down", "down") ==== Right(Some("Task 2")),
         // "Done", "Up" and "Remove" are the buttons of the task.
         after("tab", "space") ==== Right(Some("Open")),
@@ -69,8 +73,38 @@ object TodoAppSpec extends Properties {
         after(List.fill(8)("down")*) ==== Right(Some("Task 11")),
         isVisible("Task 11"),
         after("down", "down", "backspace") ==== Right(Some("Task 11")),
-        after(List.fill(12)("up")*) ==== Right(Some("Task 13")),
-        isVisible("Task 13"),
+        after(List.fill(12)("up")*) ==== Right(Some("Buy milk")),
+        isVisible("Buy milk"),
+        app.treesAgree ==== true,
+      )
+    )
+  }
+
+  def testTitle: Result = HeadlessApp.run(TodoApp) { app =>
+    val focus   = app.key("tab")
+    val empty   = app.field("New task")
+    val korean  = List("ㅇ", "우", "우유").traverse_(app.compose(_))
+    // The IME uses this Enter.
+    val inIme   = app.key("enter")
+    val unmade  = app.nodeOf("우유")
+    val done    = app.commit("우유")
+    val enter   = app.key("enter")
+    val byEnter = app.nodeOf("우유")
+    val after   = app.field("New task")
+    val add     = app.typeText("Eggs").flatMap(_ => app.click("Add"))
+    val byAdd   = app.nodeOf("Eggs")
+    val nothing = app.click("Add")
+    Result.all(
+      List(
+        List(focus, korean, inIme, done, enter, add, nothing).sequence_ ==== Right(()),
+        empty ==== Some(HeadlessApp.Field("", 0, 0, "")),
+        unmade ==== None,
+        Result.assert(byEnter.isDefined).log("Enter adds the task"),
+        after ==== empty,
+        Result.assert(byAdd.isDefined).log("Add adds the task"),
+        app.field("New task") ==== empty,
+        app.focused ==== app.fieldNode("New task"),
+        Result.assert(app.drawnTexts.contains("14 of 14 open")).log(app.drawnTexts.toString),
         app.treesAgree ==== true,
       )
     )

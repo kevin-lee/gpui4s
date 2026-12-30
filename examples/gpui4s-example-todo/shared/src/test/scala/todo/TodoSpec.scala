@@ -14,7 +14,8 @@ import hedgehog.runner.*
 object TodoSpec extends Properties {
 
   override def tests: List[Test] = List(
-    example("Add puts a new task at the top", testAdd),
+    example("Add puts a task with the typed title at the top, and the text field is empty again", testAdd),
+    example("Add does nothing when the title has only spaces", testAddNothing),
     example("Toggle, Up and Remove change only their task", testTask),
     property("random messages keep the IDs different, and the pointed task exists", testRandom),
     example("the pointed task changes with the mouse, in each order of the 2 events", testPoint),
@@ -34,13 +35,19 @@ object TodoSpec extends Properties {
     Todo.Msg.PointerMoved(MouseMoveEvent(gpui4s.core.Position(x.px, y.px), None, Set.empty))
 
   def testAdd: Result = {
-    val model = after(Todo.Msg.Add, Todo.Msg.Add)
+    val model = after(Todo.Msg.ChangeDraft("Buy milk"), Todo.Msg.Add, Todo.Msg.ChangeDraft(" 우유 사기 "), Todo.Msg.Add)
     Result.all(
       List(
         ids(model) ==== 14 :: 13 :: (1 to 12).toList,
-        model.tasks.headOption.map(_.title) ==== Some("Task 14"),
+        model.tasks.take(2).map(_.title) ==== List("우유 사기", "Buy milk"),
+        model.draft ==== "",
       )
     )
+  }
+
+  def testAddNothing: Result = {
+    val model = after(Todo.Msg.ChangeDraft("  "), Todo.Msg.Add)
+    Result.all(List(model.tasks ==== Todo.initial.tasks, model.draft ==== "  ", model.nextId ==== 13))
   }
 
   def testTask: Result = Result.all(
@@ -75,7 +82,8 @@ object TodoSpec extends Properties {
         first(Todo.Msg.Remove(12)) ==== List(task(11)),
         focused(one, Todo.Msg.Remove(1)) ==== List(Todo.addHandle),
         first(Todo.Msg.MoveUp(5)) ==== List.empty,
-        first(Todo.Msg.Add) ==== List.empty,
+        first(Todo.Msg.Add) ==== List(Todo.draftHandle),
+        first(Todo.Msg.ChangeDraft("a")) ==== List.empty,
       )
     )
   }
@@ -85,6 +93,7 @@ object TodoSpec extends Properties {
       id    <- Gen.int(Range.constant(1, 16))
       event <- Gen.element1(HoverEvent.Entered, HoverEvent.Left)
       msg   <- Gen.element1(
+                 Todo.Msg.ChangeDraft(s"Title ${id.show}"),
                  Todo.Msg.Add,
                  Todo.Msg.Toggle(id),
                  Todo.Msg.MoveUp(id),

@@ -23,22 +23,27 @@
 //! stays open until a person answers, also when the work ends before that.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, EntityId, IntoElement, KeystrokeEvent,
-    Modifiers, PromptButton, PromptLevel, Render, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, prelude::*, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context, EntityId,
+    IntoElement, Keystroke, KeystrokeEvent, Modifiers, PromptButton, PromptLevel, Render,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 
 use crate::OnAppEnd;
 use crate::element::{EventSink, InputLayer, MAX_DRAWN_LEVELS, build_root};
 use crate::handles::Handles;
 use crate::images;
-use crate::protocol::{Event, ImageId, NodeId, StartFailure, WindowId, encode_events};
-use crate::tree::{BatchError, Node, RetainedTree, WindowTask};
+use crate::protocol::{
+    ClipboardResult, Event, ImageId, NodeId, RequestId, StartFailure, WindowId, encode_events,
+};
+#[cfg(any(test, feature = "test-support"))]
+use crate::text_field::FieldInput;
+use crate::text_field::{Changed, Field, FieldHost};
+use crate::tree::{BatchError, FieldChange, Node, RetainedTree, WindowTask};
 use crate::wake::WakeSignal;
 
 /// The function that gets each batch of events. It must not panic.
@@ -106,6 +111,9 @@ struct State {
 /// One running app. All functions run on the User Interface (UI) thread.
 pub struct Shim {
     state: RefCell<State>,
+    /// What a person typed into each text field, and the cursor. It is not in `state`, because the shim
+    /// changes a field while it reads the tree to build the elements.
+    fields: RefCell<HashMap<NodeId, Field>>,
     on_event: OnEvent,
     on_wake: OnWake,
     on_app_end: OnAppEnd,
@@ -124,6 +132,7 @@ impl Shim {
     ) -> Rc<Self> {
         Rc::new(Self {
             state: RefCell::default(),
+            fields: RefCell::default(),
             on_event,
             on_wake,
             on_app_end,
@@ -141,6 +150,19 @@ impl Shim {
         state.redraw |= changes.redraw;
         state.revision += u64::from(changes.redraw);
         state.tasks.extend(changes.tasks);
+        let mut fields = self.fields.borrow_mut();
+        for change in changes.fields {
+            match change {
+                FieldChange::Created { id } => {
+                    fields.insert(id, Field::default());
+                }
+                FieldChange::TextSet { id, text } => {
+                    if let Some(field) = fields.get_mut(&id) {
+                        field.set_text(text);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -356,12 +378,40 @@ impl Shim {
                 self.state.borrow_mut().failed_images.remove(&id);
                 images::release(id, source, cx);
             }
+            WindowTask::WriteClipboard { text } => {
+                if crate::clipboard_is_available() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                } else {
+                    crate::warn("This page has no clipboard. A page needs HTTPS for it.");
+                }
+            }
+            WindowTask::ReadClipboard { request } => self.read_clipboard(request, cx),
             WindowTask::Ask => {
                 if let Some(window) = self.handles(|_| true).first() {
                     let _ = window.update(cx, |_view, window, cx| self.ask(window, cx));
                 }
             }
         }
+    }
+
+    /// A browser can ask the person first, so the answer can take a long time.
+    fn read_clipboard(self: &Rc<Self>, request: RequestId, cx: &mut App) {
+        let item = cx.read_from_clipboard_async();
+        let shim = self.clone();
+        cx.spawn(async move |cx| {
+            let result = match item.await {
+                Ok(item) => item
+                    .and_then(|item| item.text())
+                    .map_or(ClipboardResult::NoText, |text| ClipboardResult::Text {
+                        text,
+                    }),
+                Err(ClipboardReadError::UnsupportedContent) => ClipboardResult::NoText,
+                Err(ClipboardReadError::Unavailable) => ClipboardResult::Unavailable,
+                Err(ClipboardReadError::Denied(message)) => ClipboardResult::Denied { message },
+            };
+            cx.update(|cx| shim.send(Event::ClipboardRead { request, result }, cx));
+        })
+        .detach();
     }
 
     fn focus(self: &Rc<Self>, node: NodeId, cx: &mut App) {
@@ -651,6 +701,52 @@ impl Shim {
         images
     }
 
+    /// The text of a text field, its selection from the anchor to the cursor, and the text of the Input
+    /// Method Editor (IME) that is not finished. The places count UTF-16 code units, as in Scala.
+    #[cfg(any(test, feature = "drawn-texts"))]
+    pub fn field_state(&self, node: NodeId) -> Option<FieldState> {
+        let fields = self.fields.borrow();
+        let editor = fields.get(&node)?.editor();
+        let count = |at| editor.range_to_utf16(&(0..at)).end;
+        let selection = editor.selection();
+        Some(FieldState {
+            text: editor.text().to_owned(),
+            anchor: count(selection.anchor),
+            head: count(selection.head),
+            marked: editor
+                .marked()
+                .map(|range| editor.text()[range].to_owned())
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The text fields in the order of their IDs.
+    #[cfg(any(test, feature = "drawn-texts"))]
+    pub fn field_states(&self) -> Vec<FieldState> {
+        let mut nodes: Vec<NodeId> = self.fields.borrow().keys().copied().collect();
+        nodes.sort_unstable_by_key(|node| node.0);
+        nodes
+            .into_iter()
+            .filter_map(|node| self.field_state(node))
+            .collect()
+    }
+
+    /// What the platform calls to type into the field with the focus.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn focused_input(
+        self: &Rc<Self>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FieldInput<Rc<Self>>> {
+        let focused = Some(window.focused(cx)?);
+        let fields = self.fields.borrow();
+        let (id, _) = fields.iter().find(|(_, field)| field.focus == focused)?;
+        Some(FieldInput {
+            host: self.clone(),
+            id: *id,
+        })
+    }
+
     /// The number of calls of `on_wake`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn wake_count(&self) -> u32 {
@@ -661,6 +757,31 @@ impl Shim {
     #[cfg(any(test, feature = "test-support"))]
     pub fn tree_as_batch(&self) -> Vec<u8> {
         crate::protocol::encode_commands(&self.state.borrow().tree.to_commands())
+    }
+}
+
+/// What a test sees of a text field.
+#[cfg(any(test, feature = "drawn-texts"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldState {
+    pub text: String,
+    pub anchor: usize,
+    pub head: usize,
+    pub marked: String,
+}
+
+#[cfg(any(test, feature = "drawn-texts"))]
+impl FieldState {
+    /// 4 lines for a test in another language: the start of the selection, the cursor, the text of the
+    /// IME, and the whole text. Only the last one can have a line break.
+    pub fn to_lines(&self) -> String {
+        let Self {
+            text,
+            anchor,
+            head,
+            marked,
+        } = self;
+        format!("{anchor}\n{head}\n{marked}\n{text}")
     }
 }
 
@@ -790,6 +911,7 @@ impl Render for RootView {
             self.drawn_revision = state.revision;
             if has_changed {
                 self.handles.retain(&state.tree);
+                (shim.fields.borrow_mut()).retain(|id, _| state.tree.is_text_field(*id));
             }
             let built = state.tree.window(self.window).map(|window| {
                 let handles = &mut self.handles;
@@ -820,6 +942,31 @@ impl Render for RootView {
     }
 }
 
+impl FieldHost for Rc<Shim> {
+    fn with_field<A>(&self, id: NodeId, body: impl FnOnce(&mut Field) -> A) -> Option<A> {
+        self.fields.borrow_mut().get_mut(&id).map(body)
+    }
+
+    fn text_changed(&self, id: NodeId, changed: Changed, cx: &mut App) {
+        let Changed { revision, text } = changed;
+        let event = Event::TextChanged {
+            node: id,
+            revision,
+            text,
+        };
+        self.send(event, cx);
+    }
+
+    fn field_takes_key(&self, keystroke: &Keystroke, window: &Window, cx: &App) -> bool {
+        let focused = window.focused(cx);
+        let is_mac = cx.platform_info().is_mac();
+        focused.is_some()
+            && (self.fields.borrow().values())
+                .find(|field| field.focus == focused)
+                .is_some_and(|field| field.takes_key(keystroke, is_mac))
+    }
+}
+
 impl EventSink for Rc<Shim> {
     fn emit(&self, event: Event, window: &Window, cx: &mut App) {
         match event {
@@ -833,11 +980,13 @@ impl EventSink for Rc<Shim> {
             | Event::MouseDown { .. }
             | Event::MouseUp { .. }
             | Event::Hover { .. }
+            | Event::TextChanged { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
             | Event::CloseDelayed
-            | Event::ImageFailed { .. } => self.send(event, cx),
+            | Event::ImageFailed { .. }
+            | Event::ClipboardRead { .. } => self.send(event, cx),
         }
     }
 

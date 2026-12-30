@@ -168,6 +168,8 @@ object Runtime {
       case Cmd.Action.Attempt(effect, toMsg, _) =>
         start(effect, work)(result => Inbound.EffectDone(() => toMsg(result)))
       case Cmd.Action.Focus(handle) => focus(handle)
+      case Cmd.Action.ReadClipboard(toMsg) => readClipboard(toMsg)
+      case Cmd.Action.WriteClipboard(text) => sendWhileRunning(List(Command.WriteClipboard(text)))
       case Cmd.Action.Quit() =>
         // `settle` asks the person, or quits when the work is done at once.
         if (state.get.work.isRunning) {
@@ -202,6 +204,17 @@ object Runtime {
           case Some(node) => send(List(Command.FocusNode(node)))
           case None => reportOne(RuntimeError.FocusTargetNotFound(handle))
         }
+      case Phase.Ended(_) => ()
+    }
+
+    private def readClipboard(toMsg: Requests.OnClipboard[Msg]): Unit = {
+      val (requests, id) = state.get.requests.add(toMsg)
+      state.set(state.get.copy(requests = requests))
+      sendWhileRunning(List(Command.ReadClipboard(id)))
+    }
+
+    private def sendWhileRunning(commands: List[Command]): Unit = phase match {
+      case Phase.Starting | Phase.Running => send(commands)
       case Phase.Ended(_) => ()
     }
 

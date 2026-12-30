@@ -99,7 +99,12 @@ object NativeBackendSpec extends Properties {
   }
 
   private def textsOf[Msg](element: Element[Msg]): List[String] =
-    TreeShape.ofView(element).nodes.collect { case TreeShape.Node(_, TreeShape.Content.Text(content)) => content }
+    TreeShape.ofView(element).nodes.collect {
+      case TreeShape.Node(_, TreeShape.Content.Text(content)) => content
+      // The window has one line for it.
+      case TreeShape.Node(_, TreeShape.Content.TextField(_, _, _, text, placeholder)) =>
+        if (text.isEmpty) placeholder else text.replace('\n', ' ')
+    }
 
   /** The button on top of each random element shows the next one. */
   def testRandomElements: Property =
@@ -273,7 +278,7 @@ object NativeBackendSpec extends Properties {
         case Event.MouseDown(_, _, _, _, _) | Event.MouseUp(_, _, _, _, _) | Event.MouseMove(_, _, _, _) |
              Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
              Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
-             Event.CloseDelayed | Event.ImageFailed(_, _) =>
+             Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) =>
           ()
       },
     ) { (_, _) =>

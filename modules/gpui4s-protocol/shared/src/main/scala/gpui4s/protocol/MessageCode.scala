@@ -19,6 +19,8 @@ private[protocol] enum CommandCode(val code: Int) {
   case FocusNode extends CommandCode(0x0015)
   case SetImage extends CommandCode(0x0016)
   case SetImageStyle extends CommandCode(0x0017)
+  case SetFieldText extends CommandCode(0x0018)
+  case SetPlaceholder extends CommandCode(0x0019)
   case OpenWindow extends CommandCode(0x0020)
   case CloseWindow extends CommandCode(0x0021)
   case SetWindowTitle extends CommandCode(0x0022)
@@ -28,6 +30,8 @@ private[protocol] enum CommandCode(val code: Int) {
   case AskBeforeQuit extends CommandCode(0x0033)
   case AddImage extends CommandCode(0x0040)
   case RemoveImage extends CommandCode(0x0041)
+  case WriteClipboard extends CommandCode(0x0050)
+  case ReadClipboard extends CommandCode(0x0051)
 }
 
 /** The operation codes of the events, in the order of the cases of [[Event]]. */
@@ -42,9 +46,11 @@ private[protocol] enum EventCode(val code: Int) {
   case KeyUp extends EventCode(0x0008)
   case Focus extends EventCode(0x0009)
   case Blur extends EventCode(0x000a)
+  case TextChanged extends EventCode(0x000b)
   case WindowOpened extends EventCode(0x0020)
   case WindowClosed extends EventCode(0x0021)
   case StartFailed extends EventCode(0x0030)
   case CloseDelayed extends EventCode(0x0031)
   case ImageFailed extends EventCode(0x0040)
+  case ClipboardRead extends EventCode(0x0050)
 }

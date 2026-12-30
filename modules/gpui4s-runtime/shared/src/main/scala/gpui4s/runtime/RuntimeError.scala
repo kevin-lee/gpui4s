@@ -14,6 +14,9 @@ enum AppFunction derives Eq, Show {
 
   /** The function that `Cmd.attempt` gets. */
   case AttemptToMsg
+
+  /** The function that `Cmd.readClipboard` gets. */
+  case ReadClipboardToMsg
 }
 
 /** Why an app did not start.
@@ -73,6 +76,9 @@ enum RuntimeError {
   /** An event came for a window that the runtime did not open. */
   case UnknownWindow(id: WindowId)
 
+  /** The backend answered a question that the runtime did not ask, or answered it 2 times. */
+  case UnknownRequest(id: RequestId)
+
   /** The backend started, but it has nothing to show. */
   case StartFailed(failure: StartFailure)
 
@@ -111,6 +117,7 @@ object RuntimeError {
         s"The runtime does not know the events with these codes: ${codes.mkString_(", ")}"
       case RuntimeError.HandlerNotFound(node) => s"The node ${node.show} has no handler for an event"
       case RuntimeError.UnknownWindow(id) => s"An event has the unknown window ${id.show}"
+      case RuntimeError.UnknownRequest(id) => s"An answer has the unknown request ${id.show}"
       case RuntimeError.StartFailed(failure) => StartError.startFailureMessage(failure)
       case RuntimeError.BatchRejected(error) => error.message
       case RuntimeError.AppFailed(function, cause) => s"${function.show} of the app failed: ${cause.toString}"
