@@ -16,6 +16,8 @@ object ElementSpec extends Properties {
     property("the extension method map is equal to the one of Functor", testMapMethod),
     example("onClick replaces the handler, and children are added at the end", testBuilder),
     property("each handler method sets its own handler and gives it the event", testHandlers),
+    example("onAction adds an action, replaces the message of the same one, and works through map", testActions),
+    example("a shortcut has the keys that its methods add", testShortcut),
     property("focusable, tabIndex and trackFocus change only the focus of the element", testFocus),
     example("button is a div with a text and no style", testButton),
     property("img and svg keep their image when a method changes another part", testImages),
@@ -102,7 +104,7 @@ object ElementSpec extends Properties {
 
   private def genEvents: Gen[List[CoreGens.NodeEvents]] = Gen.list(CoreGens.genNodeEvents, Range.linear(1, 5))
 
-  private val noHandlers: List[Option[Option[Int]]] = List.fill(11)(None)
+  private val noHandlers: List[Option[Option[Int]]] = List.fill(11 + CoreGens.Actions.length)(None)
 
   def testTextField: Result = {
     val plain = textField("a")
@@ -191,6 +193,35 @@ object ElementSpec extends Properties {
           Observed.Div(StateStyles.empty, List(noHandlers), FocusOptions.none, List.empty),
         ),
       )
+  }
+
+  def testActions: Result = {
+    val save    = Action("save")
+    val open    = Action("open")
+    val element = div.onAction(save, 1).onAction(open, 2).onAction(save, 3).onClick(4)
+    Result.all(
+      List(
+        element.handlers.actions ==== Map(save -> 3, open -> 2),
+        element.handlers.map(_ + 1).actions ==== Map(save -> 4, open -> 3),
+        element.handlers.click.isDefined ==== true,
+        // An element that only handles an action has a handler.
+        Result.assert(!div.onAction(save, 1).handlers.isEmpty),
+        textField("").onAction(save, 1).handlers.actions ==== Map(save -> 1),
+      )
+    )
+  }
+
+  def testShortcut: Result = {
+    val key = KeyName("s")
+    Result.all(
+      List(
+        Shortcut.key(key) ==== Shortcut(key, Set.empty),
+        Shortcut.secondary(key) ==== Shortcut(key, Set(ShortcutKey.Secondary)),
+        Shortcut.key(key).shift.alt.control.holding(ShortcutKey.Function) ====
+          Shortcut(key, Set(ShortcutKey.Shift, ShortcutKey.Alt, ShortcutKey.Control, ShortcutKey.Function)),
+        Shortcut.secondary(key).shift.shift.modifiers.size ==== 2,
+      )
+    )
   }
 
   /** Each method sets its own handler, gives it the event, and keeps the other handlers. */

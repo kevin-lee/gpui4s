@@ -2,7 +2,9 @@
 //! the decoder for events. In an app, Scala has them.
 
 use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
-use super::command::{Command, Focusability, code as command_code, focusability};
+use super::command::{
+    Command, Focusability, KeyBinding, Shortcut, code as command_code, focusability,
+};
 use super::error::{CodeKind, ProtocolError};
 use super::event::{
     ClickSource, ClipboardResult, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton,
@@ -80,6 +82,26 @@ impl Write for Focusability {
                 writer.i32(*index);
             }
         }
+    }
+}
+
+impl Write for String {
+    fn write(&self, writer: &mut Writer) {
+        writer.string(self);
+    }
+}
+
+impl Write for KeyBinding {
+    fn write(&self, writer: &mut Writer) {
+        let Shortcut {
+            key,
+            modifiers,
+            secondary,
+        } = &self.shortcut;
+        let secondary = if *secondary { Shortcut::SECONDARY } else { 0 };
+        writer.string(key);
+        writer.u8(modifiers.mask() | secondary);
+        writer.string(&self.action);
     }
 }
 
@@ -214,6 +236,12 @@ fn write_command(command: &Command, writer: &mut Writer) {
             height.write(payload);
             payload.list(indexes);
         }),
+        Command::SetActions { id, actions } => {
+            writer.message(command_code::SET_ACTIONS, |payload| {
+                id.write(payload);
+                payload.list(actions);
+            });
+        }
         Command::OpenWindow {
             id,
             options,
@@ -264,20 +292,19 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 request.write(payload)
             });
         }
+        Command::SetKeyBindings { bindings } => {
+            writer.message(command_code::SET_KEY_BINDINGS, |payload| {
+                payload.list(bindings)
+            });
+        }
     }
 }
 
 fn read_modifiers(reader: &mut Reader<'_>) -> Result<Modifiers> {
     let position = reader.position();
     let mask = reader.u8()?;
-    match mask & !0b1_1111 {
-        0 => Ok(Modifiers {
-            control: mask & 1 != 0,
-            alt: mask & 2 != 0,
-            shift: mask & 4 != 0,
-            platform: mask & 8 != 0,
-            function: mask & 16 != 0,
-        }),
+    match mask & !Modifiers::KNOWN {
+        0 => Ok(Modifiers::from_mask(mask)),
         unknown => Err(ProtocolError::UnknownCode {
             kind: CodeKind::Modifiers,
             code: u32::from(unknown),
@@ -445,6 +472,10 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
             first: RowIndex::read(reader)?,
             count: RowCount::read(reader)?,
             keep: reader.list(8)?,
+        },
+        event_code::ACTION_CALLED => Event::ActionCalled {
+            node: NodeId::read(reader)?,
+            action: reader.string()?,
         },
         event_code::WINDOW_OPENED => Event::WindowOpened {
             id: WindowId::read(reader)?,

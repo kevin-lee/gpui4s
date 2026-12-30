@@ -119,6 +119,11 @@ object ProtocolGens {
         events <- Gen.list(genOf(EventKind.values), Range.linear(0, 10))
       } yield Command.SetListeners(id, events.toSet),
       for {
+        id      <- genNodeId
+        actions <- Gen.list(genText.map(Action(_)), Range.linear(0, 5))
+      } yield Command.SetActions(id, actions),
+      Gen.list(genKeyBinding, Range.linear(0, 5)).map(Command.SetKeyBindings(_)),
+      for {
         id           <- genNodeId
         focusability <- genFocusability
       } yield Command.SetFocusability(id, focusability),
@@ -233,6 +238,10 @@ object ProtocolGens {
         count <- genRowCount
         keep  <- Gen.list(genNodeId, Range.linear(0, 5))
       } yield Event.RowsNeeded(node, first, count, keep),
+      for {
+        node   <- genNodeId
+        action <- genText
+      } yield Event.ActionCalled(node, Action(action)),
       for {
         request <- genRequestId
         result  <- genClipboardResult

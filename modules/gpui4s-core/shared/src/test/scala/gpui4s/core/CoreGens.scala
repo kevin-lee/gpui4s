@@ -179,7 +179,7 @@ object CoreGens {
       handlers.focus.map(_.some),
       handlers.blur.map(_.some),
       handlers.textChanged.map(_(text)),
-    )
+    ) ::: Actions.map(action => handlers.actions.get(action).map(_.some))
   }
   object NodeEvents {
     private val at: Position = Position(Pixels(1f), Pixels(2f))
@@ -320,8 +320,38 @@ object CoreGens {
       keyUp     <- some[KeyUpEvent](_.keystroke.modifiers.size, _.keystroke.modifiers.isEmpty)
       focus     <- Gen.int(Range.linear(0, 100)).option
       blur      <- Gen.int(Range.linear(0, 100)).option
-    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll, keyDown, keyUp, focus, blur, none)
+      actions   <- genActions
+    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll, keyDown, keyUp, focus, blur, none, actions)
   }
+
+  /** The actions that a random element handles. */
+  val Actions: List[Action] = List("save", "open", "검색").map(Action(_))
+
+  /** Most elements handle no action. */
+  private def genActions: Gen[Map[Action, Int]] = Gen.frequency1(
+    3 -> Gen.constant(Map.empty[Action, Int]),
+    1 -> Gen
+      .list(
+        for {
+          action <- Gen.elementUnsafe(Actions)
+          n      <- Gen.int(Range.linear(0, 100))
+        } yield (action, n),
+        Range.linear(1, 3),
+      )
+      .map(_.toMap),
+  )
+
+  def genShortcut: Gen[Shortcut] =
+    for {
+      key       <- genText
+      modifiers <- Gen.list(genOf(ShortcutKey.values), Range.linear(0, 6))
+    } yield Shortcut(KeyName(key), modifiers.toSet)
+
+  def genKeyBinding: Gen[KeyBinding] =
+    for {
+      shortcut <- genShortcut
+      action   <- genText
+    } yield KeyBinding(shortcut, Action(action))
 
   /** If 2 children of one random parent can have the same key. */
   enum SiblingKeys derives Eq {

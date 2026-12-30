@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d867ba99b482acfba361a68771d760841f9d7c4936ed84caee6e014cc88403be # shrinks to batches = [[SetKeyBindings { bindings: [KeyBinding { shortcut: Shortcut { key: "a", modifiers: Modifiers { control: false, alt: false, shift: false, platform: false, function: false }, secondary: true }, action: "a" }] }], [SetKeyBindings { bindings: [] }, SetFieldText { id: NodeId(1), revision: TextRevision(0), update: Correct, text: "" }]]

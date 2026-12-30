@@ -100,9 +100,9 @@ object NativeBackendSpec extends Properties {
 
   private def textsOf(shape: TreeShape): List[String] =
     shape.nodes.collect {
-      case TreeShape.Node(_, TreeShape.Content.Text(content)) => content
+      case TreeShape.Node(_, TreeShape.Content.Text(content), _) => content
       // The window has one line for it.
-      case TreeShape.Node(_, TreeShape.Content.TextField(_, _, _, text, placeholder)) =>
+      case TreeShape.Node(_, TreeShape.Content.TextField(_, _, _, text, placeholder), _) =>
         if (text.isEmpty) placeholder else text.replace('\n', ' ')
     }
 
@@ -311,7 +311,7 @@ object NativeBackendSpec extends Properties {
              Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
              Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
              Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
-             Event.RowsNeeded(_, _, _, _) =>
+             Event.RowsNeeded(_, _, _, _) | Event.ActionCalled(_, _) =>
           ()
       },
     ) { (_, _) =>

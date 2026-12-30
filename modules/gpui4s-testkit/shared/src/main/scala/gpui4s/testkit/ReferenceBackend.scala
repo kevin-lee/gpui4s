@@ -8,6 +8,7 @@ import gpui4s.protocol.*
 import gpui4s.runtime.{Backend, BackendError}
 
 import java.util.concurrent.atomic.AtomicReference
+import scala.annotation.tailrec
 import scala.concurrent.{Future, Promise}
 
 /** The buttons of the question before a close. */
@@ -148,6 +149,20 @@ final class ReferenceBackend private (
   def needRows(list: NodeId, first: Int, count: Int, used: List[NodeId]): Unit = {
     val request = Event.RowsNeeded(list, RowIndex.unsafeFrom(first), RowCount.unsafeFrom(count), used)
     state.get.callbacks.foreach(_.onRequest(EventCodec.encode(List(request))))
+  }
+
+  /** Asks for all rows of each virtual list, as the shim does for a very large window. A row can have a list too. */
+  @tailrec
+  def needAllRows(): Unit = {
+    val short = tree.nodes.collectFirst {
+      case (id, ReferenceNode.VirtualList(_, _, _, children, rows)) if children.lengthIs < rows.count.value => id
+    }
+    short match {
+      case Some(list) =>
+        needRows(list, 0, Int.MaxValue, List.empty)
+        needAllRows()
+      case None => ()
+    }
   }
 
   /** The virtual lists of the tree. */

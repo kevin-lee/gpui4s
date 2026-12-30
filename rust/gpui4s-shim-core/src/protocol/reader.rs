@@ -7,6 +7,12 @@ pub(super) trait Read: Sized {
     fn read(reader: &mut Reader<'_>) -> Result<Self>;
 }
 
+impl Read for String {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        reader.string()
+    }
+}
+
 /// Reads values from `bytes[position..limit]`. It checks each length before it uses it, so it
 /// never panics, and a wrong length never allocates memory.
 pub(super) struct Reader<'a> {

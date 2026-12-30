@@ -59,6 +59,14 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
     tree.windows.values.headOption.flatMap(window => TreeShape.ofReference(tree, window.root))
   }
 
+  /** The child of a `div` at this place. */
+  def childOf(node: NodeId, index: Int): Option[NodeId] = backend.referenceTree.nodes.get(node).flatMap {
+    case ReferenceNode.Div(_, _, _, children) => children.lift(index)
+    case ReferenceNode.VirtualList(_, _, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
+         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+      none
+  }
+
   /** The node around this one. */
   def parentOf(node: NodeId): Option[NodeId] = backend.referenceTree.parents.get(node)
 
@@ -138,13 +146,14 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
     .minByOption(_.value)
 
   /** What the window shows in the text field with this placeholder. */
-  def field(placeholder: String): Option[HeadlessApp.Field] = fieldNode(placeholder).flatMap { node =>
+  def field(placeholder: String): Option[HeadlessApp.Field] = fieldNode(placeholder).flatMap(fieldOf)
+
+  def fieldOf(node: NodeId): Option[HeadlessApp.Field] =
     NativeBackend.readText(ShimTestC.field(node.value, _, _)).split("\n", 4).toList match {
       case anchor :: head :: marked :: text :: Nil =>
         (anchor.toIntOption, head.toIntOption).mapN(HeadlessApp.Field(text, _, _, marked))
       case _ => none
     }
-  }
 
   /** The node that had the focus in the last frame. */
   def focused: Option[NodeId] = Option(ShimTestC.focus()).filter(_ =!= 0L).map(NodeId(_))

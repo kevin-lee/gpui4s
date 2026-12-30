@@ -23,6 +23,8 @@ object LoopSpec extends Properties {
     example("all errors are data, and each has a message", testMessages),
   )
 
+  private def noKeys[Model]: Model => List[KeyBinding] = _ => List.empty
+
   private val window: WindowOptions = WindowOptions("test", 100.px, 100.px)
   private val other: WindowId       = WindowId(9L)
 
@@ -40,8 +42,8 @@ object LoopSpec extends Properties {
     Event.Click(NodeId(1L), ClickSource.Mouse, Position(0.px, 0.px), Set.empty, ClickCount(1))
 
   private def run(events: Event*): Either[Throwable, Loop.Step[Id, List[Int], Int]] =
-    Loop.start(simple, window).map { started =>
-      Loop.pass(simple, started.state, List(Inbound.Events(Batch(events.toList, List.empty).asRight)))
+    Loop.start(simple, window, noKeys).map { started =>
+      Loop.pass(simple, noKeys, started.state, List(Inbound.Events(Batch(events.toList, List.empty).asRight)))
     }
 
   private def summary(
@@ -53,7 +55,7 @@ object LoopSpec extends Properties {
 
   def testWindowOpened: Result = Result.all(
     List(
-      Loop.start(simple, window).toOption.map(_.state.phase) ==== Some(Phase.Starting),
+      Loop.start(simple, window, noKeys).toOption.map(_.state.phase) ==== Some(Phase.Starting),
       summary(run(Event.WindowOpened(Loop.MainWindow))) ====
         Some((Phase.Running, List.empty, 0, 1, List.empty)),
       summary(run(Event.WindowOpened(Loop.MainWindow), Event.WindowOpened(Loop.MainWindow))) ====
@@ -68,7 +70,9 @@ object LoopSpec extends Properties {
   def testEffectsAfterClose: Result = {
     val closed  = Inbound.Events[Int](Batch(List(Event.WindowClosed(Loop.MainWindow)), List.empty).asRight)
     val effects = List(Inbound.EffectDone(() => 7), Inbound.EffectFailed[Int](new RuntimeException("late")))
-    summary(Loop.start(simple, window).map(started => Loop.pass(simple, started.state, closed :: effects))) ====
+    summary(
+      Loop.start(simple, window, noKeys).map(started => Loop.pass(simple, noKeys, started.state, closed :: effects))
+    ) ====
       Some((Phase.Ended(EndReason.WindowClosed), List.empty, 0, 0, List.empty))
   }
 
@@ -101,7 +105,9 @@ object LoopSpec extends Properties {
         text(model.length.show)
       }
       val inbound = List.fill(count)(Inbound.EffectDone(() => 1))
-      val models  = Loop.start(counted, window).map(started => Loop.pass(counted, started.state, inbound).state.model)
+      val models  = Loop
+        .start(counted, window, noKeys)
+        .map(started => Loop.pass(counted, noKeys, started.state, inbound).state.model)
       Result.all(List(models.map(_.length) ==== Right(count), calls.get ==== (if (count > 0) 2 else 1)))
     }
 

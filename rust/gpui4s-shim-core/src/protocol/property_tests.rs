@@ -104,6 +104,11 @@ arbitrary! {
     Modifiers => any::<[bool; 5]>().prop_map(|[control, alt, shift, platform, function]| {
         Modifiers { control, alt, shift, platform, function }
     });
+    KeyBinding => any::<(String, Modifiers, bool, String)>().prop_map(
+        |(key, modifiers, secondary, action)| {
+            KeyBinding { shortcut: Shortcut { key, modifiers, secondary }, action }
+        }
+    );
     Command => prop_oneof![
         (any::<NodeId>(), one_of(NodeKind::ALL))
             .prop_map(|(id, kind)| Command::CreateNode { id, kind }),
@@ -134,6 +139,9 @@ arbitrary! {
         (any::<(NodeId, RowCount, AbsoluteLength)>(), vec(any::<RowIndex>(), 0..20)).prop_map(
             |((id, count, height), indexes)| Command::SetRows { id, count, height, indexes }
         ),
+        (any::<NodeId>(), vec(any::<String>(), 0..4))
+            .prop_map(|(id, actions)| Command::SetActions { id, actions }),
+        vec(any::<KeyBinding>(), 0..4).prop_map(|bindings| Command::SetKeyBindings { bindings }),
         any::<String>().prop_map(|text| Command::WriteClipboard { text }),
         any::<RequestId>().prop_map(|request| Command::ReadClipboard { request }),
         any::<(ImageId, ImageSource)>()
@@ -214,6 +222,8 @@ arbitrary! {
         (any::<(NodeId, RowIndex, RowCount)>(), vec(any::<NodeId>(), 0..5)).prop_map(
             |((node, first, count), keep)| Event::RowsNeeded { node, first, count, keep }
         ),
+        any::<(NodeId, String)>()
+            .prop_map(|(node, action)| Event::ActionCalled { node, action }),
         any::<(RequestId, ClipboardResult)>()
             .prop_map(|(request, result)| Event::ClipboardRead { request, result }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
@@ -299,7 +309,7 @@ proptest! {
     #[test]
     fn random_bytes_after_the_header_never_make_the_decoder_panic(
         count in 0_u32..4,
-        code in 0_u16..0x54,
+        code in 0_u16..0x64,
         payload in vec(any::<u8>(), 0..64),
         rest in vec(any::<u8>(), 0..32),
     ) {

@@ -13,6 +13,7 @@
 //! Thread rule: all functions of this crate run on the User Interface (UI) thread, except for
 //! `WakeSignal::wake`. The crate calls the functions that the front end gives only on that thread.
 
+mod actions;
 pub mod app;
 mod editor;
 pub mod element;

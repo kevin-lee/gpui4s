@@ -5,11 +5,13 @@ import cats.syntax.all.*
 import cats.{Eq, Show}
 import gpui4s.core.{
   AbsoluteLength,
+  Action,
   CloseQuestion,
   Focusability,
   ImageFormat,
   ImageSource,
   ImageStyle,
+  KeyBinding,
   Pixels,
   WindowOptions
 }
@@ -167,14 +169,17 @@ enum AppState derives Eq, Show {
   * must do the same.
   *
   * @param parents       the parent of each node that has one
+  * @param actions       the names of the actions of each node that handles some
   * @param closeQuestion what a person gets before a close. `None` means that a close needs no question
   */
 final case class ReferenceTree(
   nodes: Map[NodeId, ReferenceNode],
   parents: Map[NodeId, NodeId],
+  actions: Map[NodeId, List[Action]],
   windows: Map[WindowId, ReferenceWindow],
   images: Map[ImageId, ImageSource],
   closeQuestion: Option[CloseQuestion],
+  keyBindings: List[KeyBinding],
   app: AppState,
 )
 object ReferenceTree {
@@ -182,7 +187,16 @@ object ReferenceTree {
   type Applied[A] = Either[ReferenceError, A]
 
   val empty: ReferenceTree =
-    ReferenceTree(Map.empty, Map.empty, Map.empty, Map.empty, none[CloseQuestion], AppState.Open)
+    ReferenceTree(
+      Map.empty,
+      Map.empty,
+      Map.empty,
+      Map.empty,
+      Map.empty,
+      none[CloseQuestion],
+      List.empty,
+      AppState.Open,
+    )
 
   /** What each node has that is not a text. */
   final private case class Frame(
@@ -226,7 +240,7 @@ object ReferenceTree {
       case Command.RemoveNode(id) =>
         tree.node(id).flatMap(_ => tree.free(id)).map { _ =>
           val gone = tree.descendants(List(id), List.empty)
-          tree.copy(nodes = tree.nodes -- gone, parents = tree.parents -- gone)
+          tree.copy(nodes = tree.nodes -- gone, parents = tree.parents -- gone, actions = tree.actions -- gone)
         }
 
       case Command.InsertChild(parent, index, child) =>
@@ -278,6 +292,14 @@ object ReferenceTree {
       case Command.SetListeners(id, events) => tree.changeFrame(id)(_.copy(listeners = events))
 
       case Command.SetFocusability(id, focusability) => tree.changeFrame(id)(_.copy(focusability = focusability))
+
+      case Command.SetActions(id, actions) =>
+        tree.frameOf(id).map { _ =>
+          val changed = if (actions.isEmpty) tree.actions - id else tree.actions.updated(id, actions)
+          tree.copy(actions = changed)
+        }
+
+      case Command.SetKeyBindings(bindings) => tree.copy(keyBindings = bindings).asRight
 
       // The focus is not a part of the tree, because the Tab key and a click change it with no command.
       case Command.FocusNode(id) =>
@@ -376,18 +398,19 @@ object ReferenceTree {
       val content  = nodes.flatMap {
         case (id, ReferenceNode.Text(text)) => List(Command.CreateNode(id, NodeKind.Text), Command.SetText(id, text))
         case (id, ReferenceNode.Div(styles, listeners, focusability, _)) =>
-          Command.CreateNode(id, NodeKind.Div) :: Frame(styles, listeners, focusability).commandsOf(id)
+          Command.CreateNode(id, NodeKind.Div) :: tree.frameCommands(id, Frame(styles, listeners, focusability))
         case (id, ReferenceNode.VirtualList(styles, listeners, focusability, _, _)) =>
-          Command.CreateNode(id, NodeKind.VirtualList) :: Frame(styles, listeners, focusability).commandsOf(id)
+          Command.CreateNode(id, NodeKind.VirtualList) :: tree.frameCommands(id, Frame(styles, listeners, focusability))
         case (id, ReferenceNode.Img(styles, listeners, focusability, image, imageStyle)) =>
           val style = if (imageStyle === ImageStyle.default) List.empty else List(Command.SetImageStyle(id, imageStyle))
           Command.CreateNode(id, NodeKind.Img) ::
-            Frame(styles, listeners, focusability).commandsOf(id) ::: tree.setImage(id, image) ::: style
+            tree.frameCommands(id, Frame(styles, listeners, focusability)) ::: tree.setImage(id, image) ::: style
         case (id, ReferenceNode.Svg(styles, listeners, focusability, image)) =>
           Command.CreateNode(id, NodeKind.Svg) ::
-            Frame(styles, listeners, focusability).commandsOf(id) ::: tree.setImage(id, image)
+            tree.frameCommands(id, Frame(styles, listeners, focusability)) ::: tree.setImage(id, image)
         case (id, ReferenceNode.TextField(styles, listeners, focusability, text, placeholder)) =>
-          Command.CreateNode(id, NodeKind.TextField) :: Frame(styles, listeners, focusability).commandsOf(id) :::
+          Command
+            .CreateNode(id, NodeKind.TextField) :: tree.frameCommands(id, Frame(styles, listeners, focusability)) :::
             List(
               Command.SetFieldText(id, text.revision, text.update, text.text),
               Command.SetPlaceholder(id, placeholder)
@@ -412,8 +435,12 @@ object ReferenceTree {
         case AppState.Open => List.empty
         case AppState.Quit => List(Command.Quit)
       }
-      images ::: content ::: children ::: rows ::: windows ::: question ::: quit
+      val bindings = if (tree.keyBindings.isEmpty) List.empty else List(Command.SetKeyBindings(tree.keyBindings))
+      images ::: content ::: children ::: rows ::: windows ::: question ::: bindings ::: quit
     }
+
+    private def frameCommands(id: NodeId, frame: Frame): List[Command] =
+      frame.commandsOf(id) ::: tree.actions.get(id).map(Command.SetActions(id, _)).toList
 
     private def put(id: NodeId, node: ReferenceNode): ReferenceTree = tree.copy(nodes = tree.nodes.updated(id, node))
 

@@ -266,6 +266,14 @@ impl Field {
     }
 }
 
+/// Finishes a Korean syllable that has no mark. The platform does not do it, because it knows nothing
+/// about the syllable.
+pub(crate) fn finish_syllable(host: &impl FieldHost, id: NodeId, window: &mut Window) {
+    if host.with_field(id, Field::finish_unmarked) == Some(Finished::Unmarked) {
+        window.refresh();
+    }
+}
+
 /// Handles a key that went down. The platform gets the key when the result is `false`.
 pub(crate) fn press_key(
     host: &impl FieldHost,
@@ -275,9 +283,7 @@ pub(crate) fn press_key(
     cx: &mut App,
 ) -> bool {
     // The IME gets its keys from the platform.
-    if host.with_field(id, Field::finish_unmarked) == Some(Finished::Unmarked) {
-        window.refresh();
-    }
+    finish_syllable(host, id, window);
     let is_composing = host.with_field(id, |field| field.is_composing());
     let action = match use_of(keystroke, cx.platform_info().is_mac()) {
         Some(KeyUse::Do(action)) if is_composing == Some(false) => action,

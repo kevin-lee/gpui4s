@@ -2,7 +2,16 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.{AbsoluteLength, CloseQuestion, Focusability, ImageSource, ImageStyle, WindowOptions}
+import gpui4s.core.{
+  AbsoluteLength,
+  Action,
+  CloseQuestion,
+  Focusability,
+  ImageSource,
+  ImageStyle,
+  KeyBinding,
+  WindowOptions
+}
 
 /** What a node of the retained tree is. */
 enum NodeKind derives Eq, Show {
@@ -98,6 +107,9 @@ enum Command derives Eq, Show {
     * @param indexes one index for each child, from the smallest to the largest
     */
   case SetRows(id: NodeId, count: RowCount, height: AbsoluteLength, indexes: List[RowIndex])
+
+  /** Replaces the names of the actions that the node handles. */
+  case SetActions(id: NodeId, actions: List[Action])
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)
@@ -123,4 +135,7 @@ enum Command derives Eq, Show {
 
   /** The event `ClipboardRead` has the answer. */
   case ReadClipboard(request: RequestId)
+
+  /** Replaces the key bindings of the app. */
+  case SetKeyBindings(bindings: List[KeyBinding])
 }

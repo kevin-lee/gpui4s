@@ -35,6 +35,7 @@ use gpui::{
 };
 
 use crate::OnAppEnd;
+use crate::actions::called_action;
 use crate::element::{
     Drawn, EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_root, build_rows,
 };
@@ -47,7 +48,7 @@ use crate::protocol::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::text_field::FieldInput;
-use crate::text_field::{Changed, Field, FieldHost};
+use crate::text_field::{Changed, Field, FieldHost, finish_syllable};
 use crate::tree::{BatchError, FieldChange, Node, RetainedTree, WindowTask};
 use crate::wake::WakeSignal;
 
@@ -240,7 +241,15 @@ impl Shim {
             move |cx, id| shim.window_closed(id, cx)
         })
         .detach();
-        cx.intercept_keystrokes(press_tab).detach();
+        cx.intercept_keystrokes({
+            let shim = self.clone();
+            move |event, window, cx| {
+                if !press_tab(event, window, cx) {
+                    shim.press_shortcut(&event.keystroke, window, cx);
+                }
+            }
+        })
+        .detach();
         // GPUI calls it before the process ends, for example for a quit from the Dock. It does not
         // call `on_window_closed` then.
         cx.on_app_quit({
@@ -506,6 +515,38 @@ impl Shim {
             // For example an image that no row shows any more. GPUI does no task during its draw.
             let shim = self.clone();
             cx.defer(move |cx| shim.after_callback(cx));
+        }
+    }
+
+    /// Tells Scala about the action of a key binding, and stops the event, so no node gets the key. GPUI
+    /// calls it for each key, before the nodes and the text field get the key.
+    ///
+    /// GPUI has key bindings too, but it takes their keys away from a text field and from the Input Method
+    /// Editor (IME), and with no focus it finds no node.
+    fn press_shortcut(self: &Rc<Self>, keystroke: &Keystroke, window: &mut Window, cx: &mut App) {
+        if window.has_active_prompt() || self.field_takes_key(keystroke, window, cx) {
+            return;
+        }
+        let Some(Some(view)) = window.root::<RootView>() else {
+            return;
+        };
+        let (id, focused) = {
+            let view = view.read(cx);
+            (view.window, view.handles.focused(window))
+        };
+        let called = {
+            let tree = &self.state.borrow().tree;
+            let start = focused
+                .filter(|node| tree.node(*node).is_some())
+                .or_else(|| tree.window(id).map(|window| window.root));
+            start.and_then(|node| called_action(tree, node, keystroke, cx.platform_info().is_mac()))
+        };
+        if let Some((node, action)) = called {
+            if let Some(focused) = focused {
+                finish_syllable(self, focused, window);
+            }
+            cx.stop_propagation();
+            self.send(Event::ActionCalled { node, action }, cx);
         }
     }
 
@@ -984,17 +1025,17 @@ impl RootView {
 /// Moves the focus for Tab and Shift+Tab. GPUI calls it for each key, before the nodes get the key.
 ///
 /// It stops the event, so the nodes do not get the key, and a browser does not move its own focus out
-/// of the canvas. When no node can have the focus, the event continues.
-fn press_tab(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+/// of the canvas. When no node can have the focus, the event continues. It gives `false` for other keys.
+fn press_tab(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) -> bool {
     let modifiers = event.keystroke.modifiers;
     let is_backwards = modifiers == Modifiers::shift();
     if event.keystroke.key != "tab" || !(is_backwards || modifiers == Modifiers::none()) {
-        return;
+        return false;
     }
     if window.has_active_prompt() {
         // The nodes behind the question must not get the focus.
         cx.stop_propagation();
-        return;
+        return true;
     }
     if is_backwards {
         window.focus_prev(cx);
@@ -1011,6 +1052,7 @@ fn press_tab(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
             }
         });
     }
+    true
 }
 
 impl Render for RootView {
@@ -1097,6 +1139,7 @@ impl EventSink for Rc<Shim> {
             | Event::Hover { .. }
             | Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
+            | Event::ActionCalled { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }

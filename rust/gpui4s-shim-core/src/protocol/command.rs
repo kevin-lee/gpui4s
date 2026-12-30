@@ -1,4 +1,5 @@
 use super::error::{CodeKind, ProtocolError};
+use super::event::Modifiers;
 use super::image::{ImageSource, ImageStyle};
 use super::number::{
     ChildIndex, ImageId, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision, WindowId,
@@ -164,6 +165,55 @@ pub struct CloseQuestion {
     pub quit_label: String,
 }
 
+/// A key with the keys that a person must hold for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortcut {
+    /// The name that GPUI gives to the key.
+    pub key: String,
+    pub modifiers: Modifiers,
+    /// The Command key on macOS, and the Control key on the other platforms.
+    pub secondary: bool,
+}
+
+impl Shortcut {
+    /// The bit after the ones of [`Modifiers`].
+    pub(super) const SECONDARY: u8 = 1 << 5;
+}
+
+/// The keys of an action. A node handles an action by its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub shortcut: Shortcut,
+    pub action: String,
+}
+
+/// The empty key, the byte of the modifiers and the empty name.
+const MIN_KEY_BINDING_SIZE: usize = 9;
+
+impl Read for KeyBinding {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        let key = reader.string()?;
+        let position = reader.position();
+        let mask = reader.u8()?;
+        let unknown = mask & !(Modifiers::KNOWN | Shortcut::SECONDARY);
+        if unknown != 0 {
+            return Err(ProtocolError::UnknownCode {
+                kind: CodeKind::Modifiers,
+                code: u32::from(unknown),
+                position,
+            });
+        }
+        Ok(KeyBinding {
+            shortcut: Shortcut {
+                key,
+                modifiers: Modifiers::from_mask(mask),
+                secondary: mask & Shortcut::SECONDARY != 0,
+            },
+            action: reader.string()?,
+        })
+    }
+}
+
 /// A message from Scala to the shim.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -249,6 +299,11 @@ pub enum Command {
         /// One index for each child, from the smallest to the largest.
         indexes: Vec<RowIndex>,
     },
+    /// Replaces the names of the actions that the node handles.
+    SetActions {
+        id: NodeId,
+        actions: Vec<String>,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -287,6 +342,10 @@ pub enum Command {
     ReadClipboard {
         request: RequestId,
     },
+    /// Replaces the key bindings of the app.
+    SetKeyBindings {
+        bindings: Vec<KeyBinding>,
+    },
 }
 
 /// The operation codes of the commands.
@@ -307,6 +366,7 @@ pub(super) mod code {
     pub const SET_FIELD_TEXT: u16 = 0x0018;
     pub const SET_PLACEHOLDER: u16 = 0x0019;
     pub const SET_ROWS: u16 = 0x001a;
+    pub const SET_ACTIONS: u16 = 0x001b;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -318,6 +378,7 @@ pub(super) mod code {
     pub const REMOVE_IMAGE: u16 = 0x0041;
     pub const WRITE_CLIPBOARD: u16 = 0x0050;
     pub const READ_CLIPBOARD: u16 = 0x0051;
+    pub const SET_KEY_BINDINGS: u16 = 0x0060;
 }
 
 impl Command {
@@ -396,6 +457,10 @@ impl Command {
                 height: AbsoluteLength::read(reader)?,
                 indexes: reader.list(4)?,
             },
+            code::SET_ACTIONS => Command::SetActions {
+                id: NodeId::read(reader)?,
+                actions: reader.list(4)?,
+            },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,
                 options: WindowOptions {
@@ -435,6 +500,9 @@ impl Command {
             },
             code::READ_CLIPBOARD => Command::ReadClipboard {
                 request: RequestId::read(reader)?,
+            },
+            code::SET_KEY_BINDINGS => Command::SetKeyBindings {
+                bindings: reader.list(MIN_KEY_BINDING_SIZE)?,
             },
             _ => return Ok(None),
         };

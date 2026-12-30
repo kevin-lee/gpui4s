@@ -249,6 +249,22 @@ object FixtureSpec extends Properties {
       Command.SetRows(node(9), RowCount(100000), px(32f), List(0, 7, 99999).map(RowIndex.unsafeFrom)),
       Command.SetRows(node(9), RowCount(0), rem(1.5f), List.empty),
     ),
+    "set-actions"               -> List(
+      Command.SetActions(node(1), List(Action("save"), Action("검색"))),
+      Command.SetActions(node(1), List.empty),
+    ),
+    "set-key-bindings"          -> List(
+      Command.SetKeyBindings(
+        List(
+          KeyBinding(Shortcut.secondary(KeyName("s")), Action("save")),
+          KeyBinding(
+            Shortcut(KeyName.Up, ShortcutKey.values.toSet - ShortcutKey.Secondary),
+            Action("검색"),
+          ),
+        )
+      ),
+      Command.SetKeyBindings(List.empty),
+    ),
     "write-clipboard"           -> List(Command.WriteClipboard("é\n한글")),
     "read-clipboard"            -> List(Command.ReadClipboard(RequestId(-1L))),
     "open-window"               -> List(
@@ -355,6 +371,7 @@ object FixtureSpec extends Properties {
       Event.RowsNeeded(node(9), RowIndex(40), RowCount(25), List(node(12), node(-1))),
       Event.RowsNeeded(node(9), RowIndex(0), RowCount(Int.MaxValue), List.empty),
     ),
+    "action-called"    -> List(Event.ActionCalled(node(1), Action("검색"))),
     "clipboard-read"   -> List(
       Right(None),
       Right(Some("é\n한글")),
@@ -409,6 +426,8 @@ object FixtureSpec extends Properties {
     "flex-factor-negative"        -> ProtocolError.NumberOutOfRange(NumberKind.FlexFactor, 32),
     "child-index-too-large"       -> ProtocolError.NumberOutOfRange(NumberKind.ChildIndex, 26),
     "unknown-listener"            -> ProtocolError.UnknownCode(CodeKind.Listeners, 0x80000000L, 26),
+    "unknown-shortcut-modifier"   -> ProtocolError.UnknownCode(CodeKind.Modifiers, 0x40L, 27),
+    "key-binding-count-too-large" -> ProtocolError.LengthTooLarge(2L, 17, 18),
     "unknown-focusability"        -> ProtocolError.UnknownCode(CodeKind.Focusability, 3L, 26),
     "cut-off-tab-index"           -> ProtocolError.CutOff(4, 2, 27),
     "unknown-object-fit"          -> ProtocolError.UnknownCode(CodeKind.ObjectFit, 5L, 26),

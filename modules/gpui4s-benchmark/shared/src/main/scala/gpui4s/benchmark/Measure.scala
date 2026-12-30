@@ -24,15 +24,22 @@ object Measure {
   private val SampleNanos: Long = 1000000L
   private val Samples: Int      = 200
 
+  /** For work that needs many milliseconds. */
+  private val FewSamples: Int = 30
+
   /** It keeps the last result, so that the compiler cannot remove the work. */
   private val last: AtomicReference[Any] = new AtomicReference(())
 
-  def run[A](f: () => A): Timing = {
+  def run[A](f: () => A): Timing = take(f, Samples)
+
+  def runSlow[A](f: () => A): Timing = take(f, FewSamples)
+
+  private def take[A](f: () => A, samples: Int): Timing = {
     val once                     = warmUp(f)
     val repeats                  = math.max(1L, SampleNanos / math.max(1L, once)).toInt
-    val times                    = List.fill(Samples)(sample(f, repeats).toDouble / repeats.toDouble / 1000.0).sorted
-    def at(part: Double): Double = times.drop((part * Samples.toDouble).toInt).headOption.getOrElse(0.0)
-    Timing(at(0.5), at(0.0), at(0.95), Samples, repeats)
+    val times                    = List.fill(samples)(sample(f, repeats).toDouble / repeats.toDouble / 1000.0).sorted
+    def at(part: Double): Double = times.drop((part * samples.toDouble).toInt).headOption.getOrElse(0.0)
+    Timing(at(0.5), at(0.0), at(0.95), samples, repeats)
   }
 
   /** The time of one run in nanoseconds, from the second half of the warm-up. */

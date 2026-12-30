@@ -704,6 +704,63 @@ async function testClipboard(chrome, { webTestJS }) {
   assert.deepEqual(await denied.errors(), []);
 }
 
+/** The page `?actions`: which keys call an action, and that the browser does nothing with them. */
+async function testActions(chrome, { webTestJS }) {
+  // The page keeps each key for which the browser does its own work, for example a search in the page.
+  const before = `
+    globalThis.browserKeys = [];
+    window.addEventListener("keydown", (event) => setTimeout(() => {
+      if (!event.defaultPrevented) browserKeys.push(event.key);
+    }));`;
+  const app = await openApp(chrome, `${webTestJS}?actions`, { before });
+  await app.waitForTexts("Action test");
+  const command = (key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
+  const takeLog = async (what, count) => {
+    await waitFor(what, async () => (await eventLog(chrome)).length >= count, async () => JSON.stringify(await eventLog(chrome)));
+    await chrome.nextFrames();
+    return chrome.evaluate("gpui4sTest.events.splice(0)");
+  };
+  const takeBrowserKeys = async () => {
+    await chrome.nextFrames();
+    return chrome.evaluate("browserKeys.splice(0)");
+  };
+
+  // Nothing has the focus.
+  await command("s");
+  await chrome.type("n");
+  await chrome.key("?", { code: 191, text: "?", shift: true });
+  await chrome.type("ㅎ");
+  assert.deepEqual(await takeLog("4 actions with no focus", 4), ["save", "letter", "letter", "letter"]);
+  assert.deepEqual(await takeBrowserKeys(), []);
+
+  // The field keeps its keys, and Command+S is none of them.
+  await command("f");
+  await chrome.nextFrames();
+  await chrome.type("n?ㅎ");
+  await command("s");
+  await chrome.key("Enter", { code: 13 });
+  assert.deepEqual(await takeLog("the field gets its text", 6), ["search", "text n", "text n?", "text n?ㅎ", "save", "letter"]);
+  const keys = await takeBrowserKeys();
+  assert.ok(!keys.includes("f") && !keys.includes("s"), `the browser used a key of an action: ${keys}`);
+
+  // The IME keeps all keys while its text is not finished.
+  for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
+  await command("s");
+  await chrome.key("Enter", { code: 13 });
+  await chrome.commit("한");
+  await command("s");
+  assert.deepEqual(await takeLog("the IME finishes", 4), ["text n?ㅎㅎ", "text n?ㅎ하", "text n?ㅎ한", "save"]);
+
+  // The element with the focus comes first, and Enter with an action clicks nothing.
+  await chrome.key("Tab", tab);
+  await command("s");
+  await chrome.key("Enter", { code: 13 });
+  await chrome.key(" ", { code: 32, text: " " });
+  assert.deepEqual(await takeLog("the inner element", 3), ["save inner", "letter", "click"]);
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
 /** The page `?list`: the rows near the view, and a text field that keeps its state far away from it. */
 async function testVirtualList(chrome, { webTestJS }) {
   const app = await openApp(chrome, `${webTestJS}?list`);
@@ -753,6 +810,36 @@ async function testVirtualList(chrome, { webTestJS }) {
   await chrome.type("z");
   await waitForEvent("text 60 z");
   assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+/** The list of 100000 people, from the same source as on the desktop. */
+async function testPeople(chrome, { peopleJS }) {
+  const app = await openApp(chrome, peopleJS);
+  const command = (key, code) => chrome.key(key, { code, command: true });
+  await app.waitForTexts("100000 of 100000 people", "Ada Kim 1", "Search", "Note");
+  await chrome.wheel({ x: 100, y: 300 }, 40 * 50000);
+  await waitFor("the row 50001 shows", async () => (await app.texts()).some((text) => text.endsWith(" 50001")));
+  await app.saveScreenshot("people");
+  // The search field gets the focus with no click.
+  await command("f", 70);
+  await chrome.nextFrames();
+  await chrome.type("하늘 park 21");
+  await app.waitForTexts("하늘 Park 21");
+  assert.ok(!(await app.texts()).includes("Ada Kim 1"));
+  await chrome.key("Escape", { code: 27 });
+  await app.waitForTexts("100000 of 100000 people", "Ada Kim 1");
+  await command("Enter", 13);
+  await app.waitForTexts("100001 of 100001 people", "New person 100001");
+  // The first note after the search field is the one of the new person.
+  await chrome.key("Tab", tab);
+  for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
+  await command("d", 68);
+  await chrome.commit("한");
+  await app.waitForTexts("100001 of 100001 people", "한");
+  await command("d", 68);
+  await app.waitForTexts("100000 of 100000 people", "Ada Kim 1");
+  assert.ok(!(await app.texts()).includes("New person 100001"));
   assertNoProblem(chrome);
 }
 
@@ -897,7 +984,9 @@ const tests = [
   ["text field: the keys, the mouse, unfinished Korean text and undo work", testTextField],
   ["text field: fast typing loses no character while update is slow", testSlowTextField],
   ["text field and commands: copy, cut and paste work, also with no clipboard or no permission", testClipboard],
+  ["key bindings: the nearest element gets the action, and a text field and the IME keep their keys", testActions],
   ["virtual list: 100000 rows, only the ones near the view are made, and a used row keeps its field", testVirtualList],
+  ["people: a search, a new person and a removed person with the keyboard, in a list of 100000 rows", testPeople],
   ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
   ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],

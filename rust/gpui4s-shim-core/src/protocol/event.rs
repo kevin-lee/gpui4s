@@ -72,6 +72,20 @@ impl Modifiers {
             | u8::from(self.platform) << 3
             | u8::from(self.function) << 4
     }
+
+    pub(super) const KNOWN: u8 = 0b1_1111;
+
+    /// The keys with a bit in the mask. It ignores the other bits.
+    pub(super) fn from_mask(mask: u8) -> Self {
+        let has = |bit: u8| mask & (1 << bit) != 0;
+        Self {
+            control: has(0),
+            alt: has(1),
+            shift: has(2),
+            platform: has(3),
+            function: has(4),
+        }
+    }
 }
 
 coded_enum! {
@@ -211,6 +225,11 @@ pub enum Event {
         /// The other children that must stay, because a person used them.
         keep: Vec<NodeId>,
     },
+    /// A person pressed the keys of an action, and this node handles it.
+    ActionCalled {
+        node: NodeId,
+        action: String,
+    },
     WindowOpened {
         id: WindowId,
     },
@@ -249,6 +268,7 @@ pub(super) mod code {
     pub const BLUR: u16 = 0x000a;
     pub const TEXT_CHANGED: u16 = 0x000b;
     pub const ROWS_NEEDED: u16 = 0x000c;
+    pub const ACTION_CALLED: u16 = 0x000d;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
@@ -335,6 +355,7 @@ impl Event {
             Event::Blur { node } => Some((*node, EventKind::Blur)),
             Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
+            | Event::ActionCalled { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
@@ -446,6 +467,12 @@ impl Event {
                 count.write(payload);
                 payload.list(keep);
             }),
+            Event::ActionCalled { node, action } => {
+                writer.message(code::ACTION_CALLED, |payload| {
+                    node.write(payload);
+                    payload.string(action);
+                });
+            }
             Event::WindowOpened { id } => {
                 writer.message(code::WINDOW_OPENED, |payload| id.write(payload));
             }

@@ -20,15 +20,16 @@ final case class Handlers[+Msg](
   focus: Option[Msg],
   blur: Option[Msg],
   textChanged: Option[String => Option[Msg]],
+  actions: Map[Action, Msg],
 )
 object Handlers {
 
-  val none: Handlers[Nothing] = Handlers(None, None, None, None, None, None, None, None, None, None, None)
+  val none: Handlers[Nothing] = Handlers(None, None, None, None, None, None, None, None, None, None, None, Map.empty)
 
   extension [A](handlers: Handlers[A]) {
     def isEmpty: Boolean = handlers match {
-      case Handlers(None, None, None, None, None, None, None, None, None, None, None) => true
-      case Handlers(_, _, _, _, _, _, _, _, _, _, _) => false
+      case Handlers(None, None, None, None, None, None, None, None, None, None, None, actions) => actions.isEmpty
+      case Handlers(_, _, _, _, _, _, _, _, _, _, _, _) => false
     }
 
     def map[B](f: A => B): Handlers[B] =
@@ -47,6 +48,7 @@ object Handlers {
           focus = handlers.focus.map(f),
           blur = handlers.blur.map(f),
           textChanged = handlers.textChanged.map(_.andThen(_.map(f))),
+          actions = handlers.actions.map { case (action, msg) => action -> f(msg) },
         )
       }
   }
