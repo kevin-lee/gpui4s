@@ -29,6 +29,50 @@ Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 2)
 
 ShimWebBuild.buildSettings
 
+/* The 3 parts of `testFull`. The workflows in `.github/workflows/` run them on different machines.
+ * `testJs` needs Node.js, and `testNative` needs clang. `testDesktop` links the Rust shim, so it needs what `testRuntime` needs.
+ * `all` runs the tests of each project, also when another one fails.
+ * Add a new project to one of them, or CI does not test it.
+ */
+addCommandAlias(
+  "testJs",
+  List(
+    "coreJS/testFull",
+    "protocolJS/testFull",
+    "runtimeJS/testFull",
+    "testkitJS/testFull",
+    "catsEffect3JS/testFull",
+    "benchmarkJS/testFull",
+    "counterJS/testFull",
+    "effectsJS/testFull",
+    "todoJS/testFull",
+    "peopleJS/testFull",
+    "boardJS/testFull",
+  ).mkString("all ", " ", ""),
+)
+addCommandAlias(
+  "testNative",
+  List(
+    "coreNative/testFull",
+    "protocolNative/testFull",
+    "runtimeNative/testFull",
+    "testkitNative/testFull",
+    "catsEffect3Native/testFull",
+    "benchmarkNative/testFull",
+  ).mkString("all ", " ", ""),
+)
+addCommandAlias(
+  "testDesktop",
+  List(
+    "testRuntimeNative/testFull",
+    "counterNative/testFull",
+    "effectsNative/testFull",
+    "todoNative/testFull",
+    "peopleNative/testFull",
+    "boardNative/testFull",
+  ).mkString("all ", " ", ""),
+)
+
 /* Runs the tests of the Scala.js projects on the WebAssembly output. It needs Node.js 25 or later.
  * When a test fails, the commands after it do not run, so `scalaJsUseWebAssembly` stays `true` until the next `reload`.
  */
