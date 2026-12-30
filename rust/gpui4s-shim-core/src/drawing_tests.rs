@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::protocol::{
-    ArcDirection, ArcSize, Border, Color, FlexFactor, PathStep, RowCount, RowIndex, TextAlign,
+    ArcDirection, ArcSize, Border, Color, FlexFactor, Fraction, PathStep, RowCount, RowIndex,
+    TextAlign,
 };
 
 const CANVAS: u64 = 3;
@@ -323,4 +324,143 @@ fn no_drawing_ends_the_process() {
     send(&scala, &app, &[draw(vec![label("alive")])]);
     assert_eq!(scala.shim.drawn_texts(), ["alive"]);
     app.end();
+}
+
+fn fraction(value: f32) -> Length {
+    Length::Definite(DefiniteLength::Relative(
+        Fraction::new(value).expect("a valid fraction"),
+    ))
+}
+
+/// A drawing with 2 paths that have a step of each kind, a rectangle and a text.
+fn answer_with_paths(_request: &Event) -> Vec<Command> {
+    vec![draw(paths_to(5.0))]
+}
+
+fn paths_to(far: f32) -> Vec<Paint> {
+    let (end, control) = (position(far, far), position(-far, far / 2.0));
+    let path = vec![
+        PathStep::LineTo(end),
+        PathStep::CurveTo {
+            end: control,
+            control: end,
+        },
+        PathStep::ArcTo {
+            end,
+            radius: pixels(far),
+            size: ArcSize::Small,
+            direction: ArcDirection::Clockwise,
+        },
+        PathStep::CubicTo {
+            end: control,
+            first_control: end,
+            second_control: control,
+        },
+        PathStep::Close,
+    ];
+    vec![
+        Paint::Fill {
+            path: path.clone(),
+            color: RED,
+        },
+        Paint::Stroke {
+            path,
+            width: pixels(2.0),
+            color: RED,
+        },
+        rectangle(0.0, 0.0, 5.0, 5.0),
+        label("drawn"),
+    ]
+}
+
+/// GPUI adds and multiplies the lengths of a style, and a very large one then becomes infinite. The canvas
+/// has no place in the window then, so it is like an empty canvas.
+#[test]
+fn a_canvas_with_no_finite_place_or_size_shows_nothing_and_asks_for_nothing() {
+    let border =
+        |value: f32| StyleProperty::BorderTopWidth(AbsoluteLength::InPixels(pixels(value)));
+    let cases = [
+        (CANVAS, StyleProperty::MarginTop(length(f32::MAX))),
+        (CANVAS, StyleProperty::MarginTop(length(f32::MIN))),
+        (CANVAS, StyleProperty::MarginTop(fraction(f32::MAX))),
+        (CANVAS, StyleProperty::MarginLeft(length(f32::MAX))),
+        (CANVAS, StyleProperty::MarginLeft(length(f32::MIN))),
+        (CANVAS, border(f32::MAX)),
+        (1, StyleProperty::PaddingTop(definite(f32::MAX))),
+        (CANVAS, StyleProperty::Height(length(f32::MAX))),
+        (CANVAS, StyleProperty::Width(fraction(f32::MAX))),
+    ];
+    for (node, property) in cases {
+        let scala = Scala::with_rows(&canvas_app(), no_reaction, answer_with_paths);
+        let app = TestApp::launch(&scala.shim);
+        let requests = || scala.requests.borrow().len();
+        assert_eq!(scala.shim.drawn_texts(), ["drawn"], "{property:?}");
+        assert_eq!(requests(), 1, "{property:?}");
+
+        send(&scala, &app, &[style(node, vec![property])]);
+        for _frame in 0..3 {
+            app.update(|cx| cx.refresh_windows());
+        }
+        assert_eq!(requests(), 1, "{property:?}");
+        assert!(scala.shim.drawn_texts().is_empty(), "{property:?}");
+        assert!(red_boxes(&app).is_empty(), "{property:?}");
+        app.end();
+    }
+}
+
+/// GPUI can add an offset after the layout, so each of the 4 numbers can be the only one that is not finite.
+#[test]
+fn bounds_are_finite_only_when_each_number_is() {
+    let bounds = |[x, y, width, height]: [f32; 4]| gpui::Bounds {
+        origin: gpui::point(gpui::px(x), gpui::px(y)),
+        size: gpui::size(gpui::px(width), gpui::px(height)),
+    };
+    let numbers = [f32::MAX, f32::MIN, 0.0, 1.0];
+    assert!(crate::drawing::is_finite(bounds(numbers)));
+    for index in 0..numbers.len() {
+        for value in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let mut changed = numbers;
+            changed[index] = value;
+            assert!(
+                !crate::drawing::is_finite(bounds(changed)),
+                "{index} {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_canvas_shows_again_when_its_place_is_finite_again() {
+    let (scala, app) = launch(vec![]);
+    let margin = |value: f32| style(CANVAS, vec![StyleProperty::MarginLeft(length(value))]);
+    send(&scala, &app, &[margin(f32::MAX)]);
+    assert!(red_boxes(&app).is_empty());
+    send(&scala, &app, &[margin(20.0)]);
+    assert_eq!(scala.shim.drawn_texts(), ["100 x 50"]);
+    assert_eq!(red_boxes(&app), [(20.0, 10.0, 50.0, 50.0)]);
+    app.end();
+}
+
+/// The numbers of the place are finite here, but very large.
+#[test]
+fn a_canvas_far_away_does_not_end_the_process() {
+    let mut far = vec![];
+    for value in [1e6_f32, 1e10, 1e19, 1e20, 1e30, 1e37] {
+        far.extend([value, -value]);
+    }
+    for margin in far {
+        let scala = Scala::with_rows(&canvas_app(), no_reaction, answer_with_paths);
+        let app = TestApp::launch(&scala.shim);
+        let properties = vec![
+            StyleProperty::MarginTop(length(margin)),
+            StyleProperty::Height(length(margin.abs())),
+            StyleProperty::FlexShrink(FlexFactor::new(0.0).expect("a valid factor")),
+        ];
+        send(&scala, &app, &[style(CANVAS, properties)]);
+        for far in [5.0, 1e6, f32::MAX] {
+            send(&scala, &app, &[draw(paths_to(far))]);
+            assert_eq!(scala.shim.drawn_texts(), ["drawn"], "{margin} {far}");
+        }
+        app.end();
+    }
 }
