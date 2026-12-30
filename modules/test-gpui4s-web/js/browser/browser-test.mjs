@@ -843,6 +843,243 @@ async function testPeople(chrome, { peopleJS }) {
   assertNoProblem(chrome);
 }
 
+/** The page `?layers`. Its rows have 60 pixels, and each part has its own color. */
+const layerColors = {
+  popup: [0xff, 0xea, 0x00],
+  blue: [0x29, 0x62, 0xff],
+  menu: [0xc5, 0x11, 0x62],
+  focusedItem: [0x64, 0xdd, 0x17],
+  tooltip: [0xff, 0xab, 0x00],
+  red: [0xd5, 0x00, 0x00],
+  green: [0x00, 0xc8, 0x53],
+  brown: [0x79, 0x55, 0x48],
+  drag: [0xaa, 0x00, 0xff],
+  target: [0x00, 0xb8, 0xd4],
+  dragOver: [0xff, 0x6d, 0x00],
+};
+
+const openLayers = async (chrome, { webTestJS }) => {
+  const app = await openApp(chrome, `${webTestJS}?layers`);
+  await app.waitForTexts("Popup", "Menu", "Tip", "width 200");
+  const boxes = async (color) => findBoxes(chrome, await chrome.screenshot(), layerColors[color]);
+  /** The largest box with this color, because a letter can cut off small parts. */
+  const boxOf = async (color) => (await boxes(color)).sort((a, b) => b.pixels - a.pixels)[0];
+  return {
+    ...app,
+    boxes,
+    boxOf,
+    waitForBox: (color) => waitFor(`the page shows ${color}`, () => boxOf(color), async () => JSON.stringify(await eventLog(chrome))),
+    waitForNone: (color) => waitFor(`${color} goes away`, async () => !(await boxOf(color))),
+    waitForLog: async (...expected) => {
+      await waitFor(`the log is ${expected}`, async () => (await eventLog(chrome)).length >= expected.length, async () => JSON.stringify(await eventLog(chrome)));
+      await chrome.nextFrames();
+      assert.deepEqual(await chrome.evaluate("gpui4sTest.events.splice(0)"), expected);
+    },
+  };
+};
+
+async function testPopups(chrome, urls) {
+  const app = await openLayers(chrome, urls);
+
+  // The popup is over the next rows, and the text field keeps the focus and its keys, also the ones of an IME.
+  await chrome.click({ x: 20, y: 20 });
+  await chrome.key("a", { text: "a" });
+  await app.waitForLog("text a");
+  await chrome.click({ x: 260, y: 20 });
+  await app.waitForLog("toggle popup");
+  const popup = await app.waitForBox("popup");
+  // 4 pixels below the element that it is in, which is as high as the row.
+  assert.deepEqual([popup.left, popup.top, popup.right, popup.bottom], [0, 64, 199, 163]);
+  await app.saveScreenshot("popup");
+  await chrome.key("b", { text: "b" });
+  for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
+  await app.waitForTexts("Search for ab한");
+  // The first Escape belongs to the IME, so the popup stays.
+  await chrome.commit("한");
+  await app.waitForLog("text ab", "text abㅎ", "text ab하", "text ab한");
+  assert.ok(await app.boxOf("popup"));
+  await chrome.key("Escape", { code: 27 });
+  await app.waitForLog("close popup");
+  await app.waitForNone("popup");
+  // Korean text with no mark, as macOS types it.
+  await chrome.type("글");
+  await app.waitForLog("text ab한글");
+
+  // A menu takes the focus. Its keys send no message.
+  await chrome.click({ x: 20, y: 80 });
+  await app.waitForLog("toggle menu");
+  await app.waitForBox("menu");
+  const first = await app.waitForBox("focusedItem");
+  await chrome.key("ArrowDown", { code: 40 });
+  await waitFor("the second item has the focus", async () => (await app.boxOf("focusedItem"))?.top === first.top + 30);
+  await app.saveScreenshot("menu");
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForLog("pick Second");
+  await app.waitForNone("menu");
+  // The button has the focus again, so Enter opens the menu.
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForLog("toggle menu");
+  await app.waitForBox("menu");
+  await chrome.click({ x: 700, y: 600 });
+  await app.waitForLog("close menu");
+  await app.waitForNone("menu");
+
+  await chrome.mouse("mouseMoved", { x: 160, y: 80 });
+  await app.waitForBox("tooltip");
+  await app.waitForTexts("A tooltip");
+  await app.saveScreenshot("tooltip");
+  await chrome.mouse("mouseMoved", { x: 700, y: 600 });
+  await app.waitForNone("tooltip");
+  await app.waitForLog();
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+async function testMotion(chrome, urls) {
+  const app = await openLayers(chrome, urls);
+  const redBox = async () => (await app.boxes("red")).find(({ top }) => top === 120);
+  assert.equal((await redBox()).left, 120);
+  // The green box changes its width with no message.
+  const widths = new Set();
+  await waitFor("the animation shows many widths", async () => {
+    const box = (await app.boxes("green")).find(({ top }) => top === 180);
+    const width = box.right + 1;
+    assert.ok(width >= 39 && width <= 301, `the width is ${width}`);
+    return widths.add(width).size > 5;
+  });
+  await chrome.click({ x: 20, y: 140 });
+  const places = [];
+  await waitFor("the red box is at its new place", async () => {
+    places.push((await redBox()).left);
+    return places.at(-1) === 520;
+  }, () => places.join());
+  assert.deepEqual(places, [...places].sort((a, b) => a - b), "the box moves in one direction");
+  assert.ok(places.some((place) => place > 121 && place < 519), `the box jumps: ${places}`);
+  await app.waitForLog("move box");
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+async function testCanvas(chrome, urls) {
+  const app = await openLayers(chrome, urls);
+  // The canvas starts at 120, 240.
+  const inCanvas = async (color) =>
+    (await app.boxes(color))
+      .filter(({ top, left, pixels }) => top >= 240 && top < 360 && left >= 120 && pixels > 50)
+      .map(({ left, top, right, bottom, pixels }) => ({ box: [left - 120, top - 240, right - 119, bottom - 239], pixels }));
+  const isNear = (actual, expected) => actual.length === 1 && actual[0].box.every((value, i) => Math.abs(value - expected[i]) <= 1);
+  const check = async (color, box, pixels) => {
+    const shown = await inCanvas(color);
+    assert.ok(isNear(shown, box), `${color}: ${JSON.stringify(shown)}, and not ${box}`);
+    assert.ok(Math.abs(shown[0].pixels - pixels) < pixels * 0.1, `${color} has ${shown[0].pixels} pixels, and not ${pixels}`);
+  };
+  await app.saveScreenshot("canvas");
+  await check("blue", [170, 0, 200, 20], 600);
+  await check("red", [10, 10, 50, 50], 800);
+  await check("green", [60, 20, 120, 50], (Math.PI * 900) / 2);
+  await check("brown", [10, 75, 130, 85], 1200);
+  // The left and the right edge of each text, from the place 160 of the canvas. A text has edges in mixed colors.
+  const ink = await findBoxes(chrome, await chrome.screenshot(), [0xff, 0x00, 0xff], 100);
+  const edges = [20, 44, 68].map((line) => {
+    const letters = ink.filter(({ top }) => top >= 240 + line && top < 264 + line);
+    return [Math.min(...letters.map(({ left }) => left)) - 280, Math.max(...letters.map(({ right }) => right)) - 279];
+  });
+  const [[startLeft, startRight], [centerLeft, centerRight], [endLeft, endRight]] = edges;
+  const textWidth = startRight - startLeft;
+  assert.ok(textWidth > 12 && startLeft >= 0 && startLeft <= 3, `the text starts at its place: ${edges}`);
+  assert.ok(Math.abs(centerLeft + centerRight) <= 2, `the center of the text is at its place: ${edges}`);
+  assert.ok(endRight <= 0 && endRight >= -3 && endLeft < -12, `the text ends at its place: ${edges}`);
+  await chrome.click({ x: 20, y: 260 });
+  await app.waitForTexts("width 300");
+  await check("blue", [270, 0, 300, 20], 600);
+  await app.waitForLog("resize canvas");
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+async function testDragDrop(chrome, urls) {
+  const app = await openLayers(chrome, urls);
+  // The row starts at 380. The target has its left edge at 320.
+  const start = { x: 20, y: 400 };
+  const over = { x: 400, y: 412 };
+  const press = async (from, to) => {
+    await chrome.mouse("mouseMoved", from);
+    await chrome.mouse("mousePressed", from);
+    await chrome.drag({ x: from.x + 10, y: from.y });
+    await chrome.drag(to);
+    await chrome.nextFrames();
+  };
+  await press(start, over);
+  await app.waitForBox("dragOver");
+  assert.ok(!(await app.boxOf("target")));
+  assert.equal((await app.texts()).filter((text) => text === "Drag").length, 2, "a copy shows at the mouse");
+  await app.saveScreenshot("drag");
+  await chrome.mouse("mouseReleased", over);
+  await app.waitForLog("drop 값 at 400,320");
+  await app.waitForBox("target");
+  assert.equal((await app.texts()).filter((text) => text === "Drag").length, 1);
+
+  // Another kind has no effect.
+  await press({ x: 140, y: 400 }, over);
+  assert.ok(!(await app.boxOf("dragOver")));
+  await chrome.mouse("mouseReleased", over);
+  // Escape ends a drag.
+  await press(start, over);
+  await app.waitForBox("dragOver");
+  await chrome.key("Escape", { code: 27 });
+  await app.waitForBox("target");
+  await chrome.mouse("mouseReleased", over);
+  // Also a drop outside of the page ends it.
+  await press(start, { x: 700, y: 600 });
+  await chrome.mouse("mouseReleased", { x: 700, y: 600 });
+  await app.waitForLog();
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+/** The board, from the same source as on the desktop. */
+async function testBoard(chrome, { boardJS }) {
+  const app = await openApp(chrome, boardJS);
+  await app.waitForTexts("To do (3)", "Doing (1)", "Done (1)", "그림 그리기");
+  // The place of the first card is known from the layout. The page is 800 pixels wide.
+  const card = { x: 50, y: 125 };
+  const done = { x: 700, y: 350 };
+  await chrome.mouse("mouseMoved", card);
+  await chrome.mouse("mousePressed", card);
+  await chrome.drag({ x: card.x + 10, y: card.y });
+  await chrome.drag(done);
+  await chrome.nextFrames();
+  await app.saveScreenshot("board-drag");
+  await chrome.mouse("mouseReleased", done);
+  await app.waitForTexts("To do (2)", "Doing (1)", "Done (2)");
+
+  // The keyboard: the field, "Add" and the menu button of the first card.
+  for (let i = 0; i < 3; i++) await chrome.key("Tab", tab);
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForTexts("Move to Doing", "Move to Done", "Important", "Remove");
+  await app.saveScreenshot("board-menu");
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForTexts("To do (1)", "Doing (2)", "Done (2)");
+  assert.ok(!(await app.texts()).includes("Move to Doing"));
+  // The button of the moved card has the focus. The third item makes the card important, and its color moves.
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForTexts("Move to To do");
+  for (let i = 0; i < 2; i++) await chrome.key("ArrowDown", { code: 40 });
+  await chrome.key("Enter", { code: 13 });
+  await waitFor("the card has its new color", async () =>
+    (await findBoxes(chrome, await chrome.screenshot(), [0xff, 0xe0, 0x82])).some(({ pixels }) => pixels > 1000),
+  );
+  // The bars of the chart, from the left: 1, 2 and 2 cards.
+  const heights = [];
+  for (const color of [[0xef, 0x6c, 0x00], [0x6a, 0x1b, 0x9a], green]) {
+    const [bar] = (await findBoxes(chrome, await chrome.screenshot(), color)).filter(({ pixels }) => pixels > 500);
+    heights.push(bar.bottom - bar.top + 1);
+  }
+  assert.ok(Math.abs(heights[1] - 2 * heights[0]) <= 2 && heights[1] === heights[2], `the bars have ${heights}`);
+  await app.saveScreenshot("board");
+  assertNoProblem(chrome);
+}
+
 /** 30 x 20 pixels in one color (0x00bfa5). */
 const picture = "iVBORw0KGgoAAAANSUhEUgAAAB4AAAAUCAIAAAAVyRqTAAAAHklEQVR42mNg2L+UVmjU6FGjR40eNXrU6FGjh6LRACNfQo6g8LeKAAAAAElFTkSuQmCC";
 
@@ -987,6 +1224,11 @@ const tests = [
   ["key bindings: the nearest element gets the action, and a text field and the IME keep their keys", testActions],
   ["virtual list: 100000 rows, only the ones near the view are made, and a used row keeps its field", testVirtualList],
   ["people: a search, a new person and a removed person with the keyboard, in a list of 100000 rows", testPeople],
+  ["popup, menu and tooltip: they show over the other elements, and a text field and the IME keep their keys", testPopups],
+  ["transition and animation: the pixels move, and the app gets no message", testMotion],
+  ["canvas: a rectangle, 2 filled paths, a line and a text show, and a new size draws again", testCanvas],
+  ["drag and drop: a copy follows the mouse, and only a drop on the right kind gives a message", testDragDrop],
+  ["board: a card moves with the mouse and with the keyboard, and the chart shows it", testBoard],
   ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
   ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],

@@ -41,6 +41,7 @@ addCommandAlias(
     "effectsJS/test",
     "todoJS/test",
     "peopleJS/test",
+    "boardJS/test",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
 )
@@ -86,6 +87,8 @@ lazy val root = (project in file("."))
     todoNative,
     peopleJs,
     peopleNative,
+    boardJs,
+    boardNative,
     webTestJs,
   )
 
@@ -231,6 +234,24 @@ lazy val peopleNative = people
   .settings(ShimBuild.settings)
   .dependsOn(testRuntimeNative % "test->test")
 
+/* An example with drag and drop, menus, tooltips, a transition and a canvas.
+ * `sbt boardNative/run` and `sbt boardJS/webPage` work as for the counter.
+ */
+lazy val board = exampleModule("board", crossProject(JSPlatform, NativePlatform))
+  .settings(noPublish)
+  .dependsOn(runtime)
+
+lazy val boardJs = board
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.pageSettings)
+
+lazy val boardNative = board
+  .native
+  .settings(nativeSettings)
+  .settings(ShimBuild.settings)
+  .dependsOn(testRuntimeNative % "test->test")
+
 /* The browser test of the `js/` backend and of the examples, with an app that only the test uses. It is not published.
  * `sbt testBrowser` runs it for both outputs of Scala.js.
  */
@@ -242,7 +263,9 @@ lazy val webTestJs = webTest
   .js
   .settings(jsSettings)
   .settings(ShimWebBuild.pageSettings)
-  .settings(ShimWebBuild.browserTestSettings(List("counterJS", "effectsJS", "todoJS", "peopleJS", "webTestJS")))
+  .settings(
+    ShimWebBuild.browserTestSettings(List("counterJS", "effectsJS", "todoJS", "peopleJS", "boardJS", "webTestJS"))
+  )
   .settings(Compile / mainClass := "gpui4s.web.test.WebTestMain".some)
 
 /* Measures `view`, the diff and the encoder. It is not published, and it needs no Cargo.
