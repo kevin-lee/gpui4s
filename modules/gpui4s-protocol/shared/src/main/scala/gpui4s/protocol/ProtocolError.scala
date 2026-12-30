@@ -33,6 +33,10 @@ enum CodeKind derives Eq, Show {
   case ImageColors
   case TextUpdate
   case ClipboardResult
+  case Layer
+  case Placement
+  case Side
+  case Alignment
 }
 
 /** The part of a message that has a number with limits. */

@@ -1,6 +1,7 @@
 use super::error::{CodeKind, ProtocolError};
 use super::event::Modifiers;
 use super::image::{ImageSource, ImageStyle};
+use super::layer::Layer;
 use super::number::{
     ChildIndex, ImageId, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision, WindowId,
 };
@@ -75,6 +76,8 @@ event_kinds! {
     Focus = 8,
     /// The node loses the focus of the keyboard.
     Blur = 9,
+    /// A person pressed Escape or a mouse button outside a popup.
+    Dismiss = 10,
 }
 
 /// The kinds of events that a node listens to, with one bit for each kind.
@@ -304,6 +307,11 @@ pub enum Command {
         id: NodeId,
         actions: Vec<String>,
     },
+    /// Says how a `Div` shows. A popup needs a parent, because it shows next to it.
+    SetLayer {
+        id: NodeId,
+        layer: Layer,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -367,6 +375,7 @@ pub(super) mod code {
     pub const SET_PLACEHOLDER: u16 = 0x0019;
     pub const SET_ROWS: u16 = 0x001a;
     pub const SET_ACTIONS: u16 = 0x001b;
+    pub const SET_LAYER: u16 = 0x001c;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -460,6 +469,10 @@ impl Command {
             code::SET_ACTIONS => Command::SetActions {
                 id: NodeId::read(reader)?,
                 actions: reader.list(4)?,
+            },
+            code::SET_LAYER => Command::SetLayer {
+                id: NodeId::read(reader)?,
+                layer: Layer::read(reader)?,
             },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,

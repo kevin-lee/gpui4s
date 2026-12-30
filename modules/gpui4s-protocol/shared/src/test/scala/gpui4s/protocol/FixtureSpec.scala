@@ -253,6 +253,15 @@ object FixtureSpec extends Properties {
       Command.SetActions(node(1), List(Action("save"), Action("검색"))),
       Command.SetActions(node(1), List.empty),
     ),
+    "set-layer"                 -> List(
+      Layer.Popup(Placement.Beside(Side.Below, Alignment.Start, Pixels(4.5f))),
+      Layer.Popup(Placement.Beside(Side.Above, Alignment.Center, Pixels(4.5f))),
+      Layer.Popup(Placement.Beside(Side.Right, Alignment.End, Pixels(4.5f))),
+      Layer.Popup(Placement.Beside(Side.Left, Alignment.Start, Pixels(4.5f))),
+      Layer.Menu(Placement.At(position(120f, -1f))),
+      Layer.Tooltip,
+      Layer.InLayout,
+    ).map(Command.SetLayer(node(1), _)),
     "set-key-bindings"          -> List(
       Command.SetKeyBindings(
         List(
@@ -372,6 +381,7 @@ object FixtureSpec extends Properties {
       Event.RowsNeeded(node(9), RowIndex(0), RowCount(Int.MaxValue), List.empty),
     ),
     "action-called"    -> List(Event.ActionCalled(node(1), Action("검색"))),
+    "dismissed"        -> List(Event.Dismissed(node(1))),
     "clipboard-read"   -> List(
       Right(None),
       Right(Some("é\n한글")),
@@ -435,6 +445,10 @@ object FixtureSpec extends Properties {
     "unknown-image-source"        -> ProtocolError.UnknownCode(CodeKind.ImageSource, 2L, 26),
     "unknown-image-format"        -> ProtocolError.UnknownCode(CodeKind.ImageFormat, 9L, 27),
     "unknown-text-update"         -> ProtocolError.UnknownCode(CodeKind.TextUpdate, 2L, 34),
+    "unknown-layer"               -> ProtocolError.UnknownCode(CodeKind.Layer, 4L, 26),
+    "unknown-placement"           -> ProtocolError.UnknownCode(CodeKind.Placement, 2L, 27),
+    "unknown-side"                -> ProtocolError.UnknownCode(CodeKind.Side, 4L, 28),
+    "unknown-alignment"           -> ProtocolError.UnknownCode(CodeKind.Alignment, 3L, 29),
     "image-length-too-large"      -> ProtocolError.LengthTooLarge(3L, 2, 28),
   )
 

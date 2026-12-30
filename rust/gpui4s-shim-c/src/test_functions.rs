@@ -91,6 +91,35 @@ pub extern "C" fn g4s_test_move_to(x: f32, y: f32) -> i32 {
     guard(|| with_app(|app| app.move_to(x, y)))
 }
 
+/// Moves the mouse to a place in the first window with the left mouse button down, in pixels.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_drag_to(x: f32, y: f32) -> i32 {
+    guard(|| with_app(|app| app.move_with(x, y, Some(gpui::MouseButton::Left))))
+}
+
+/// Presses the left mouse button at a place in the first window, in pixels.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_press_at(x: f32, y: f32) -> i32 {
+    guard(|| with_app(|app| app.button_down(x, y, gpui::MouseButton::Left)))
+}
+
+/// Releases the left mouse button at a place in the first window, in pixels.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_release_at(x: f32, y: f32) -> i32 {
+    guard(|| with_app(|app| app.button_up(x, y, gpui::MouseButton::Left)))
+}
+
+/// Moves the clock of the app forward, runs the timers that are due, and draws the window again.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_advance(millis: u32) -> i32 {
+    guard(|| {
+        with_app(|app| {
+            app.advance(Duration::from_millis(u64::from(millis)));
+            app.update(|cx| cx.refresh_windows());
+        })
+    })
+}
+
 /// Presses the left mouse button at the center of a node, and does not release it.
 /// Returns `G4S_ERR_INVALID_ARGUMENT` when no window shows the node.
 #[unsafe(no_mangle)]

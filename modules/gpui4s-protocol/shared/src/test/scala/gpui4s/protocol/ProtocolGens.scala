@@ -122,6 +122,10 @@ object ProtocolGens {
         id      <- genNodeId
         actions <- Gen.list(genText.map(Action(_)), Range.linear(0, 5))
       } yield Command.SetActions(id, actions),
+      for {
+        id    <- genNodeId
+        layer <- genLayer
+      } yield Command.SetLayer(id, layer),
       Gen.list(genKeyBinding, Range.linear(0, 5)).map(Command.SetKeyBindings(_)),
       for {
         id           <- genNodeId
@@ -242,6 +246,7 @@ object ProtocolGens {
         node   <- genNodeId
         action <- genText
       } yield Event.ActionCalled(node, Action(action)),
+      genNodeId.map(Event.Dismissed(_)),
       for {
         request <- genRequestId
         result  <- genClipboardResult

@@ -251,6 +251,36 @@ impl EventSink for NoSink {
     fn image_drawn(&self, _id: ImageId, _result: Result<(), &str>, _cx: &mut App) {}
 
     fn emit(&self, _event: Event, _window: &Window, _cx: &mut App) {}
+
+    fn with_handles<A>(
+        &self,
+        _window: &mut Window,
+        _cx: &mut App,
+        _body: impl FnOnce(&mut Handles) -> A,
+    ) -> Option<A> {
+        None
+    }
+
+    fn layer_drawn(&self, _id: NodeId, _window: &mut Window, _cx: &mut App) {}
+
+    fn pressed_outside(
+        &self,
+        _id: NodeId,
+        _place: Point<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    fn tooltip_content(
+        &self,
+        _id: NodeId,
+        _level: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<gpui::AnyElement> {
+        None
+    }
 }
 
 /// An ID costs time in each frame, so an element gets one only for a state in it.

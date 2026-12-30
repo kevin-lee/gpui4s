@@ -349,7 +349,13 @@ private[gpui4s] object RenderedTree {
       around(new Element.TextField(styles, handlers, focus, content, placeholder))
     case NodeCore.VirtualList(styles, handlers, focus, rowHeight, rows) =>
       around(new Element.VirtualList(styles, handlers, focus, rowHeight, rows))
-    case NodeCore.Div(_, _, _, _) => core
+    case NodeCore.Div(styles, handlers, focus, Children.Of(elements, toMsg)) =>
+      styles.presentation.layer match {
+        case Layer.InLayout => core
+        // It shows next to its parent, so it needs one.
+        case Layer.Popup(_) | Layer.Menu(_) | Layer.Tooltip =>
+          around(new Element.Div(styles, handlers, focus, elements.map(Element.Mapped(_, toMsg))))
+      }
   }
 
   private def around[A](element: Element[A]): NodeCore[A] =
@@ -754,7 +760,8 @@ private[gpui4s] object RenderedTree {
       a.keyDown.isDefined === b.keyDown.isDefined &&
       a.keyUp.isDefined === b.keyUp.isDefined &&
       a.focus.isDefined === b.focus.isDefined &&
-      a.blur.isDefined === b.blur.isDefined
+      a.blur.isDefined === b.blur.isDefined &&
+      a.dismiss.isDefined === b.dismiss.isDefined
 
   private def setActions(id: NodeId, old: Handlers[Any], next: Handlers[Any]): List[Command] =
     if (old.actions.keySet === next.actions.keySet) List.empty else List(Command.SetActions(id, actions(next)))
@@ -780,6 +787,7 @@ private[gpui4s] object RenderedTree {
           case EventKind.KeyUp => handlers.keyUp.isDefined
           case EventKind.Focus => handlers.focus.isDefined
           case EventKind.Blur => handlers.blur.isDefined
+          case EventKind.Dismiss => handlers.dismiss.isDefined
         }
         .toSet
     }

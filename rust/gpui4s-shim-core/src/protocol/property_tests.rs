@@ -109,6 +109,17 @@ arbitrary! {
             KeyBinding { shortcut: Shortcut { key, modifiers, secondary }, action }
         }
     );
+    Placement => prop_oneof![
+        (one_of(Side::ALL), one_of(Alignment::ALL), any::<Pixels>())
+            .prop_map(|(side, alignment, gap)| Placement::Beside { side, alignment, gap }),
+        any::<Position>().prop_map(|position| Placement::At { position }),
+    ];
+    Layer => prop_oneof![
+        Just(Layer::InLayout),
+        any::<Placement>().prop_map(|placement| Layer::Popup { placement }),
+        any::<Placement>().prop_map(|placement| Layer::Menu { placement }),
+        Just(Layer::Tooltip),
+    ];
     Command => prop_oneof![
         (any::<NodeId>(), one_of(NodeKind::ALL))
             .prop_map(|(id, kind)| Command::CreateNode { id, kind }),
@@ -141,6 +152,7 @@ arbitrary! {
         ),
         (any::<NodeId>(), vec(any::<String>(), 0..4))
             .prop_map(|(id, actions)| Command::SetActions { id, actions }),
+        any::<(NodeId, Layer)>().prop_map(|(id, layer)| Command::SetLayer { id, layer }),
         vec(any::<KeyBinding>(), 0..4).prop_map(|bindings| Command::SetKeyBindings { bindings }),
         any::<String>().prop_map(|text| Command::WriteClipboard { text }),
         any::<RequestId>().prop_map(|request| Command::ReadClipboard { request }),
@@ -224,6 +236,7 @@ arbitrary! {
         ),
         any::<(NodeId, String)>()
             .prop_map(|(node, action)| Event::ActionCalled { node, action }),
+        any::<NodeId>().prop_map(|node| Event::Dismissed { node }),
         any::<(RequestId, ClipboardResult)>()
             .prop_map(|(request, result)| Event::ClipboardRead { request, result }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),

@@ -20,6 +20,8 @@ mod field;
 mod focus;
 #[path = "image_tests.rs"]
 mod image;
+#[path = "layer_tests.rs"]
+mod layer;
 #[path = "list_tests.rs"]
 mod list;
 #[path = "mouse_tests.rs"]

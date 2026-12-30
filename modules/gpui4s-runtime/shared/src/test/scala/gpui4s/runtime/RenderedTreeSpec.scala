@@ -241,7 +241,8 @@ object RenderedTreeSpec extends Properties {
             .onKeyDown(KeyName.Enter, 1)
             .onKeyUp(KeyName.Enter, 1)
             .onFocus(1)
-            .onBlur(1),
+            .onBlur(1)
+            .onDismiss(1),
         ).commands ==== List(Command.SetListeners(id(1L), EventKind.values.toSet)),
         update(div.flex.hover(Style.empty.flex), div.flex.active(Style.empty.flex)).commands ==== List(
           Command.ClearStyle(id(1L), StyleState.Hover, List(StylePropertyName.Display)),

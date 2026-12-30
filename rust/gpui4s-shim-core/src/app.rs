@@ -17,6 +17,9 @@
 //! with no call to Scala. GPUI has the functions for it and binds no key to them. A node that gets the
 //! focus from the keyboard or from Scala scrolls into view, which GPUI does not do.
 //!
+//! A menu takes the focus when it opens. When a popup or a menu goes away with the focus in it, the node that
+//! had the focus before gets it back.
+//!
 //! The question before a close: Scala sets it while work runs that must not be lost. So the shim can
 //! answer the close button at once, with no call to Scala. The question is a dialog of the platform
 //! that does not block, so the app continues behind it. GPUI cannot close the dialog from code, so it
@@ -30,21 +33,23 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context,
-    EntityId, IntoElement, Keystroke, KeystrokeEvent, Modifiers, PromptButton, PromptLevel, Render,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
+    EntityId, IntoElement, Keystroke, KeystrokeEvent, Modifiers, Point, PromptButton, PromptLevel,
+    Render, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*,
+    px, size,
 };
 
 use crate::OnAppEnd;
 use crate::actions::called_action;
 use crate::element::{
-    Drawn, EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_root, build_rows,
+    EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_root, build_rows, build_tooltip,
 };
 use crate::handles::Handles;
 use crate::images;
+use crate::layers::MAX_LAYERS;
 use crate::list::needed_rows;
 use crate::protocol::{
-    ClipboardResult, Event, ImageId, NodeId, RequestId, RowCount, RowIndex, StartFailure, WindowId,
-    encode_events,
+    ClipboardResult, Event, EventKind, ImageId, Layer, NodeId, Placement, RequestId, RowCount,
+    RowIndex, StartFailure, WindowId, encode_events,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::text_field::FieldInput;
@@ -244,7 +249,9 @@ impl Shim {
         cx.intercept_keystrokes({
             let shim = self.clone();
             move |event, window, cx| {
-                if !press_tab(event, window, cx) {
+                if !shim.press_layer_key(&event.keystroke, window, cx)
+                    && !press_tab(event, window, cx)
+                {
                     shim.press_shortcut(&event.keystroke, window, cx);
                 }
             }
@@ -550,6 +557,78 @@ impl Shim {
         }
     }
 
+    /// Handles a key for the popup or the menu on top. GPUI calls it for each key, before the nodes and the
+    /// text field get the key. `true` means that no other part of the shim looks at the key.
+    fn press_layer_key(
+        self: &Rc<Self>,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let Some(Some(view)) = window.root::<RootView>() else {
+            return false;
+        };
+        let (layers, focused) = {
+            let handles = &view.read(cx).handles;
+            (handles.layers().to_vec(), handles.focused(window))
+        };
+        let Some(&top) = layers.last() else {
+            return false;
+        };
+        if window.has_active_prompt() || self.field_takes_key(keystroke, window, cx) {
+            return false;
+        }
+        let has_shift = keystroke.modifiers == Modifiers::shift();
+        let key = match keystroke.key.as_str() {
+            "tab" if has_shift => "up",
+            "tab" => "down",
+            key => key,
+        };
+        if keystroke.modifiers != Modifiers::none() && !(has_shift && keystroke.key == "tab") {
+            return false;
+        }
+        if key == "escape" {
+            let dismissed = (layers.iter().rev().copied())
+                .find(|&id| self.state.borrow().tree.listens(id, EventKind::Dismiss));
+            let Some(node) = dismissed else { return false };
+            if let Some(focused) = focused {
+                finish_syllable(self, focused, window);
+            }
+            cx.stop_propagation();
+            self.send(Event::Dismissed { node }, cx);
+            return true;
+        }
+        let items = {
+            let tree = &self.state.borrow().tree;
+            match tree.layer(top) {
+                Layer::Menu { .. } => tree.menu_items(top),
+                Layer::InLayout | Layer::Popup { .. } | Layer::Tooltip => return false,
+            }
+        };
+        let at = focused.and_then(|node| items.iter().position(|&item| item == node));
+        let last = items.len().saturating_sub(1);
+        let next = match (key, at) {
+            ("down", Some(at)) if at < last => at + 1,
+            ("down", _) | ("home", _) => 0,
+            ("up", Some(at)) if at > 0 => at - 1,
+            ("up", _) | ("end", _) => last,
+            // GPUI clicks the item, and no key binding of the app takes the key away.
+            ("enter" | "space", Some(at)) => {
+                return self
+                    .state
+                    .borrow()
+                    .tree
+                    .listens(items[at], EventKind::Click);
+            }
+            _ => return false,
+        };
+        cx.stop_propagation();
+        if let Some(&item) = items.get(next) {
+            view.update(cx, |view, cx| view.focus(item, window, cx));
+        }
+        true
+    }
+
     fn has_question(&self) -> bool {
         self.state.borrow().tree.close_question().is_some()
     }
@@ -679,10 +758,13 @@ impl Shim {
                     shim,
                     window: id,
                     too_deep: false,
+                    too_many_layers: false,
                     has_deep_rows: false,
                     handles: Handles::default(),
                     drawn_revision: 0,
                     focus_after_question: None,
+                    open_layers: Vec::new(),
+                    checks_layers: false,
                 })
             }
         });
@@ -918,6 +1000,8 @@ struct RootView {
     /// The last frame had nodes that are too deep. So each problem gives one message, not one for
     /// each frame.
     too_deep: bool,
+    /// The same for popups inside each other.
+    too_many_layers: bool,
     /// The same for the rows of the virtual lists, for all frames.
     has_deep_rows: bool,
     handles: Handles,
@@ -925,6 +1009,16 @@ struct RootView {
     drawn_revision: u64,
     /// The node that Scala gave the focus to while GPUI drew a question.
     focus_after_question: Option<NodeId>,
+    /// The popups and menus that the window shows, the first one first.
+    open_layers: Vec<OpenLayer>,
+    /// [`RootView::check_layers`] runs after this frame.
+    checks_layers: bool,
+}
+
+struct OpenLayer {
+    id: NodeId,
+    /// The node that had the focus when the layer opened.
+    focused_before: Option<NodeId>,
 }
 
 impl RootView {
@@ -966,6 +1060,60 @@ impl RootView {
         }
     }
 
+    /// Compares the popups and the menus of a new frame with the ones before. GPUI knows them only after it
+    /// drew the frame.
+    fn check_layers_after_draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.checks_layers {
+            self.checks_layers = true;
+            let view = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                // The window can be gone.
+                let _ = view.update(cx, |view, cx| view.check_layers(window, cx));
+            });
+        }
+    }
+
+    fn check_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.checks_layers = false;
+        let shim = self.shim.clone();
+        let drawn = self.handles.layers().to_vec();
+        let focused = self.handles.focused(window);
+        let (open, closed): (Vec<_>, Vec<_>) =
+            (self.open_layers.drain(..)).partition(|layer| drawn.contains(&layer.id));
+        self.open_layers = open;
+        // The focus went away with the layer. The app or a click can have moved it before.
+        let back = (closed.iter())
+            .filter(|_| focused.is_none())
+            .filter_map(|layer| layer.focused_before)
+            .find(|&node| shim.state.borrow().tree.is_focusable(node));
+        let mut next = back;
+        for id in drawn {
+            if self.open_layers.iter().any(|layer| layer.id == id) {
+                continue;
+            }
+            let state = shim.state.borrow();
+            let is_inside = focused
+                .is_some_and(|node| node == id || state.tree.ancestors(node).any(|up| up == id));
+            self.open_layers.push(OpenLayer {
+                id,
+                focused_before: next.or(focused).filter(|_| !is_inside),
+            });
+            if matches!(state.tree.layer(id), Layer::Menu { .. }) && !is_inside {
+                next = state.tree.menu_items(id).first().copied().or(next);
+            }
+        }
+        if let Some(node) = next {
+            self.focus(node, window, cx);
+        }
+    }
+
+    fn warn_about_layers(&self) {
+        crate::warn(&format!(
+            "The window {} has more than {MAX_LAYERS} popups inside each other. The inner ones do not show.",
+            self.window.0 as i64
+        ));
+    }
+
     fn warn_about_levels(&self) {
         crate::warn(&format!(
             "The window {} has elements with more than {MAX_DRAWN_LEVELS} levels. \
@@ -993,15 +1141,19 @@ impl RootView {
                 visible,
                 busy,
                 level,
+                is_covered: window.has_active_prompt(),
             };
             let built = build_rows(&state.tree, &view, &shim, handles, cx);
             self.subscribe(&state.tree, window, cx);
             built
         };
-        let Drawn { too_deep, .. } = drawn;
-        if too_deep && !self.has_deep_rows {
+        if drawn.too_deep && !self.has_deep_rows {
             self.has_deep_rows = true;
             self.warn_about_levels();
+        }
+        if drawn.too_many_layers && !self.has_deep_rows {
+            self.has_deep_rows = true;
+            self.warn_about_layers();
         }
         #[cfg(any(test, feature = "drawn-texts"))]
         shim.state.borrow_mut().drawn_texts.extend(drawn.texts);
@@ -1083,6 +1235,13 @@ impl Render for RootView {
             self.warn_about_levels();
         }
         self.too_deep = drawn.too_deep;
+        if drawn.too_many_layers && !self.too_many_layers {
+            self.warn_about_layers();
+        }
+        self.too_many_layers = drawn.too_many_layers;
+        if !self.open_layers.is_empty() {
+            self.check_layers_after_draw(window, cx);
+        }
         #[cfg(any(test, feature = "drawn-texts"))]
         {
             let mut state = shim.state.borrow_mut();
@@ -1140,6 +1299,7 @@ impl EventSink for Rc<Shim> {
             | Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
+            | Event::Dismissed { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
@@ -1165,11 +1325,81 @@ impl EventSink for Rc<Shim> {
             .filter(|(_, field)| field.editor().unfinished().is_some())
             .map(|(id, _)| *id)
             .chain(view.read(cx).handles.focused(window))
+            // A row with an open popup stays, so the popup does not close by a scroll.
+            .chain(view.read(cx).open_layers.iter().map(|layer| layer.id))
             .collect();
         self.ask_for_rows(list, visible, &busy, cx);
         view.update(cx, |view, cx| {
             view.rows(list, visible, &busy, level, window, cx)
         })
+    }
+
+    fn with_handles<A>(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        body: impl FnOnce(&mut Handles) -> A,
+    ) -> Option<A> {
+        let view = window.root::<RootView>()??;
+        Some(view.update(cx, |view, _cx| body(&mut view.handles)))
+    }
+
+    fn layer_drawn(&self, id: NodeId, window: &mut Window, cx: &mut App) {
+        if let Some(Some(view)) = window.root::<RootView>() {
+            view.update(cx, |view, cx| {
+                view.handles.layer_drawn(id);
+                if !view.open_layers.iter().any(|layer| layer.id == id) {
+                    view.check_layers_after_draw(window, cx);
+                }
+            });
+        }
+    }
+
+    /// A press on the element that a popup belongs to is not outside, because a click there often closes
+    /// the popup itself. A press in a popup inside this one is not outside too.
+    fn pressed_outside(
+        &self,
+        id: NodeId,
+        place: Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let is_outside = {
+            let Some(Some(view)) = window.root::<RootView>() else {
+                return;
+            };
+            let handles = &view.read(cx).handles;
+            let has = |node: NodeId| (handles.bounds(node)).is_some_and(|at| at.contains(&place));
+            let tree = &self.state.borrow().tree;
+            let is_on_anchor = match tree.layer(id).placement() {
+                Some(Placement::Beside { .. }) => tree.ancestors(id).next().is_some_and(has),
+                Some(Placement::At { .. }) | None => false,
+            };
+            let is_in_inner = (handles.layers().iter())
+                .any(|&inner| has(inner) && tree.ancestors(inner).any(|around| around == id));
+            // An earlier event of the same press can have removed the node.
+            tree.listens(id, EventKind::Dismiss) && !is_on_anchor && !is_in_inner
+        };
+        if is_outside {
+            self.send(Event::Dismissed { node: id }, cx);
+        }
+    }
+
+    fn tooltip_content(
+        &self,
+        id: NodeId,
+        level: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let view = window.root::<RootView>()??;
+        let (content, _drawn) = view.update(cx, |view, cx| {
+            let state = self.state.borrow();
+            build_tooltip(&state.tree, id, level, self, &mut view.handles, cx)
+        });
+        #[cfg(any(test, feature = "drawn-texts"))]
+        self.state.borrow_mut().drawn_texts.extend(_drawn.texts);
+        content
     }
 
     fn image_drawn(&self, id: ImageId, result: Result<(), &str>, cx: &mut App) {

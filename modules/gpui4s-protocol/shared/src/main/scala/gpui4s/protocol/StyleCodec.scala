@@ -43,6 +43,11 @@ private[protocol] object StyleCodec {
     case Length.Auto => writer.u8(LengthUnit.Auto)
   }
 
+  def writePosition(writer: ByteWriter, position: Position): Unit = {
+    writer.f32(position.x.value)
+    writer.f32(position.y.value)
+  }
+
   private def writeColor(writer: ByteWriter, color: Color): Unit = {
     writer.u8(color.red.value)
     writer.u8(color.green.value)
@@ -189,6 +194,12 @@ private[protocol] object StyleCodec {
   private val factor: Decoder[FlexFactor] = Decoder.number(NumberKind.FlexFactor, Decoder.f32)(FlexFactor.from)
 
   private val opacity: Decoder[Opacity] = Decoder.number(NumberKind.Opacity, Decoder.f32)(Opacity.from)
+
+  val position: Decoder[Position] =
+    for {
+      x <- pixels
+      y <- pixels
+    } yield Position(x, y)
 
   /* Each type accepts its own units and gives the other units to the type inside it.
    * So the unit is already read, and `at` is the position of the unit.

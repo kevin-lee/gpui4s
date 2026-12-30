@@ -41,6 +41,24 @@ object ShimTestC {
   @blocking
   def moveTo(x: CFloat, y: CFloat): CInt = extern
 
+  /** Moves the mouse with the left mouse button down. */
+  @name("g4s_test_drag_to")
+  @blocking
+  def dragTo(x: CFloat, y: CFloat): CInt = extern
+
+  @name("g4s_test_press_at")
+  @blocking
+  def pressAt(x: CFloat, y: CFloat): CInt = extern
+
+  @name("g4s_test_release_at")
+  @blocking
+  def releaseAt(x: CFloat, y: CFloat): CInt = extern
+
+  /** Moves the clock of the app forward, and draws the window again. */
+  @name("g4s_test_advance")
+  @blocking
+  def advance(millis: CUnsignedInt): CInt = extern
+
   /** Presses the left mouse button over the node, and does not release it. */
   @name("g4s_test_press")
   @blocking

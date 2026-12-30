@@ -34,7 +34,7 @@ final class EffectApp[F[*]] private (
       .shape(EffectApp.main)
       .toList
       .flatMap(_.nodes)
-      .collectFirst { case TreeShape.Node(_, TreeShape.Content.Text(content), _) => content }
+      .collectFirst { case TreeShape.Node(_, TreeShape.Content.Text(content), _, _) => content }
       .getOrElse("no text")
 
   /** Handles each wake until the app has `count` results. It waits for the wakes, and it does not poll. */

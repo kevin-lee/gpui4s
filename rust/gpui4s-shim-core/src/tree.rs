@@ -11,8 +11,8 @@ use std::fmt;
 
 use crate::protocol::{
     AbsoluteLength, ChildIndex, CloseQuestion, Command, EventKind, Focusability, ImageFormat,
-    ImageId, ImageSource, ImageStyle, KeyBinding, Listeners, NodeId, NodeKind, Overflow, Pixels,
-    ProtocolError, RequestId, RowCount, RowIndex, StyleProperty, StyleState, TextRevision,
+    ImageId, ImageSource, ImageStyle, KeyBinding, Layer, Listeners, NodeId, NodeKind, Overflow,
+    Pixels, ProtocolError, RequestId, RowCount, RowIndex, StyleProperty, StyleState, TextRevision,
     TextUpdate, WindowId, WindowOptions, decode_commands,
 };
 
@@ -250,6 +250,8 @@ pub struct Frame {
     pub focusability: Focusability,
     /// The names of the actions that the node handles.
     pub actions: Vec<String>,
+    /// Only a `Div` can have a layer that is not `InLayout`.
+    pub layer: Layer,
     /// The node has a click listener, or had one before. It stays `true`, because GPUI ends a press
     /// only on an element that tracks clicks.
     pub tracks_clicks: bool,
@@ -552,6 +554,43 @@ impl RetainedTree {
         matches!(self.node(id), Some(Node::TextField(_)))
     }
 
+    /// How the node shows. A node that is gone is in the layout.
+    pub fn layer(&self, id: NodeId) -> Layer {
+        self.frame(id).map(|frame| frame.layer).unwrap_or_default()
+    }
+
+    /// The nodes inside a menu that can have the focus, in the order of the tree. The ones in a layer inside
+    /// the menu do not belong to it.
+    pub fn menu_items(&self, menu: NodeId) -> Vec<NodeId> {
+        let mut items = Vec::new();
+        let mut waiting: Vec<NodeId> = self.children_of(menu).iter().rev().copied().collect();
+        while let Some(id) = waiting.pop() {
+            if self.layer(id) == Layer::InLayout {
+                if self.is_focusable(id) {
+                    items.push(id);
+                }
+                waiting.extend(self.children_of(id).iter().rev());
+            }
+        }
+        items
+    }
+
+    fn children_of(&self, id: NodeId) -> &[NodeId] {
+        self.node(id).map_or(&[], Node::children)
+    }
+
+    /// GPUI keeps the time that the mouse is over the parent of a tooltip, so the parent needs state.
+    fn track_tooltip(&mut self, id: NodeId, saved: &mut Saved) -> Result<()> {
+        let parent = self.parents.get(&id).copied();
+        match parent.filter(|_| self.layer(id) == Layer::Tooltip) {
+            Some(parent) => {
+                self.frame_mut(parent, saved)?.has_state = true;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The child of `parent` that is this node or has it inside.
     pub fn child_with(&self, parent: NodeId, id: NodeId) -> Option<NodeId> {
         std::iter::once(id)
@@ -664,6 +703,7 @@ impl RetainedTree {
                 self.save_parent(child, saved);
                 self.children_mut(parent, saved)?.insert(at, child);
                 self.parents.insert(child, parent);
+                self.track_tooltip(child, saved)?;
                 changes.redraw = true;
             }
             Command::MoveChild { parent, from, to } => {
@@ -864,6 +904,17 @@ impl RetainedTree {
             }
             Command::SetActions { id, actions } => {
                 self.frame_mut(id, saved)?.actions = actions;
+            }
+            Command::SetLayer { id, layer } => {
+                if !matches!(self.existing(id)?, Node::Div(_)) {
+                    return Err(TreeError::WrongKind {
+                        id,
+                        expected: NodeKind::Div,
+                    });
+                }
+                self.frame_mut(id, saved)?.layer = layer;
+                self.track_tooltip(id, saved)?;
+                changes.redraw = true;
             }
             Command::SetKeyBindings { bindings } => self.key_bindings = bindings,
             Command::WriteClipboard { text } => {
@@ -1067,8 +1118,8 @@ impl RetainedTree {
     /// They do not show [`Frame::tracks_clicks`] and [`Frame::has_state`], and an image of a node
     /// that is gone. A node has a command for the style of a state, except for the base, only when
     /// that style has a property. It has a command for the focusability only when it can have the
-    /// focus, one for its actions only when it handles some, and one for the style of its image only when
-    /// that is not the default.
+    /// focus, one for its actions only when it handles some, one for its layer only when it is not in the
+    /// layout, and one for the style of its image only when that is not the default.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -1204,6 +1255,12 @@ impl RetainedTree {
                     id,
                     actions: frame.actions.clone(),
                 }))
+                .chain(
+                    (frame.layer != Layer::InLayout).then_some(Command::SetLayer {
+                        id,
+                        layer: frame.layer,
+                    }),
+                )
         });
         std::iter::once(Command::CreateNode { id, kind })
             .chain(frame)

@@ -15,8 +15,8 @@ use proptest::prelude::*;
 use super::*;
 use crate::protocol::property_tests::any_style_property;
 use crate::protocol::{
-    Color, Display, EventKind, FlexDirection, ImageColors, Modifiers, ObjectFit, Pixels, Shortcut,
-    StylePropertyName, encode_commands,
+    Alignment, Color, Display, EventKind, FlexDirection, ImageColors, Modifiers, ObjectFit, Pixels,
+    Placement, Position, Shortcut, Side, StylePropertyName, encode_commands,
 };
 
 fn node(id: u64) -> NodeId {
@@ -265,6 +265,21 @@ fn children(tree: &RetainedTree, id: u64) -> Vec<u64> {
     }
 }
 
+fn set_layer(id: u64, layer: Layer) -> Command {
+    Command::SetLayer {
+        id: node(id),
+        layer,
+    }
+}
+
+fn below() -> Placement {
+    Placement::Beside {
+        side: Side::Below,
+        alignment: Alignment::Start,
+        gap: Pixels::new(4.0).expect("valid pixels"),
+    }
+}
+
 fn error_cases() -> Vec<(Command, TreeError)> {
     let unknown_node = TreeError::UnknownNode { id: node(99) };
     let not_a_div = TreeError::WrongKind {
@@ -390,6 +405,9 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         (placeholder(9, "a"), wrong(9, NodeKind::TextField)),
         (set_actions(99, &["a"]), unknown_node),
         (set_actions(3, &["a"]), not_a_div),
+        (set_layer(99, Layer::Tooltip), unknown_node),
+        (set_layer(3, Layer::Tooltip), not_a_div),
+        (set_layer(9, Layer::Tooltip), wrong(9, NodeKind::Div)),
     ]
 }
 
@@ -417,6 +435,7 @@ fn commands_to_undo() -> Vec<Command> {
         show(7, 2),
         image_style(6, ObjectFit::Cover),
         add_image(3, ImageSource::Uri { uri: "new".into() }),
+        set_layer(5, Layer::Tooltip),
         remove_image(1),
         field_text(8, 3, TextUpdate::Replace, "changed"),
         placeholder(8, "changed"),
@@ -929,6 +948,7 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
         (id(), any::<Focusability>()).prop_map(|(id, value)| focusability(id, value)),
         (id(), vec(prop::sample::select(vec!["a", "b"]), 0..3))
             .prop_map(|(id, actions)| set_actions(id, &actions)),
+        (id(), any::<Layer>()).prop_map(|(id, layer)| set_layer(id, layer)),
         vec(prop::sample::select(vec![("a", "a"), ("b", "b")]), 0..3)
             .prop_map(|bindings| bind(&bindings)),
         id().prop_map(focus),
@@ -1229,6 +1249,31 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![set_actions(4, &["other"]), bind(&[]), remove(99)],
                 vec![set_actions(1, &[]), bind(&[]), Command::Quit],
                 vec![bind(&[("s", "save")])],
+            ]),
+        ),
+        (
+            "layers",
+            encoded(vec![
+                vec![
+                    set_layer(5, Layer::Popup { placement: below() }),
+                    insert(1, 1, 5),
+                    listen(5, &[EventKind::Dismiss]),
+                ],
+                vec![set_layer(
+                    5,
+                    Layer::Menu {
+                        placement: Placement::At {
+                            position: Position {
+                                x: Pixels::ZERO,
+                                y: Pixels::ZERO,
+                            },
+                        },
+                    },
+                )],
+                vec![set_layer(4, Layer::Tooltip), set_layer(5, Layer::InLayout)],
+                vec![set_layer(4, Layer::InLayout), set_layer(6, Layer::Tooltip)],
+                vec![remove_child(1, 5), remove(5)],
+                vec![set_layer(5, Layer::Tooltip)],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

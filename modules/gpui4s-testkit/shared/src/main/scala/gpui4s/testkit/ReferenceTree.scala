@@ -12,7 +12,9 @@ import gpui4s.core.{
   ImageSource,
   ImageStyle,
   KeyBinding,
+  Layer,
   Pixels,
+  Presentation,
   WindowOptions
 }
 import gpui4s.protocol.*
@@ -170,12 +172,14 @@ enum AppState derives Eq, Show {
   *
   * @param parents       the parent of each node that has one
   * @param actions       the names of the actions of each node that handles some
+  * @param presentations how each node shows that does not show in the default way
   * @param closeQuestion what a person gets before a close. `None` means that a close needs no question
   */
 final case class ReferenceTree(
   nodes: Map[NodeId, ReferenceNode],
   parents: Map[NodeId, NodeId],
   actions: Map[NodeId, List[Action]],
+  presentations: Map[NodeId, Presentation],
   windows: Map[WindowId, ReferenceWindow],
   images: Map[ImageId, ImageSource],
   closeQuestion: Option[CloseQuestion],
@@ -188,6 +192,7 @@ object ReferenceTree {
 
   val empty: ReferenceTree =
     ReferenceTree(
+      Map.empty,
       Map.empty,
       Map.empty,
       Map.empty,
@@ -240,7 +245,12 @@ object ReferenceTree {
       case Command.RemoveNode(id) =>
         tree.node(id).flatMap(_ => tree.free(id)).map { _ =>
           val gone = tree.descendants(List(id), List.empty)
-          tree.copy(nodes = tree.nodes -- gone, parents = tree.parents -- gone, actions = tree.actions -- gone)
+          tree.copy(
+            nodes = tree.nodes -- gone,
+            parents = tree.parents -- gone,
+            actions = tree.actions -- gone,
+            presentations = tree.presentations -- gone,
+          )
         }
 
       case Command.InsertChild(parent, index, child) =>
@@ -297,6 +307,14 @@ object ReferenceTree {
         tree.frameOf(id).map { _ =>
           val changed = if (actions.isEmpty) tree.actions - id else tree.actions.updated(id, actions)
           tree.copy(actions = changed)
+        }
+
+      case Command.SetLayer(id, layer) =>
+        tree.node(id).flatMap {
+          case ReferenceNode.Div(_, _, _, _) => tree.changePresentation(id)(_.copy(layer = layer)).asRight
+          case ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
+            ReferenceError.WrongKind(id, NodeKind.Div).asLeft
         }
 
       case Command.SetKeyBindings(bindings) => tree.copy(keyBindings = bindings).asRight
@@ -440,7 +458,21 @@ object ReferenceTree {
     }
 
     private def frameCommands(id: NodeId, frame: Frame): List[Command] =
-      frame.commandsOf(id) ::: tree.actions.get(id).map(Command.SetActions(id, _)).toList
+      frame.commandsOf(id) ::: tree.actions.get(id).map(Command.SetActions(id, _)).toList ::: tree
+        .presentations
+        .get(id)
+        .toList
+        .flatMap {
+          case Presentation(layer) =>
+            if (layer === Layer.InLayout) List.empty else List(Command.SetLayer(id, layer))
+        }
+
+    private def changePresentation(id: NodeId)(change: Presentation => Presentation): ReferenceTree = {
+      val changed = change(tree.presentations.getOrElse(id, Presentation.default))
+      tree.copy(presentations =
+        if (changed === Presentation.default) tree.presentations - id else tree.presentations.updated(id, changed)
+      )
+    }
 
     private def put(id: NodeId, node: ReferenceNode): ReferenceTree = tree.copy(nodes = tree.nodes.updated(id, node))
 

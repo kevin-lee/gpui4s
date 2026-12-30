@@ -63,6 +63,9 @@ enum Event derives Eq, Show {
 
   /** A person pressed the keys of an action, and this node handles it. */
   case ActionCalled(node: NodeId, action: Action)
+
+  /** A person pressed Escape or a mouse button outside this popup. */
+  case Dismissed(node: NodeId)
   case WindowOpened(id: WindowId)
   case WindowClosed(id: WindowId)
 
