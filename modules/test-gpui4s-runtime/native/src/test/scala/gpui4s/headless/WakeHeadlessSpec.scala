@@ -13,6 +13,7 @@ import hedgehog.*
 import hedgehog.runner.*
 
 import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 import scala.concurrent.Future
 import scala.concurrent.duration.*
 
@@ -93,21 +94,28 @@ object WakeHeadlessSpec extends Properties {
 
   private def shows(count: Int): List[String] = List(count.show, "start")
 
+  /** The work ends only after the click. Else it can be done while the UI thread still handles the click, and then the
+    * result needs no wake.
+    */
   private def testEffect[F[*]: UnsafeRun: Fx]: Result = {
-    val work = new Threads
+    val work      = new Threads
+    val isClicked = new CountDownLatch(1)
     run[F](
       Cmd.effect(effectOf[F] {
         work.add()
-        7
+        if (isClicked.await(10L, TimeUnit.SECONDS)) 7 else 1
       }),
       () => (),
     ) { app =>
       val before  = app.drawnTexts
       val clicked = app.click("start")
+      val waiting = app.drawnTexts
+      isClicked.countDown()
       Result.all(
         List(
           before ==== shows(0),
           clicked ==== Right(()),
+          waiting ==== shows(0),
           Result.assert(app.awaitTexts(shows(7))).log(s"the window shows ${app.drawnTexts.toString}"),
           work.all.size ==== 1,
           Result.assert(!work.all.contains(Thread.currentThread().threadId())).log("the work ran on the UI thread"),
