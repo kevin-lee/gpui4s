@@ -13,6 +13,7 @@ import gpui4s.core.{
   ImageStyle,
   KeyBinding,
   Layer,
+  Paint,
   Pixels,
   Presentation,
   Transition,
@@ -143,6 +144,14 @@ enum ReferenceNode {
     children: Vector[NodeId],
     rows: ReferenceRows,
   )
+
+  /** @param drawing is empty until the first `SetDrawing` */
+  case Canvas(
+    styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+    listeners: Set[EventKind],
+    focusability: Focusability,
+    drawing: List[Paint],
+  )
 }
 
 /** Which rows of a virtual list its children are.
@@ -259,6 +268,7 @@ object ReferenceTree {
           case NodeKind.VirtualList =>
             ReferenceNode
               .VirtualList(Map.empty, Set.empty, Focusability.NotFocusable, Vector.empty, ReferenceRows.empty)
+          case NodeKind.Canvas => ReferenceNode.Canvas(Map.empty, Set.empty, Focusability.NotFocusable, List.empty)
         }
         Either.cond(!tree.nodes.contains(id), tree.put(id, node), ReferenceError.DuplicateNode(id))
 
@@ -308,7 +318,8 @@ object ReferenceTree {
         tree.node(id).flatMap {
           case ReferenceNode.Text(_) => tree.put(id, ReferenceNode.Text(text)).asRight
           case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) |
+               ReferenceNode.Canvas(_, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Text).asLeft
         }
 
@@ -333,8 +344,19 @@ object ReferenceTree {
         tree.node(id).flatMap {
           case ReferenceNode.Div(_, _, _, _) => tree.changePresentation(id)(_.copy(layer = layer)).asRight
           case ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) |
+               ReferenceNode.Canvas(_, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Div).asLeft
+        }
+
+      case Command.SetDrawing(id, paints) =>
+        tree.node(id).flatMap {
+          case ReferenceNode.Canvas(styles, listeners, focusability, _) =>
+            tree.put(id, ReferenceNode.Canvas(styles, listeners, focusability, paints)).asRight
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
+               ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) |
+               ReferenceNode.VirtualList(_, _, _, _, _) =>
+            ReferenceError.WrongKind(id, NodeKind.Canvas).asLeft
         }
 
       case Command.SetTransition(id, transition) =>
@@ -364,7 +386,7 @@ object ReferenceTree {
               case ImageSource.Bytes(_, _) | ImageSource.Uri(_) => ReferenceError.NotSvg(image).asLeft
             }
           case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.TextField(_, _, _, _, _) |
-               ReferenceNode.VirtualList(_, _, _, _, _) =>
+               ReferenceNode.VirtualList(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Img).asLeft
         }
 
@@ -373,7 +395,8 @@ object ReferenceTree {
           case ReferenceNode.Img(styles, listeners, focusability, image, _) =>
             tree.put(id, ReferenceNode.Img(styles, listeners, focusability, image, style)).asRight
           case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Svg(_, _, _, _) |
-               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) |
+               ReferenceNode.Canvas(_, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Img).asLeft
         }
 
@@ -445,6 +468,10 @@ object ReferenceTree {
           Command.CreateNode(id, NodeKind.Div) :: tree.frameCommands(id, Frame(styles, listeners, focusability))
         case (id, ReferenceNode.VirtualList(styles, listeners, focusability, _, _)) =>
           Command.CreateNode(id, NodeKind.VirtualList) :: tree.frameCommands(id, Frame(styles, listeners, focusability))
+        case (id, ReferenceNode.Canvas(styles, listeners, focusability, drawing)) =>
+          val paints = if (drawing.isEmpty) List.empty else List(Command.SetDrawing(id, drawing))
+          Command.CreateNode(id, NodeKind.Canvas) ::
+            tree.frameCommands(id, Frame(styles, listeners, focusability)) ::: paints
         case (id, ReferenceNode.Img(styles, listeners, focusability, image, imageStyle)) =>
           val style = if (imageStyle === ImageStyle.default) List.empty else List(Command.SetImageStyle(id, imageStyle))
           Command.CreateNode(id, NodeKind.Img) ::
@@ -520,21 +547,22 @@ object ReferenceTree {
         // The rows have no index after a change of the children.
         Container(children, next => list.copy(children = next, rows = list.rows.copy(indexes = List.empty))).asRight
       case ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-           ReferenceNode.TextField(_, _, _, _, _) =>
+           ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _) =>
         ReferenceError.WrongKind(id, NodeKind.Div).asLeft
     }
 
     private def listNode(id: NodeId): Applied[ReferenceNode.VirtualList] = tree.node(id).flatMap {
       case list @ ReferenceNode.VirtualList(_, _, _, _, _) => list.asRight
       case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
-           ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+           ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _) =>
         ReferenceError.WrongKind(id, NodeKind.VirtualList).asLeft
     }
 
     private def fieldNode(id: NodeId): Applied[ReferenceNode.TextField] = tree.node(id).flatMap {
       case field @ ReferenceNode.TextField(_, _, _, _, _) => field.asRight
       case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
-           ReferenceNode.Svg(_, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
+           ReferenceNode.Svg(_, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) |
+           ReferenceNode.Canvas(_, _, _, _) =>
         ReferenceError.WrongKind(id, NodeKind.TextField).asLeft
     }
 
@@ -546,6 +574,7 @@ object ReferenceTree {
         Frame(styles, listeners, focusability).asRight
       case ReferenceNode.VirtualList(styles, listeners, focusability, _, _) =>
         Frame(styles, listeners, focusability).asRight
+      case ReferenceNode.Canvas(styles, listeners, focusability, _) => Frame(styles, listeners, focusability).asRight
       case ReferenceNode.Text(_) => ReferenceError.WrongKind(id, NodeKind.Div).asLeft
     }
 
@@ -566,6 +595,8 @@ object ReferenceTree {
             ReferenceNode.TextField(frame.styles, frame.listeners, frame.focusability, text, placeholder)
           case ReferenceNode.VirtualList(_, _, _, children, rows) =>
             ReferenceNode.VirtualList(frame.styles, frame.listeners, frame.focusability, children, rows)
+          case ReferenceNode.Canvas(_, _, _, drawing) =>
+            ReferenceNode.Canvas(frame.styles, frame.listeners, frame.focusability, drawing)
           case ReferenceNode.Text(_) => node
         },
       )
@@ -604,7 +635,7 @@ object ReferenceTree {
       case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => children
       case Some(
              ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-             ReferenceNode.TextField(_, _, _, _, _)
+             ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _)
            ) | None =>
         Vector.empty
     }

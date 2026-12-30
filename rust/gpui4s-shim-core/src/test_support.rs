@@ -316,6 +316,32 @@ impl TestApp {
         ))
     }
 
+    /// The rectangles that GPUI painted in the first window, as `(x, y, width, height)` in pixels and with
+    /// their background. The part outside of their container is cut off.
+    #[cfg(test)]
+    pub fn painted_boxes(&self) -> Vec<((f32, f32, f32, f32), gpui::Hsla)> {
+        let Some(mut window) = self.window() else {
+            return Vec::new();
+        };
+        window.update(|window, _cx| {
+            let scale = window.scale_factor();
+            (window.painted_quads().into_iter())
+                .filter_map(|quad| {
+                    let color = quad.background.as_solid()?;
+                    let bounds = quad.bounds.intersect(&quad.content_mask.bounds);
+                    let pixels = |value: gpui::ScaledPixels| value.as_f32() / scale;
+                    let place = (
+                        pixels(bounds.origin.x),
+                        pixels(bounds.origin.y),
+                        pixels(bounds.size.width),
+                        pixels(bounds.size.height),
+                    );
+                    Some((place, color))
+                })
+                .collect()
+        })
+    }
+
     /// Clicks the close button of the first window, as a person does. `false` means that the window
     /// stays open, or that no window is open.
     pub fn close_window(&self) -> bool {

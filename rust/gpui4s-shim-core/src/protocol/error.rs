@@ -39,6 +39,11 @@ pub enum CodeKind {
     Presence,
     Easing,
     Repeat,
+    Paint,
+    PathStep,
+    TextAlign,
+    ArcSize,
+    ArcDirection,
 }
 
 /// The part of a message that has a number with limits.

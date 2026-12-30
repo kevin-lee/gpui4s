@@ -2,7 +2,7 @@ package gpui4s.core
 
 import cats.syntax.all.*
 
-/** A value that has a style: a `div`, an `img`, an `svg`, a `textField`, a `virtualList`, or a style itself.
+/** A value that has a style: a `div`, an `img`, an `svg`, a `textField`, a `virtualList`, a `canvas`, or a style itself.
   *
   * The methods that use it are in [[HasStyle]].
   *
@@ -27,6 +27,8 @@ object Styled {
   given styledTextField[Msg]: Styled[Element.TextField[Msg]] = ofInteractive
 
   given styledVirtualList[Msg]: Styled[Element.VirtualList[Msg]] = ofInteractive
+
+  given styledCanvas[Msg]: Styled[Element.Canvas[Msg]] = ofInteractive
 
   private def ofInteractive[E[+_], Msg](using interactive: Interactive[E]): Styled[E[Msg]] =
     new Styled[E[Msg]] {

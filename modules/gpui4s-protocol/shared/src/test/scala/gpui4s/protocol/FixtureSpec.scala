@@ -100,6 +100,7 @@ object FixtureSpec extends Properties {
       Command.CreateNode(node(4), NodeKind.Svg),
       Command.CreateNode(node(5), NodeKind.TextField),
       Command.CreateNode(node(6), NodeKind.VirtualList),
+      Command.CreateNode(node(7), NodeKind.Canvas),
     ),
     "remove-node"               -> List(Command.RemoveNode(node(3))),
     "insert-child"              -> List(Command.InsertChild(node(1), index(5), node(2))),
@@ -280,6 +281,10 @@ object FixtureSpec extends Properties {
             )
           )
         } ::: List(None)).map(Command.SetAnimation(node(1), _)),
+    "set-drawing"               -> List(
+      Command.SetDrawing(node(7), drawing),
+      Command.SetDrawing(node(7), List.empty),
+    ),
     "set-key-bindings"          -> List(
       Command.SetKeyBindings(
         List(
@@ -400,6 +405,7 @@ object FixtureSpec extends Properties {
     ),
     "action-called"    -> List(Event.ActionCalled(node(1), Action("검색"))),
     "dismissed"        -> List(Event.Dismissed(node(1))),
+    "canvas-resized"   -> List(Event.CanvasResized(node(1), Pixels(320.5f), Pixels(0f))),
     "clipboard-read"   -> List(
       Right(None),
       Right(Some("é\n한글")),
@@ -432,7 +438,7 @@ object FixtureSpec extends Properties {
     "row-count-too-large"         -> ProtocolError.NumberOutOfRange(NumberKind.RowCount, 26),
     "row-index-too-large"         -> ProtocolError.NumberOutOfRange(NumberKind.RowIndex, 39),
     "fraction-as-row-height"      -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 2L, 30),
-    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 6L, 26),
+    "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 7L, 26),
     "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 6L, 26),
     "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
     "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 43L, 31),
@@ -472,8 +478,55 @@ object FixtureSpec extends Properties {
     "millis-out-of-range"         -> ProtocolError.NumberOutOfRange(NumberKind.Millis, 27),
     "unknown-animation"           -> ProtocolError.UnknownCode(CodeKind.Presence, 2L, 26),
     "unknown-repeat"              -> ProtocolError.UnknownCode(CodeKind.Repeat, 3L, 40),
+    "unknown-paint"               -> ProtocolError.UnknownCode(CodeKind.Paint, 4L, 30),
+    "paint-count-too-large"       -> ProtocolError.LengthTooLarge(1L, 8, 26),
+    "unknown-path-step"           -> ProtocolError.UnknownCode(CodeKind.PathStep, 6L, 35),
+    "unknown-arc-size"            -> ProtocolError.UnknownCode(CodeKind.ArcSize, 2L, 48),
+    "unknown-arc-direction"       -> ProtocolError.UnknownCode(CodeKind.ArcDirection, 2L, 49),
+    "unknown-text-align"          -> ProtocolError.UnknownCode(CodeKind.TextAlign, 3L, 43),
     "image-length-too-large"      -> ProtocolError.LengthTooLarge(3L, 2, 28),
   )
+
+  /** Each kind of paint and each kind of step. */
+  private lazy val drawing: List[Paint] = {
+    val red = Color.rgb(0xff0000)
+    List(
+      Paint.Rectangle(
+        position(1f, 2f),
+        Pixels(3f),
+        Pixels(4f),
+        Pixels(0.5f),
+        Some(red),
+        Some(PaintBorder(Pixels(1.5f), Color.rgba(0x0000ff80))),
+      ),
+      Paint.Rectangle(position(-1f, 0f), Pixels(0f), Pixels(0f), Pixels(0f), None, None),
+      Paint.Fill(
+        Path(
+          Vector(
+            PathStep.MoveTo(position(1f, 2f)),
+            PathStep.LineTo(position(3f, 4f)),
+            PathStep.CurveTo(position(5f, 6f), position(7f, 8f)),
+            PathStep.CubicTo(position(9f, 10f), position(11f, 12f), position(13f, 14f)),
+            PathStep.Close,
+          )
+        ),
+        red,
+      ),
+      Paint.Stroke(
+        Path(
+          Vector(
+            PathStep.ArcTo(position(1f, 2f), Pixels(3f), ArcSize.Small, ArcDirection.Clockwise),
+            PathStep.ArcTo(position(1f, 2f), Pixels(3f), ArcSize.Large, ArcDirection.Counterclockwise),
+          )
+        ),
+        Pixels(2f),
+        red,
+      ),
+      Paint.Text("3개", position(1f, 2f), TextAlign.Center, Some(rem(1.5f)), Some(red)),
+      Paint.Text("", position(0f, 0f), TextAlign.Start, None, None),
+      Paint.Text("end", position(0f, 0f), TextAlign.End, None, None),
+    )
+  }
 
   private lazy val brokenEventCases: List[(String, ProtocolError)] = List(
     "magic-of-commands"        -> ProtocolError.WrongMagic(0x43533447L),

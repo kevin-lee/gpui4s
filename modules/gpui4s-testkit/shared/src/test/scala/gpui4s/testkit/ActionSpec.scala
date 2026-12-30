@@ -72,7 +72,7 @@ object ActionSpec extends Properties {
         virtualList(Vector(7), 20.px)(identity)(n => div.onAction(Action("row"), n * 1000)),
       )
     }
-    app.backend.needAllRows()
+    app.backend.drawFrame()
     val seen = List(Save, Open, Action("memo"), Action("row")).map { action =>
       app.nodeOf(action).foreach(app.call(_, action))
       app.texts.headOption
@@ -165,7 +165,7 @@ object ActionSpec extends Properties {
       }
       def actions(shape: TreeShape): List[List[Action]] = shape.nodes.map(_.actions)
       def agrees(model: Int): Result                    = {
-        app.backend.needAllRows()
+        app.backend.drawFrame()
         val expected = TreeShape.ofView(div(button("next").onClick(1), if (model === 0) first else second))
         app.backend.shape(WindowId(1L)).map(actions) ==== actions(expected).some
       }

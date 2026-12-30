@@ -1,3 +1,4 @@
+use super::drawing::{MIN_PAINT_SIZE, Paint};
 use super::error::{CodeKind, ProtocolError};
 use super::event::Modifiers;
 use super::image::{ImageSource, ImageStyle};
@@ -25,6 +26,8 @@ coded_enum! {
         TextField = 4,
         /// A container that scrolls and has only the rows near its view.
         VirtualList = 5,
+        /// It shows the drawing that Scala makes for its size.
+        Canvas = 6,
     }
 }
 
@@ -323,6 +326,11 @@ pub enum Command {
         id: NodeId,
         animation: Option<Animation>,
     },
+    /// Replaces what a canvas shows.
+    SetDrawing {
+        id: NodeId,
+        paints: Vec<Paint>,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -401,6 +409,7 @@ pub(super) mod code {
     pub const WRITE_CLIPBOARD: u16 = 0x0050;
     pub const READ_CLIPBOARD: u16 = 0x0051;
     pub const SET_KEY_BINDINGS: u16 = 0x0060;
+    pub const SET_DRAWING: u16 = 0x0070;
 }
 
 impl Command {
@@ -494,6 +503,10 @@ impl Command {
             code::SET_ANIMATION => Command::SetAnimation {
                 id: NodeId::read(reader)?,
                 animation: Read::read(reader)?,
+            },
+            code::SET_DRAWING => Command::SetDrawing {
+                id: NodeId::read(reader)?,
+                paints: reader.list(MIN_PAINT_SIZE)?,
             },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,

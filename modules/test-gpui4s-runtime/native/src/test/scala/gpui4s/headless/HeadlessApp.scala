@@ -63,7 +63,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
   def childOf(node: NodeId, index: Int): Option[NodeId] = backend.referenceTree.nodes.get(node).flatMap {
     case ReferenceNode.Div(_, _, _, children) => children.lift(index)
     case ReferenceNode.VirtualList(_, _, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
-         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _) =>
       none
   }
 
@@ -110,7 +110,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
   def rowNodes(list: NodeId): List[NodeId] = backend.referenceTree.nodes.get(list).toList.flatMap {
     case ReferenceNode.VirtualList(_, _, _, children, _) => children.toList
     case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
-         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _) =>
       List.empty
   }
 
@@ -181,7 +181,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
           case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => go(children.toList ::: rest)
           case Some(
                  ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-                 ReferenceNode.TextField(_, _, _, _, _)
+                 ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _)
                ) | None =>
             go(rest)
         }

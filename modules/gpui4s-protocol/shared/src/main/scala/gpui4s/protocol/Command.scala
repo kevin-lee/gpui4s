@@ -11,6 +11,7 @@ import gpui4s.core.{
   ImageStyle,
   KeyBinding,
   Layer,
+  Paint,
   Transition,
   WindowOptions
 }
@@ -31,6 +32,9 @@ enum NodeKind derives Eq, Show {
 
   /** A container that scrolls and has only the rows near its view. */
   case VirtualList
+
+  /** It shows the drawing that Scala makes for its size. */
+  case Canvas
 }
 
 /** Why Scala gives a text to a text field. */
@@ -124,6 +128,9 @@ enum Command derives Eq, Show {
 
   /** Starts an animation, or takes it away. The same animation again changes nothing. */
   case SetAnimation(id: NodeId, animation: Option[AnimationProperties])
+
+  /** Replaces what a canvas shows. */
+  case SetDrawing(id: NodeId, paints: List[Paint])
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)

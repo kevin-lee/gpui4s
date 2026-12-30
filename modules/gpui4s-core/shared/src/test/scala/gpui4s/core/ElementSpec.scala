@@ -28,6 +28,8 @@ object ElementSpec extends Properties {
     example("memo keeps the dependency and does not call render", testMemo),
     example("2 calls of memo have 2 places, and 1 call has 1 place", testMemoSite),
     example("a generic function with memo needs a MemoSite", testGenericMemo),
+    example("the functions for a drawing give the numbers of the app", testPaint),
+    example("a number of a drawing that is not finite counts as 0", testFinite),
     example("a virtual list calls its functions only for the rows that the runtime wants", testVirtualList),
   )
 
@@ -63,6 +65,12 @@ object ElementSpec extends Properties {
       keys: List[Key],
       rows: List[Observed],
     )
+    case Canvas(
+      styles: StateStyles,
+      results: List[List[Option[Option[Int]]]],
+      focus: FocusOptions,
+      drawing: List[Paint],
+    )
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
@@ -95,6 +103,9 @@ object ElementSpec extends Properties {
           indexes.map(rows.keyAt),
           indexes.map(index => go(rows.elementAt(index), toMsg)),
         )
+      case Element.Canvas(styles, handlers, focus, draw) =>
+        val results = events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg))))
+        Observed.Canvas(styles, results, focus, draw(CanvasSize(30f, 20f)))
       case Element.Mapped(inner, f) => go(inner, f.andThen(toMsg))
       case Element.Keyed(_, inner) => go(inner, toMsg)
       case Element.Memo(_, dependency, _, render) => go(render(dependency), toMsg)
@@ -120,6 +131,58 @@ object ElementSpec extends Properties {
         field.handlers.textChanged.map(_("abc")) ==== Some(Some(3)),
         Result.assert(!Handlers.none.copy(textChanged = field.handlers.textChanged).isEmpty),
         none.handlers.textChanged.map(_("abc")) ==== Some(None),
+      )
+    )
+  }
+
+  private val red: Color = Color.rgb(0xff0000)
+
+  private def at(x: Int, y: Int): Position = Position(x.px, y.px)
+
+  def testPaint: Result = {
+    val path = Path
+      .from(1f, 2f)
+      .lineTo(3f, 4f)
+      .curveTo(5f, 6f, 7f, 8f)
+      .cubicTo(1f, 2f, 3f, 4f, 5f, 6f)
+      .arcTo(9f, 8f, 7f, ArcSize.Large, ArcDirection.Counterclockwise)
+      .moveTo(0f, 0f)
+      .close
+    Result.all(
+      List(
+        path.steps.toList ==== List(
+          PathStep.MoveTo(at(1, 2)),
+          PathStep.LineTo(at(3, 4)),
+          PathStep.CurveTo(at(5, 6), at(7, 8)),
+          PathStep.CubicTo(at(1, 2), at(3, 4), at(5, 6)),
+          PathStep.ArcTo(at(9, 8), 7.px, ArcSize.Large, ArcDirection.Counterclockwise),
+          PathStep.MoveTo(at(0, 0)),
+          PathStep.Close,
+        ),
+        Path.line(1f, 2f, 3f, 4f) ==== Path.from(1f, 2f).lineTo(3f, 4f),
+        Path.circle(10f, 10f, 5f).steps.collect { case PathStep.ArcTo(end, radius, _, _) => (end, radius) }.toList ====
+          List((at(15, 10), 5.px), (at(5, 10), 5.px)),
+        Paint.rect(1f, 2f, 3f, 4f).bg(red).rounded(5f).border(6f, red) ====
+          Paint.Rectangle(at(1, 2), 3.px, 4.px, 5.px, Some(red), Some(PaintBorder(6.px, red))),
+        Paint.fill(path, red) ==== Paint.Fill(path, red),
+        Paint.stroke(path, 2f, red) ==== Paint.Stroke(path, 2.px, red),
+        Paint.text("a", 1f, 2f) ==== Paint.Text("a", at(1, 2), TextAlign.Start, None, None),
+        Paint.text("a", 1f, 2f).center.textSize(2.rems).textColor(red) ====
+          Paint.Text("a", at(1, 2), TextAlign.Center, Some(AbsoluteLength.InRems(2.rems)), Some(red)),
+        Paint.text("a", 1f, 2f).end.align ==== TextAlign.End,
+      )
+    )
+  }
+
+  def testFinite: Result = {
+    val zero = 0.px
+    Result.all(
+      List(Float.NaN, Float.PositiveInfinity, Float.NegativeInfinity).map { number =>
+        Paint.rect(number, number, number, number).rounded(number) ====
+          Paint.Rectangle(Position(zero, zero), zero, zero, zero, None, None)
+      } ::: List(
+        Paint.rect(-1f, -2f, -3f, -4f) ==== Paint.Rectangle(at(-1, -2), zero, zero, zero, None, None),
+        Paint.stroke(Path.from(0f, 0f), -1f, red) ==== Paint.Stroke(Path.from(0f, 0f), zero, red),
       )
     )
   }
@@ -244,7 +307,7 @@ object ElementSpec extends Properties {
             )
           case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
                Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
-               Element.VirtualList(_, _, _, _, _) =>
+               Element.VirtualList(_, _, _, _, _) | Element.Canvas(_, _, _, _) =>
             Result.failure
         }
       val isLeftDown = events.mouseDown.button === MouseButton.Left
@@ -290,7 +353,7 @@ object ElementSpec extends Properties {
         case before @ Element.Div(_, _, _, _) => change(before).focusOptions.some
         case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
              Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
-             Element.VirtualList(_, _, _, _, _) =>
+             Element.VirtualList(_, _, _, _, _) | Element.Canvas(_, _, _, _) =>
           none
       }
       val before                                                                      = changed(identity)
@@ -386,7 +449,7 @@ object ElementSpec extends Properties {
     case Element.Keyed(key, _) => key.some
     case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) |
          Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
-         Element.VirtualList(_, _, _, _, _) =>
+         Element.VirtualList(_, _, _, _, _) | Element.Canvas(_, _, _, _) =>
       none
   }
 
@@ -410,7 +473,7 @@ object ElementSpec extends Properties {
     case Element.Memo(site, _, _, _) => site.some
     case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) |
          Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
-         Element.VirtualList(_, _, _, _, _) =>
+         Element.VirtualList(_, _, _, _, _) | Element.Canvas(_, _, _, _) =>
       none
   }
 

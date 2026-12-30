@@ -48,7 +48,7 @@ private[protocol] object StyleCodec {
     writer.f32(position.y.value)
   }
 
-  private def writeColor(writer: ByteWriter, color: Color): Unit = {
+  def writeColor(writer: ByteWriter, color: Color): Unit = {
     writer.u8(color.red.value)
     writer.u8(color.green.value)
     writer.u8(color.blue.value)
@@ -235,7 +235,7 @@ private[protocol] object StyleCodec {
   /** `unsafeFrom` does not throw here, because each byte is a number from 0 to 255. */
   private val channel: Decoder[ColorChannel] = Decoder.u8.map(ColorChannel.unsafeFrom)
 
-  private val color: Decoder[Color] =
+  val color: Decoder[Color] =
     for {
       red   <- channel
       green <- channel

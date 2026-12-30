@@ -177,6 +177,10 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                     id: node(6),
                     kind: NodeKind::VirtualList,
                 },
+                Command::CreateNode {
+                    id: node(7),
+                    kind: NodeKind::Canvas,
+                },
             ],
         ),
         ("remove-node", vec![Command::RemoveNode { id: node(3) }]),
@@ -552,6 +556,19 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                 .collect(),
         ),
         (
+            "set-drawing",
+            vec![
+                Command::SetDrawing {
+                    id: node(7),
+                    paints: drawing(),
+                },
+                Command::SetDrawing {
+                    id: node(7),
+                    paints: Vec::new(),
+                },
+            ],
+        ),
+        (
             "set-key-bindings",
             vec![
                 Command::SetKeyBindings {
@@ -894,6 +911,14 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
         ),
         ("dismissed", vec![Event::Dismissed { node: node(1) }]),
         (
+            "canvas-resized",
+            vec![Event::CanvasResized {
+                node: node(1),
+                width: pixels(320.5),
+                height: pixels(0.0),
+            }],
+        ),
+        (
             "clipboard-read",
             [
                 ClipboardResult::NoText,
@@ -1011,6 +1036,86 @@ fn unit_and_number(property: u8, unit: u8, value: f32) -> Vec<u8> {
     bytes
 }
 
+/// Each kind of paint and each kind of step.
+fn drawing() -> Vec<Paint> {
+    let at = |x, y| Position {
+        x: pixels(x),
+        y: pixels(y),
+    };
+    let red = color(255, 0, 0, 255);
+    vec![
+        Paint::Rectangle {
+            origin: at(1.0, 2.0),
+            width: pixels(3.0),
+            height: pixels(4.0),
+            radius: pixels(0.5),
+            background: Some(red),
+            border: Some(Border {
+                width: pixels(1.5),
+                color: color(0, 0, 255, 128),
+            }),
+        },
+        Paint::Rectangle {
+            origin: at(-1.0, 0.0),
+            width: pixels(0.0),
+            height: pixels(0.0),
+            radius: pixels(0.0),
+            background: None,
+            border: None,
+        },
+        Paint::Fill {
+            path: vec![
+                PathStep::MoveTo(at(1.0, 2.0)),
+                PathStep::LineTo(at(3.0, 4.0)),
+                PathStep::CurveTo {
+                    end: at(5.0, 6.0),
+                    control: at(7.0, 8.0),
+                },
+                PathStep::CubicTo {
+                    end: at(9.0, 10.0),
+                    first_control: at(11.0, 12.0),
+                    second_control: at(13.0, 14.0),
+                },
+                PathStep::Close,
+            ],
+            color: red,
+        },
+        Paint::Stroke {
+            path: (ArcSize::ALL.iter().zip(ArcDirection::ALL))
+                .map(|(&size, &direction)| PathStep::ArcTo {
+                    end: at(1.0, 2.0),
+                    radius: pixels(3.0),
+                    size,
+                    direction,
+                })
+                .collect(),
+            width: pixels(2.0),
+            color: red,
+        },
+        Paint::Text {
+            content: "3개".to_owned(),
+            position: at(1.0, 2.0),
+            align: TextAlign::Center,
+            size: Some(abs_rem(1.5)),
+            color: Some(red),
+        },
+        Paint::Text {
+            content: String::new(),
+            position: at(0.0, 0.0),
+            align: TextAlign::Start,
+            size: None,
+            color: None,
+        },
+        Paint::Text {
+            content: "end".to_owned(),
+            position: at(0.0, 0.0),
+            align: TextAlign::End,
+            size: None,
+            color: None,
+        },
+    ]
+}
+
 fn unknown_code(kind: CodeKind, code: u32, position: usize) -> ProtocolError {
     ProtocolError::UnknownCode {
         kind,
@@ -1115,8 +1220,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-node-kind",
-            one(COMMANDS, 0x01, &[&ID, &[6]]),
-            unknown_code(CodeKind::NodeKind, 6, 26),
+            one(COMMANDS, 0x01, &[&ID, &[7]]),
+            unknown_code(CodeKind::NodeKind, 7, 26),
         ),
         (
             "unknown-style-state",
@@ -1341,6 +1446,70 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "unknown-repeat",
             one(COMMANDS, 0x1e, &[&ID, &[1], &[0; 8], &[0; 4], &[0, 3]]),
             unknown_code(CodeKind::Repeat, 3, 40),
+        ),
+        (
+            "unknown-paint",
+            one(COMMANDS, 0x70, &[&ID, &[1, 0, 0, 0], &[4], &[0; 8]]),
+            unknown_code(CodeKind::Paint, 4, 30),
+        ),
+        (
+            "paint-count-too-large",
+            one(COMMANDS, 0x70, &[&ID, &[1, 0, 0, 0], &[1], &[0; 7]]),
+            too_large(1, 8, 26),
+        ),
+        (
+            "unknown-path-step",
+            one(
+                COMMANDS,
+                0x70,
+                &[&ID, &[1, 0, 0, 0], &[1], &[1, 0, 0, 0], &[6], &[0; 4]],
+            ),
+            unknown_code(CodeKind::PathStep, 6, 35),
+        ),
+        (
+            "unknown-arc-size",
+            one(
+                COMMANDS,
+                0x70,
+                &[
+                    &ID,
+                    &[1, 0, 0, 0],
+                    &[1],
+                    &[1, 0, 0, 0],
+                    &[4],
+                    &[0; 12],
+                    &[2, 0],
+                    &[0; 4],
+                ],
+            ),
+            unknown_code(CodeKind::ArcSize, 2, 48),
+        ),
+        (
+            "unknown-arc-direction",
+            one(
+                COMMANDS,
+                0x70,
+                &[
+                    &ID,
+                    &[1, 0, 0, 0],
+                    &[1],
+                    &[1, 0, 0, 0],
+                    &[4],
+                    &[0; 12],
+                    &[1, 2],
+                    &[0; 4],
+                ],
+            ),
+            unknown_code(CodeKind::ArcDirection, 2, 49),
+        ),
+        (
+            "unknown-text-align",
+            one(
+                COMMANDS,
+                0x70,
+                &[&ID, &[1, 0, 0, 0], &[3], &[0; 4], &[0; 8], &[3, 0, 0]],
+            ),
+            unknown_code(CodeKind::TextAlign, 3, 43),
         ),
         (
             "image-length-too-large",

@@ -251,6 +251,11 @@ object CommandCodec {
         payload.u64(id.value)
         MotionCodec.writeAnimation(payload, animation)
       }
+    case Command.SetDrawing(id, paints) =>
+      writer.message(CommandCode.SetDrawing.code) { payload =>
+        payload.u64(id.value)
+        payload.list(paints)(DrawingCodec.write(payload, _))
+      }
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -404,6 +409,11 @@ object CommandCodec {
         id        <- nodeId
         animation <- MotionCodec.animation
       } yield Command.SetAnimation(id, animation)
+    case CommandCode.SetDrawing =>
+      for {
+        id     <- nodeId
+        paints <- Decoder.list(DrawingCodec.MinPaintSize)(DrawingCodec.decoder)
+      } yield Command.SetDrawing(id, paints)
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId

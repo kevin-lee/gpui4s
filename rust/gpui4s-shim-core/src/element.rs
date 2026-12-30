@@ -8,6 +8,7 @@ use gpui::{
     canvas, div, img,
 };
 
+use crate::drawing::{Drawing, drawing_element};
 use crate::handles::{Handles, Scroller, scroll_into_view};
 use crate::images::{ImageLoader, ImageRequest, paint_svg};
 use crate::layers::{LayerElement, MAX_LAYERS, Measured, TooltipView};
@@ -21,7 +22,8 @@ use crate::protocol::{
 };
 use crate::text_field::{self, FieldHost, FieldLine};
 use crate::tree::{
-    DivNode, Frame, ImgNode, ListNode, Node, RetainedTree, StyleTable, SvgNode, TextFieldNode,
+    CanvasNode, DivNode, Frame, ImgNode, ListNode, Node, RetainedTree, StyleTable, SvgNode,
+    TextFieldNode,
 };
 use std::ops::Range;
 
@@ -61,6 +63,10 @@ pub(crate) trait EventSink: FieldHost {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<(usize, AnyElement)>;
+
+    /// What a canvas shows. It asks Scala when the size is not the one of the last request. GPUI calls it
+    /// during the draw.
+    fn drawing(&self, id: NodeId, size: Size<gpui::Pixels>, cx: &mut App) -> Drawing;
 
     /// Runs a function with what the window keeps for its nodes. `None` means that the window is gone.
     fn with_handles<A>(
@@ -266,6 +272,7 @@ impl<S: EventSink> Builder<'_, S> {
             Node::Svg(node) => Some(self.svg(id, node)),
             Node::TextField(node) => Some(self.text_field(id, node)),
             Node::VirtualList(node) => Some(self.virtual_list(id, node, level)),
+            Node::Canvas(node) => Some(self.canvas(id, node)),
             Node::Div(node) => Some(self.div(id, node, level, layer, false)),
         }
     }
@@ -484,6 +491,19 @@ impl<S: EventSink> Builder<'_, S> {
         );
         let element = element
             .children(shape)
+            .children(self.reveal_element(id, &node.frame));
+        self.finish(element, id, &node.frame, node.frame.has_state)
+    }
+
+    /// A canvas has no size of its own, so the app must give one.
+    fn canvas(&mut self, id: NodeId, node: &CanvasNode) -> Built {
+        let mut element = div();
+        refine(
+            element.style(),
+            &self.handles.motions.style(id, &node.frame),
+        );
+        let element = element
+            .child(drawing_element(self.sink.clone(), id))
             .children(self.reveal_element(id, &node.frame));
         self.finish(element, id, &node.frame, node.frame.has_state)
     }
@@ -778,7 +798,7 @@ pub(crate) fn debug_selector(id: NodeId) -> String {
 }
 
 /// GPUI gives finite numbers. If it did not, the number would be 0.
-fn pixels(value: gpui::Pixels) -> Pixels {
+pub(crate) fn pixels(value: gpui::Pixels) -> Pixels {
     Pixels::new(f32::from(value))
         .or_else(|| Pixels::new(0.0))
         .expect("0 is a finite number")
@@ -994,7 +1014,7 @@ fn length(value: Length) -> gpui::Length {
     }
 }
 
-fn color(value: Color) -> gpui::Rgba {
+pub(crate) fn color(value: Color) -> gpui::Rgba {
     gpui::rgba(u32::from_be_bytes([
         value.red,
         value.green,

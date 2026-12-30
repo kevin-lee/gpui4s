@@ -258,6 +258,12 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 animation.write(payload);
             });
         }
+        Command::SetDrawing { id, paints } => {
+            writer.message(command_code::SET_DRAWING, |payload| {
+                id.write(payload);
+                payload.list(paints);
+            });
+        }
         Command::OpenWindow {
             id,
             options,
@@ -486,6 +492,11 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         },
         event_code::DISMISSED => Event::Dismissed {
             node: NodeId::read(reader)?,
+        },
+        event_code::CANVAS_RESIZED => Event::CanvasResized {
+            node: NodeId::read(reader)?,
+            width: Pixels::read(reader)?,
+            height: Pixels::read(reader)?,
         },
         event_code::WINDOW_OPENED => Event::WindowOpened {
             id: WindowId::read(reader)?,

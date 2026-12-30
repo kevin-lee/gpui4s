@@ -3,7 +3,7 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{ClipboardError, CloseQuestion}
+import gpui4s.core.{CanvasSize, ClipboardError, CloseQuestion, Paint, Pixels}
 import gpui4s.protocol.*
 import gpui4s.runtime.{Backend, BackendError}
 
@@ -165,6 +165,29 @@ final class ReferenceBackend private (
     }
   }
 
+  /** Gives a canvas a size, and asks for its drawing, as the shim does while it draws. */
+  def resizeCanvas(canvas: NodeId, size: CanvasSize): Unit = {
+    val request = Event.CanvasResized(canvas, Pixels.unsafeFrom(size.width), Pixels.unsafeFrom(size.height))
+    val _       = state.updateAndGet(current => current.copy(sized = current.sized + canvas))
+    state.get.callbacks.foreach(_.onRequest(EventCodec.encode(List(request))))
+  }
+
+  /** Does what the shim does for the first frame of a very large window: it asks for all rows of the virtual lists, and
+    * for the drawing of each canvas that had no size. Each one then has [[TreeShape.DefaultCanvasSize]].
+    */
+  def drawFrame(): Unit = {
+    needAllRows()
+    canvases.filterNot(state.get.sized.contains).foreach(resizeCanvas(_, TreeShape.DefaultCanvasSize))
+  }
+
+  /** The canvases of the tree. */
+  def canvases: List[NodeId] =
+    tree.nodes.collect { case (id, ReferenceNode.Canvas(_, _, _, _)) => id }.toList.sortBy(_.value)
+
+  /** What a canvas shows. */
+  def drawing(canvas: NodeId): List[Paint] =
+    tree.nodes.get(canvas).toList.collect { case ReferenceNode.Canvas(_, _, _, drawing) => drawing }.flatten
+
   /** The virtual lists of the tree. */
   def lists: List[NodeId] = tree
     .nodes
@@ -176,7 +199,7 @@ final class ReferenceBackend private (
   def rows(list: NodeId): List[(Int, NodeId)] = tree.nodes.get(list).toList.flatMap {
     case ReferenceNode.VirtualList(_, _, _, children, rows) => rows.indexes.map(_.value).zip(children)
     case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
-         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _) =>
       List.empty
   }
 
@@ -206,6 +229,7 @@ object ReferenceBackend {
     focused: List[NodeId],
     fields: Map[NodeId, (TextRevision, String)],
     clipboard: Clipboard,
+    sized: Set[NodeId],
   )
 
   /** @param requests the questions that wait for an answer */
@@ -248,7 +272,7 @@ object ReferenceBackend {
   def create(): ReferenceBackend =
     new ReferenceBackend(
       new AtomicReference(
-        State(ReferenceTree.empty, none, 0, none, List.empty, Map.empty, Clipboard(none, List.empty))
+        State(ReferenceTree.empty, none, 0, none, List.empty, Map.empty, Clipboard(none, List.empty), Set.empty)
       ),
       new AtomicReference(Promise[Unit]()),
     )

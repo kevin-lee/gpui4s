@@ -39,6 +39,7 @@ private[protocol] object CodeTable {
       case NodeKind.Svg => 3
       case NodeKind.TextField => 4
       case NodeKind.VirtualList => 5
+      case NodeKind.Canvas => 6
     },
   )
 
@@ -190,6 +191,34 @@ private[protocol] object CodeTable {
       case Repeat.Once => 0
       case Repeat.Loop => 1
       case Repeat.Alternate => 2
+    },
+  )
+
+  val textAlign: CodeTable[TextAlign] = CodeTable(
+    CodeKind.TextAlign,
+    TextAlign.values.toList,
+    {
+      case TextAlign.Start => 0
+      case TextAlign.Center => 1
+      case TextAlign.End => 2
+    },
+  )
+
+  val arcSize: CodeTable[ArcSize] = CodeTable(
+    CodeKind.ArcSize,
+    ArcSize.values.toList,
+    {
+      case ArcSize.Small => 0
+      case ArcSize.Large => 1
+    },
+  )
+
+  val arcDirection: CodeTable[ArcDirection] = CodeTable(
+    CodeKind.ArcDirection,
+    ArcDirection.values.toList,
+    {
+      case ArcDirection.Clockwise => 0
+      case ArcDirection.Counterclockwise => 1
     },
   )
 

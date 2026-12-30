@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use crate::drawing::Drawing;
 use crate::protocol::{
     AbsoluteLength, Animation, ChildIndex, CloseQuestion, Command, EventKind, Focusability,
     ImageFormat, ImageId, ImageSource, ImageStyle, KeyBinding, Layer, Listeners, NodeId, NodeKind,
@@ -374,6 +375,13 @@ pub struct ListNode {
     pub rows: Rows,
 }
 
+/// An element with a drawing.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CanvasNode {
+    pub frame: Frame,
+    pub drawing: Drawing,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Div(DivNode),
@@ -382,6 +390,7 @@ pub enum Node {
     Svg(SvgNode),
     TextField(TextFieldNode),
     VirtualList(ListNode),
+    Canvas(CanvasNode),
 }
 
 impl Node {
@@ -399,6 +408,7 @@ impl Node {
             }),
             NodeKind::Svg => Node::Svg(SvgNode::default()),
             NodeKind::TextField => Node::TextField(TextFieldNode::default()),
+            NodeKind::Canvas => Node::Canvas(CanvasNode::default()),
             NodeKind::VirtualList => Node::VirtualList(ListNode {
                 frame: Frame {
                     has_state: true,
@@ -418,6 +428,7 @@ impl Node {
             Node::Svg(svg) => Some(&svg.frame),
             Node::TextField(field) => Some(&field.frame),
             Node::VirtualList(list) => Some(&list.frame),
+            Node::Canvas(canvas) => Some(&canvas.frame),
             Node::Text(_) => None,
         }
     }
@@ -429,6 +440,7 @@ impl Node {
             Node::Svg(svg) => Some(&mut svg.frame),
             Node::TextField(field) => Some(&mut field.frame),
             Node::VirtualList(list) => Some(&mut list.frame),
+            Node::Canvas(canvas) => Some(&mut canvas.frame),
             Node::Text(_) => None,
         }
     }
@@ -437,7 +449,9 @@ impl Node {
         match self {
             Node::Div(div) => &div.children,
             Node::VirtualList(list) => &list.children,
-            Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => &[],
+            Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) | Node::Canvas(_) => {
+                &[]
+            }
         }
     }
 }
@@ -737,7 +751,8 @@ impl RetainedTree {
                     | Node::Img(_)
                     | Node::Svg(_)
                     | Node::TextField(_)
-                    | Node::VirtualList(_) => {
+                    | Node::VirtualList(_)
+                    | Node::Canvas(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Text,
@@ -794,7 +809,11 @@ impl RetainedTree {
                 let needs_svg = match self.existing(id)? {
                     Node::Img(_) => false,
                     Node::Svg(_) => true,
-                    Node::Div(_) | Node::Text(_) | Node::TextField(_) | Node::VirtualList(_) => {
+                    Node::Div(_)
+                    | Node::Text(_)
+                    | Node::TextField(_)
+                    | Node::VirtualList(_)
+                    | Node::Canvas(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Img,
@@ -817,7 +836,11 @@ impl RetainedTree {
                     Some(Node::Img(img)) => img.image = Some(image),
                     Some(Node::Svg(svg)) => svg.image = Some(image),
                     Some(
-                        Node::Div(_) | Node::Text(_) | Node::TextField(_) | Node::VirtualList(_),
+                        Node::Div(_)
+                        | Node::Text(_)
+                        | Node::TextField(_)
+                        | Node::VirtualList(_)
+                        | Node::Canvas(_),
                     )
                     | None => (),
                 }
@@ -830,7 +853,8 @@ impl RetainedTree {
                     | Node::Text(_)
                     | Node::Svg(_)
                     | Node::TextField(_)
-                    | Node::VirtualList(_) => {
+                    | Node::VirtualList(_)
+                    | Node::Canvas(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Img,
@@ -925,6 +949,19 @@ impl RetainedTree {
             }
             Command::SetAnimation { id, animation } => {
                 self.frame_mut(id, saved)?.animation = animation;
+                changes.redraw = true;
+            }
+            Command::SetDrawing { id, paints } => {
+                if !matches!(self.existing(id)?, Node::Canvas(_)) {
+                    return Err(TreeError::WrongKind {
+                        id,
+                        expected: NodeKind::Canvas,
+                    });
+                }
+                self.save_node(id, saved);
+                if let Some(Node::Canvas(canvas)) = self.nodes.get_mut(&id) {
+                    canvas.drawing = paints.into();
+                }
                 changes.redraw = true;
             }
             Command::SetKeyBindings { bindings } => self.key_bindings = bindings,
@@ -1047,7 +1084,7 @@ impl RetainedTree {
         match self.existing(id)? {
             Node::Div(div) => Ok(&div.children),
             Node::VirtualList(list) => Ok(&list.children),
-            Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => {
+            Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) | Node::Canvas(_) => {
                 Err(TreeError::WrongKind {
                     id,
                     expected: NodeKind::Div,
@@ -1067,21 +1104,25 @@ impl RetainedTree {
                 list.rows.indexes.clear();
                 Ok(&mut list.children)
             }
-            Some(Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_)) | None => {
-                Err(TreeError::UnknownNode { id })
-            }
+            Some(
+                Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) | Node::Canvas(_),
+            )
+            | None => Err(TreeError::UnknownNode { id }),
         }
     }
 
     fn list(&self, id: NodeId) -> Result<&ListNode> {
         match self.existing(id)? {
             Node::VirtualList(list) => Ok(list),
-            Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => {
-                Err(TreeError::WrongKind {
-                    id,
-                    expected: NodeKind::VirtualList,
-                })
-            }
+            Node::Div(_)
+            | Node::Text(_)
+            | Node::Img(_)
+            | Node::Svg(_)
+            | Node::TextField(_)
+            | Node::Canvas(_) => Err(TreeError::WrongKind {
+                id,
+                expected: NodeKind::VirtualList,
+            }),
         }
     }
 
@@ -1098,7 +1139,12 @@ impl RetainedTree {
         match self.nodes.get_mut(&id) {
             Some(Node::TextField(field)) => Ok(field),
             Some(
-                Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::VirtualList(_),
+                Node::Div(_)
+                | Node::Text(_)
+                | Node::Img(_)
+                | Node::Svg(_)
+                | Node::VirtualList(_)
+                | Node::Canvas(_),
             )
             | None => Err(wrong_kind),
         }
@@ -1129,7 +1175,7 @@ impl RetainedTree {
     /// They do not show [`Frame::tracks_clicks`] and [`Frame::has_state`], and an image of a node
     /// that is gone. A node has a command for the style of a state, except for the base, only when
     /// that style has a property. It has a command for the focusability only when it can have the
-    /// focus, one for its actions only when it handles some, one for its layer only when it is not in the
+    /// focus, one for its actions only when it handles some, one for its drawing only when that is not empty, one for its layer only when it is not in the
     /// layout, one for its transition and one for its animation only when it has them, and one for the style of its image only when that is not the default.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
@@ -1171,7 +1217,12 @@ impl RetainedTree {
                     indexes,
                 })
             }
-            Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => None,
+            Node::Div(_)
+            | Node::Text(_)
+            | Node::Img(_)
+            | Node::Svg(_)
+            | Node::TextField(_)
+            | Node::Canvas(_) => None,
         });
         let windows = windows
             .into_iter()
@@ -1210,6 +1261,11 @@ impl RetainedTree {
         let (kind, content) = match node {
             Node::Div(_) => (NodeKind::Div, Vec::new()),
             Node::VirtualList(_) => (NodeKind::VirtualList, Vec::new()),
+            Node::Canvas(canvas) => {
+                let paints = canvas.drawing.to_vec();
+                let content = (!paints.is_empty()).then_some(Command::SetDrawing { id, paints });
+                (NodeKind::Canvas, content.into_iter().collect())
+            }
             Node::Text(text) => {
                 let text = text.clone();
                 (NodeKind::Text, vec![Command::SetText { id, text }])

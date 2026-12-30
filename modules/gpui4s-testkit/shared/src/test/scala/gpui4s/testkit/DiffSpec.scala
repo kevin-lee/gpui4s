@@ -66,15 +66,23 @@ object DiffSpec extends Properties {
       Both(rendering.tree, reference.flatMap(_.applyAll(rendering.commands)), rendering.commands, rendering.errors).fill
     }
 
-    /** Gives each virtual list all its rows, as a backend with a large window does. A row can have a list too. */
+    /** Gives each virtual list all its rows, and each canvas a size, as a backend with a large window does. A row can have
+      * a list too.
+      */
     @tailrec
     def fill: Both = {
-      val short = rendered.lists.entries.collectFirst {
+      val short  = rendered.lists.entries.collectFirst {
         case (id, entry) if entry.rows.length =!= entry.source.count => (id, entry.source.count)
       }
-      short.flatMap {
-        case (id, count) => RenderedTree.showRows(rendered, id, Lists.RowRange(0, count), Set.empty)
-      } match {
+      val noSize = rendered.canvases.entries.collectFirst { case (id, Canvases.Entry(_, None, _)) => id }
+      short
+        .flatMap {
+          case (id, count) => RenderedTree.showRows(rendered, id, Lists.RowRange(0, count), Set.empty)
+        }
+        .orElse(noSize.flatMap { id =>
+          val sized = rendered.canvases.resized(id, TreeShape.DefaultCanvasSize)
+          RenderedTree.showDrawing(rendered.copy(canvases = sized), id)
+        }) match {
         case Some(rendering) =>
           Both(
             rendering.tree,
@@ -98,7 +106,7 @@ object DiffSpec extends Properties {
             case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => go(children.toList ::: rest, id :: done)
             case Some(
                    ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-                   ReferenceNode.TextField(_, _, _, _, _)
+                   ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _)
                  ) | None =>
               go(rest, id :: done)
           }
@@ -111,7 +119,7 @@ object DiffSpec extends Properties {
       case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => children.toList
       case Some(
              ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-             ReferenceNode.TextField(_, _, _, _, _)
+             ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.Canvas(_, _, _, _)
            ) | None =>
         List.empty
     }
@@ -159,6 +167,8 @@ object DiffSpec extends Properties {
       case Waiting.Of(Element.Svg(_, handlers, _, _), toMsg) :: rest =>
         go(rest, CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg))).some :: done)
       case Waiting.Of(Element.TextField(_, handlers, _, _, _), toMsg) :: rest =>
+        go(rest, CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg))).some :: done)
+      case Waiting.Of(Element.Canvas(_, handlers, _, _), toMsg) :: rest =>
         go(rest, CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg))).some :: done)
       case Waiting.Of(Element.VirtualList(_, handlers, _, _, rows), toMsg) :: rest =>
         val results = CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg)))

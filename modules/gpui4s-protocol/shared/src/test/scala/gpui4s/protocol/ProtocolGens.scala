@@ -143,6 +143,10 @@ object ProtocolGens {
         id        <- genNodeId
         animation <- genAnimationProperties.option
       } yield Command.SetAnimation(id, animation),
+      for {
+        id     <- genNodeId
+        paints <- Gen.list(genPaint, Range.linear(0, 5))
+      } yield Command.SetDrawing(id, paints),
       Gen.list(genKeyBinding, Range.linear(0, 5)).map(Command.SetKeyBindings(_)),
       for {
         id           <- genNodeId
@@ -259,6 +263,11 @@ object ProtocolGens {
         count <- genRowCount
         keep  <- Gen.list(genNodeId, Range.linear(0, 5))
       } yield Event.RowsNeeded(node, first, count, keep),
+      for {
+        node   <- genNodeId
+        width  <- genPixels
+        height <- genPixels
+      } yield Event.CanvasResized(node, width, height),
       for {
         node   <- genNodeId
         action <- genText

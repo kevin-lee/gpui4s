@@ -172,6 +172,12 @@ object EventCodec {
         payload.u32(count.value)
         payload.list(keep)(id => payload.u64(id.value))
       }
+    case Event.CanvasResized(node, width, height) =>
+      writer.message(EventCode.CanvasResized.code) { payload =>
+        payload.u64(node.value)
+        payload.f32(width.value)
+        payload.f32(height.value)
+      }
     case Event.ActionCalled(node, action) =>
       writer.message(EventCode.ActionCalled.code) { payload =>
         payload.u64(node.value)
@@ -353,6 +359,12 @@ object EventCodec {
         count <- Decoder.nonNegativeInt(NumberKind.RowCount)(RowCount.from)
         keep  <- Decoder.list(8)(nodeId)
       } yield Event.RowsNeeded(node, first, count, keep)
+    case EventCode.CanvasResized =>
+      for {
+        node   <- nodeId
+        width  <- StyleCodec.pixels
+        height <- StyleCodec.pixels
+      } yield Event.CanvasResized(node, width, height)
     case EventCode.ActionCalled =>
       for {
         node   <- nodeId

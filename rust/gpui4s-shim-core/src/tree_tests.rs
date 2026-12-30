@@ -19,6 +19,7 @@ use crate::protocol::{
     ObjectFit, Opacity, Pixels, Placement, Position, Repeat, Shortcut, Side, StylePropertyName,
     encode_commands,
 };
+use crate::protocol::{Paint, TextAlign};
 
 fn node(id: u64) -> NodeId {
     NodeId(id)
@@ -231,9 +232,11 @@ fn title(window: u64, title: &str) -> Command {
 /// 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`)
 /// has no parent. The window 1 shows 1. 6 (`Img`) and 7 (`Svg`) have no parent and no image. The image
 /// 1 is a PNG, and the image 2 is an SVG. 8 (`TextField`) has no parent and no text.
-/// 9 (`VirtualList`) has no parent and no rows. `ReferenceTreeSpec` has the same tree.
+/// 9 (`VirtualList`) has no parent and no rows. 13 (`Canvas`) has no parent and shows nothing.
+/// `ReferenceTreeSpec` has the same tree.
 fn setup() -> Vec<Command> {
     vec![
+        create(13, NodeKind::Canvas),
         create(1, NodeKind::Div),
         create(2, NodeKind::Div),
         create(3, NodeKind::Text),
@@ -297,6 +300,24 @@ fn an_animation(millis: u32) -> Option<Animation> {
         easing: Easing::Linear,
         repeat: Repeat::Alternate,
     })
+}
+
+/// A canvas with these texts.
+fn set_drawing(id: u64, texts: &[&str]) -> Command {
+    let paint = |text: &&str| Paint::Text {
+        content: (*text).to_owned(),
+        position: Position {
+            x: Pixels::ZERO,
+            y: Pixels::ZERO,
+        },
+        align: TextAlign::Start,
+        size: None,
+        color: None,
+    };
+    Command::SetDrawing {
+        id: node(id),
+        paints: texts.iter().map(paint).collect(),
+    }
 }
 
 fn set_layer(id: u64, layer: Layer) -> Command {
@@ -440,6 +461,16 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         (set_actions(99, &["a"]), unknown_node),
         (set_actions(3, &["a"]), not_a_div),
         (set_layer(99, Layer::Tooltip), unknown_node),
+        (set_drawing(99, &[]), unknown_node),
+        (set_drawing(1, &[]), wrong(1, NodeKind::Canvas)),
+        (set_drawing(3, &[]), wrong(3, NodeKind::Canvas)),
+        (insert(13, 0, 5), wrong(13, NodeKind::Div)),
+        (text(13, "a"), wrong(13, NodeKind::Text)),
+        (show(13, 1), wrong(13, NodeKind::Img)),
+        (image_style(13, ObjectFit::Fill), wrong(13, NodeKind::Img)),
+        (placeholder(13, "a"), wrong(13, NodeKind::TextField)),
+        (set_rows(13, 1, &[]), wrong(13, NodeKind::VirtualList)),
+        (set_layer(13, Layer::Tooltip), wrong(13, NodeKind::Div)),
         (set_transition(99, None), unknown_node),
         (set_transition(3, None), not_a_div),
         (set_animation(99, None), unknown_node),
@@ -474,6 +505,7 @@ fn commands_to_undo() -> Vec<Command> {
         image_style(6, ObjectFit::Cover),
         add_image(3, ImageSource::Uri { uri: "new".into() }),
         set_layer(5, Layer::Tooltip),
+        set_drawing(13, &["changed"]),
         set_transition(5, a_transition(200)),
         set_animation(5, an_animation(200)),
         remove_image(1),
@@ -845,7 +877,7 @@ fn remove_child_keeps_the_node_and_remove_node_removes_all_below_it() {
     let tree = tree_after(vec![remove_child(1, 2), remove(2)]);
     assert_eq!(tree.node(node(2)), None);
     assert_eq!(tree.node(node(4)), None);
-    assert_eq!(tree.nodes.len(), 7);
+    assert_eq!(tree.nodes.len(), 8);
     assert_eq!(tree.parents.len(), 1);
 }
 
@@ -989,6 +1021,10 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
         (id(), vec(prop::sample::select(vec!["a", "b"]), 0..3))
             .prop_map(|(id, actions)| set_actions(id, &actions)),
         (id(), any::<Layer>()).prop_map(|(id, layer)| set_layer(id, layer)),
+        (id(), vec(any::<Paint>(), 0..3)).prop_map(|(id, paints)| Command::SetDrawing {
+            id: node(id),
+            paints
+        }),
         (id(), any::<Option<Transition>>())
             .prop_map(|(id, transition)| set_transition(id, transition)),
         (id(), any::<Option<Animation>>()).prop_map(|(id, animation)| set_animation(id, animation)),
@@ -1337,6 +1373,20 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![set_transition(4, None), set_animation(7, None)],
                 vec![set_animation(4, None), set_animation(3, an_animation(1))],
                 vec![set_animation(4, None), remove_child(1, 9), remove(9)],
+            ]),
+        ),
+        (
+            "drawings",
+            encoded(vec![
+                vec![
+                    set_drawing(13, &["a", "검색"]),
+                    insert(1, 0, 13),
+                    listen(13, &[EventKind::Click]),
+                ],
+                vec![set_drawing(13, &["a"])],
+                vec![set_drawing(13, &[]), set_drawing(1, &["a"])],
+                vec![set_drawing(13, &[])],
+                vec![remove_child(1, 13), remove(13)],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

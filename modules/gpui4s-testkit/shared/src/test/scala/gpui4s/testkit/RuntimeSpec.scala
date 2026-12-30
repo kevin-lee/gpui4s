@@ -203,7 +203,7 @@ object RuntimeSpec extends Properties {
         div(button("next").onClick(-1), elements.lift(index.toLong.toInt).getOrElse(text("end")))
       val app     = open(simple[Int, Int](0)((msg, model) => (if (msg < 0) model + 1 else model, Cmd.none))(view))
       val results = (0 to elements.length).toList.map { index =>
-        app.backend.needAllRows()
+        app.backend.drawFrame()
         val result = shows(app.backend, view(index)).log(s"element ${index.show}")
         app.backend.send(buttons(app.backend, "next").sortBy(_.value).take(1).map(click))
         result

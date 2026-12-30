@@ -4,12 +4,14 @@ import cats.syntax.all.*
 import gpui4s.core.{
   AbsoluteLength,
   Action,
+  CanvasSize,
   Element,
   Focusability,
   ImageFormat,
   ImageSource,
   ImageStyle,
   Layer,
+  Paint,
   StateStyles
 }
 import gpui4s.protocol.*
@@ -72,10 +74,19 @@ object TreeShape {
       rowHeight: AbsoluteLength,
       indexes: List[Int],
     )
+    case Canvas(
+      styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+      listeners: Set[EventKind],
+      focusability: Focusability,
+      drawing: List[Paint],
+    )
   }
 
+  /** The size of each canvas for [[ofView]], and for [[ReferenceBackend.drawFrame]]. */
+  val DefaultCanvasSize: CanvasSize = CanvasSize(300f, 200f)
+
   /** The shape that a window must have for the result of `view`. A root that is not a `div`, or that is a popup, is
-    * inside a `div`. A virtual list has all its rows.
+    * inside a `div`. A virtual list has all its rows, and a canvas has the drawing for [[DefaultCanvasSize]].
     */
   def ofView[Msg](element: Element[Msg]): TreeShape = {
     val shape = ofElement(element)
@@ -135,6 +146,17 @@ object TreeShape {
           rest,
           Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
         )
+      case (depth, Element.Canvas(styles, handlers, focus, draw)) :: rest =>
+        val content = Content.Canvas(
+          stylesOf(styles),
+          RenderedTree.listeners(handlers),
+          focus.focusability,
+          draw(DefaultCanvasSize),
+        )
+        go(
+          rest,
+          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+        )
       case (depth, Element.VirtualList(styles, handlers, focus, rowHeight, rows)) :: rest =>
         val indexes = (0 until rows.count).toList
         val content = Content.VirtualList(
@@ -187,6 +209,11 @@ object TreeShape {
           case Some(ReferenceNode.TextField(styles, listeners, focusability, text, placeholder)) =>
             val content = Content.TextField(styles, listeners, focusability, text.text, placeholder)
             go(rest, Node(depth, content, actions, presentation) :: done)
+          case Some(ReferenceNode.Canvas(styles, listeners, focusability, drawing)) =>
+            go(
+              rest,
+              Node(depth, Content.Canvas(styles, listeners, focusability, drawing), actions, presentation) :: done
+            )
           case Some(ReferenceNode.VirtualList(styles, listeners, focusability, children, rows)) =>
             val content = Content.VirtualList(
               styles,

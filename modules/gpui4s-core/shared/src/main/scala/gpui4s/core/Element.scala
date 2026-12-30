@@ -5,8 +5,8 @@ import cats.syntax.all.*
 
 /** A description of a part of the User Interface (UI). It is immutable data.
   *
-  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]], [[textField]], [[virtualList]], [[popup]], [[menu]],
-  * [[tooltip]] and [[memo]].
+  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]], [[textField]], [[virtualList]], [[canvas]], [[popup]],
+  * [[menu]], [[tooltip]] and [[memo]].
   *
   * A deep tree can overflow the stack in `==`, `hashCode` and `toString`, because Scala makes them recursive.
   * No code of gpui4s calls them for an element. There is no `Eq` for it, because functions cannot be compared.
@@ -60,6 +60,14 @@ enum Element[+Msg] {
     focusOptions: FocusOptions,
     rowHeight: AbsoluteLength,
     rows: VirtualRows[Msg],
+  ) extends Element[Msg], HasStyle
+
+  /** An element with a drawing. The runtime calls `draw` with the size that the window gives it. */
+  case Canvas[+Msg](
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focusOptions: FocusOptions,
+    draw: CanvasSize => List[Paint],
   ) extends Element[Msg], HasStyle
 
   /** The result of `map`. The runtime applies `f` when it reads a handler, so `map` does not visit the children. */
@@ -483,6 +491,28 @@ def virtualList[A, H, K, Msg](items: IndexedSeq[A], rowHeight: H)(key: A => K)(r
     rowHeight.toAbsoluteLength,
     VirtualRows(items.length, index => toKey.toKey(key(items(index))), index => row(items(index))),
   )
+
+/** A drawing of rectangles, paths and texts, for example a chart. A later one shows over an earlier one:
+  * {{{
+  * canvas { size =>
+  *   val bar = size.width / 2f
+  *   List(
+  *     Paint.rect(0f, 0f, bar, size.height).bg(green).rounded(4f),
+  *     Paint.stroke(Path.line(0f, 0f, size.width, size.height), 2f, red),
+  *     Paint.text("50 %", bar, 4f).center,
+  *   )
+  * }.w(200.px).h(40.px)
+  * }}}
+  *
+  * It has no size of its own, so it needs one from its style or from its parent. Nothing shows outside of it. The clicks go
+  * to the whole element, also where the drawing has nothing.
+  *
+  * The runtime calls `draw` when the canvas shows for the first time, when its size changes, and after each `view`. The
+  * drawing crosses to the window only when it is different. `draw` can run while the window draws, so a slow one makes the
+  * window slow. A place more than 1000000 pixels away from the canvas counts as 1000000 pixels.
+  */
+def canvas(draw: CanvasSize => List[Paint]): Element.Canvas[Nothing] =
+  new Element.Canvas(StateStyles.empty, Handlers.none, FocusOptions.none, draw)
 
 def text(content: String): Element[Nothing] = Element.Text(content)
 

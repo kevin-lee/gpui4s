@@ -109,7 +109,7 @@ object PopupSpec extends Properties {
         virtualList(Vector(7), 20.px)(identity)(n => div(popup(Placement.right).onDismiss(n * 1000))),
       )
     }
-    app.backend.needAllRows()
+    app.backend.drawFrame()
     app.dismiss()
     Result.all(
       List(

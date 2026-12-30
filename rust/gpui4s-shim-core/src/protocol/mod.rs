@@ -8,6 +8,7 @@
 
 mod codec;
 mod command;
+mod drawing;
 mod error;
 mod event;
 mod image;
@@ -30,6 +31,7 @@ pub use command::{
     CloseQuestion, Command, EventKind, Focusability, KeyBinding, Listeners, NodeKind, Shortcut,
     TextUpdate, WindowOptions,
 };
+pub use drawing::{ArcDirection, ArcSize, Border, Paint, PathStep, TextAlign};
 pub use error::{CodeKind, NumberKind, ProtocolError};
 pub use event::{
     ClickSource, ClipboardResult, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton,

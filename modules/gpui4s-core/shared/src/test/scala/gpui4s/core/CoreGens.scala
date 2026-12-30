@@ -311,6 +311,75 @@ object CoreGens {
       } yield Placement.at(Position(x, y)),
     )
 
+  def genPathStep: Gen[PathStep] =
+    Gen.choice1(
+      genPosition.map(PathStep.MoveTo(_)),
+      genPosition.map(PathStep.LineTo(_)),
+      for {
+        end     <- genPosition
+        control <- genPosition
+      } yield PathStep.CurveTo(end, control),
+      for {
+        end    <- genPosition
+        first  <- genPosition
+        second <- genPosition
+      } yield PathStep.CubicTo(end, first, second),
+      for {
+        end       <- genPosition
+        radius    <- genPixels
+        size      <- genOf(ArcSize.values)
+        direction <- genOf(ArcDirection.values)
+      } yield PathStep.ArcTo(end, radius, size, direction),
+      Gen.constant(PathStep.Close),
+    )
+
+  def genPath: Gen[Path] = Gen.list(genPathStep, Range.linear(0, 5)).map(steps => Path(steps.toVector))
+
+  def genPaint: Gen[Paint] =
+    Gen.choice1(
+      for {
+        origin     <- genPosition
+        width      <- genPixels
+        height     <- genPixels
+        radius     <- genPixels
+        background <- genColor.option
+        outline    <- (for {
+                        width <- genPixels
+                        color <- genColor
+                      } yield PaintBorder(width, color)).option
+      } yield Paint.Rectangle(origin, width, height, radius, background, outline),
+      for {
+        path  <- genPath
+        color <- genColor
+      } yield Paint.Fill(path, color),
+      for {
+        path  <- genPath
+        width <- genPixels
+        color <- genColor
+      } yield Paint.Stroke(path, width, color),
+      for {
+        content  <- Gen.string(Gen.unicode, Range.linear(0, 5))
+        position <- genPosition
+        align    <- genOf(TextAlign.values)
+        size     <- genAbsoluteLength.option
+        color    <- genColor.option
+      } yield Paint.Text(content, position, align, size, color),
+    )
+
+  /** The drawing depends on the size, as the one of an app. */
+  private def genCanvas: Gen[Element[Int]] =
+    for {
+      styles   <- genStateStyles
+      handlers <- genHandlers
+      focus    <- genFocusOptions
+      paints   <- Gen.list(genPaint, Range.linear(0, 3))
+    } yield new Element.Canvas(
+      styles,
+      handlers,
+      focus,
+      size => if (paints.isEmpty) paints else Paint.rect(0f, 0f, size.width, size.height) :: paints,
+    )
+
   def genMillis: Gen[Millis] = Gen.int(Range.linear(0, Int.MaxValue)).map(Millis.unsafeFrom)
 
   def genTransition: Gen[Transition] =
@@ -432,6 +501,7 @@ object CoreGens {
         2 -> genTextField.map(field => field: Element[Int]),
         5 -> genDivWith(depth, siblingKeys),
         1 -> genVirtualList(depth, siblingKeys),
+        1 -> genCanvas,
         1 -> (for {
           element <- genElementWith(depth - 1, siblingKeys)
           n       <- Gen.int(Range.linear(1, 10))
