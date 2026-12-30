@@ -4,6 +4,7 @@
 // Run it:  node browser-test.mjs <JavaScript | WebAssembly> <folder for screenshots> <project>=<folder of its page> ...
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { startServer } from "../../../../examples/web/server.mjs";
 import { startChrome, waitFor } from "./chrome.mjs";
@@ -117,6 +118,8 @@ async function leaveAndStay(chrome, leave) {
   leave();
   await waitFor("the browser asks", () => chrome.seen.dialogs.length > before);
   await chrome.answerDialog(false);
+  // Chrome ignores a new close while it still ends the question. An answer of the page comes after that.
+  await chrome.evaluate("true");
   assert.equal(chrome.seen.dialogs.at(-1), "beforeunload");
   assert.equal(chrome.seen.loads, 1, "the page must stay");
 }
@@ -1235,21 +1238,33 @@ const tests = [
   ["a browser without graphics and a broken font give StartFailed one time", testStartFailed],
 ];
 
+/** Each test has its own Chrome. With too many for the processors, a page needs longer than the time limit. */
+const testsAtOnce = os.availableParallelism();
+
+/** `Promise.allSettled` for `run` of each item, with at most `limit` runs at once. */
+async function settleAll(items, limit, run) {
+  const results = [];
+  const rest = items.entries();
+  const work = async () => {
+    for (const [index, item] of rest) [results[index]] = await Promise.allSettled([run(item)]);
+  };
+  await Promise.all(Array.from({ length: limit }, work));
+  return results;
+}
+
 const servers = await Promise.all(
   Object.entries(folders).map(async ([app, folder]) => [app, await startServer(folder)]),
 );
 try {
   const urls = Object.fromEntries(servers.map(([app, { origin }]) => [app, `${origin}/`]));
-  const results = await Promise.allSettled(
-    tests.map(async ([, run]) => {
-      const chrome = await startChrome();
-      try {
-        await run(chrome, urls);
-      } finally {
-        await chrome.close();
-      }
-    }),
-  );
+  const results = await settleAll(tests, testsAtOnce, async ([, run]) => {
+    const chrome = await startChrome();
+    try {
+      await run(chrome, urls);
+    } finally {
+      await chrome.close();
+    }
+  });
   results.forEach(({ status, reason }, index) => {
     console.log(`${status === "fulfilled" ? "ok" : "FAILED"} [${output}] ${tests[index][0]}`);
     if (reason) console.log(reason.stack);
