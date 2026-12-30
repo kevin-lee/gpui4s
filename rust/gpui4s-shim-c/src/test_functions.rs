@@ -279,7 +279,11 @@ pub extern "C" fn g4s_test_focus() -> u64 {
 /// to Scala.
 #[unsafe(no_mangle)]
 pub extern "C" fn g4s_test_next_frame() -> i32 {
-    guard(|| with_app(|app| app.next_frame()))
+    guard(|| {
+        with_app(|app| {
+            app.next_frame();
+        })
+    })
 }
 
 /// Writes where the window shows the node: x, y, width and height in pixels.

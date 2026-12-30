@@ -84,6 +84,14 @@ fn pixels(value: f32) -> Pixels {
     Pixels::new(value).expect("valid pixels")
 }
 
+fn opacity(value: f32) -> Opacity {
+    Opacity::new(value).expect("a valid opacity")
+}
+
+fn millis(value: u32) -> Millis {
+    Millis::new(value).expect("a valid time")
+}
+
 fn index(value: u32) -> ChildIndex {
     ChildIndex::new(value).expect("a valid index")
 }
@@ -501,6 +509,46 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                     Layer::InLayout,
                 ])
                 .map(|layer| Command::SetLayer { id: node(1), layer })
+                .collect(),
+        ),
+        (
+            "set-transition",
+            Easing::ALL
+                .iter()
+                .map(|&easing| {
+                    Some(Transition {
+                        duration: millis(200),
+                        easing,
+                    })
+                })
+                .chain([None])
+                .map(|transition| Command::SetTransition {
+                    id: node(1),
+                    transition,
+                })
+                .collect(),
+        ),
+        (
+            "set-animation",
+            Repeat::ALL
+                .iter()
+                .map(|&repeat| {
+                    Some(Animation {
+                        from: vec![StyleProperty::Opacity(opacity(0.0))],
+                        to: vec![
+                            StyleProperty::Opacity(opacity(1.0)),
+                            StyleProperty::Width(Length::Auto),
+                        ],
+                        duration: millis(Millis::MAX),
+                        easing: Easing::EaseOut,
+                        repeat,
+                    })
+                })
+                .chain([None])
+                .map(|animation| Command::SetAnimation {
+                    id: node(1),
+                    animation,
+                })
                 .collect(),
         ),
         (
@@ -1268,6 +1316,31 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "unknown-alignment",
             one(COMMANDS, 0x1c, &[&ID, &[1, 0, 0, 3], &[0; 4]]),
             unknown_code(CodeKind::Alignment, 3, 29),
+        ),
+        (
+            "unknown-transition",
+            one(COMMANDS, 0x1d, &[&ID, &[2]]),
+            unknown_code(CodeKind::Presence, 2, 26),
+        ),
+        (
+            "unknown-easing",
+            one(COMMANDS, 0x1d, &[&ID, &[1, 0, 0, 0, 0, 4]]),
+            unknown_code(CodeKind::Easing, 4, 31),
+        ),
+        (
+            "millis-out-of-range",
+            one(COMMANDS, 0x1d, &[&ID, &[1, 0, 0, 0, 0x80, 0]]),
+            out_of_range(NumberKind::Millis, 27),
+        ),
+        (
+            "unknown-animation",
+            one(COMMANDS, 0x1e, &[&ID, &[2]]),
+            unknown_code(CodeKind::Presence, 2, 26),
+        ),
+        (
+            "unknown-repeat",
+            one(COMMANDS, 0x1e, &[&ID, &[1], &[0; 8], &[0; 4], &[0, 3]]),
+            unknown_code(CodeKind::Repeat, 3, 40),
         ),
         (
             "image-length-too-large",

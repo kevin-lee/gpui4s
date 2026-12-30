@@ -3,6 +3,7 @@ package gpui4s.testkit
 import cats.syntax.all.*
 import gpui4s.core.*
 import gpui4s.protocol.*
+import gpui4s.runtime.StyleProperties
 import hedgehog.*
 import hedgehog.runner.*
 
@@ -411,6 +412,14 @@ object ReferenceTreeSpec extends Properties {
         id    <- genId
         layer <- CoreGens.genLayer
       } yield Command.SetLayer(id, layer),
+      for {
+        id         <- genId
+        transition <- CoreGens.genTransition.option
+      } yield Command.SetTransition(id, transition),
+      for {
+        id        <- genId
+        animation <- CoreGens.genAnimation.option
+      } yield Command.SetAnimation(id, animation.map(StyleProperties.ofAnimation)),
       Gen.list(CoreGens.genKeyBinding, Range.linear(0, 2)).map(Command.SetKeyBindings(_)),
       // Most lists of the random trees have few children, so many of these commands are valid.
       for {

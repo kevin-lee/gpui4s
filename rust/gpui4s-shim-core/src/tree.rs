@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::protocol::{
-    AbsoluteLength, ChildIndex, CloseQuestion, Command, EventKind, Focusability, ImageFormat,
-    ImageId, ImageSource, ImageStyle, KeyBinding, Layer, Listeners, NodeId, NodeKind, Overflow,
-    Pixels, ProtocolError, RequestId, RowCount, RowIndex, StyleProperty, StyleState, TextRevision,
-    TextUpdate, WindowId, WindowOptions, decode_commands,
+    AbsoluteLength, Animation, ChildIndex, CloseQuestion, Command, EventKind, Focusability,
+    ImageFormat, ImageId, ImageSource, ImageStyle, KeyBinding, Layer, Listeners, NodeId, NodeKind,
+    Overflow, Pixels, ProtocolError, RequestId, RowCount, RowIndex, StyleProperty, StyleState,
+    TextRevision, TextUpdate, Transition, WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -252,6 +252,9 @@ pub struct Frame {
     pub actions: Vec<String>,
     /// Only a `Div` can have a layer that is not `InLayout`.
     pub layer: Layer,
+    /// How a changed value of the base style moves. `None` means that it jumps.
+    pub transition: Option<Transition>,
+    pub animation: Option<Animation>,
     /// The node has a click listener, or had one before. It stays `true`, because GPUI ends a press
     /// only on an element that tracks clicks.
     pub tracks_clicks: bool,
@@ -916,6 +919,14 @@ impl RetainedTree {
                 self.track_tooltip(id, saved)?;
                 changes.redraw = true;
             }
+            Command::SetTransition { id, transition } => {
+                self.frame_mut(id, saved)?.transition = transition;
+                changes.redraw = true;
+            }
+            Command::SetAnimation { id, animation } => {
+                self.frame_mut(id, saved)?.animation = animation;
+                changes.redraw = true;
+            }
             Command::SetKeyBindings { bindings } => self.key_bindings = bindings,
             Command::WriteClipboard { text } => {
                 changes.tasks.push(WindowTask::WriteClipboard { text });
@@ -1119,7 +1130,7 @@ impl RetainedTree {
     /// that is gone. A node has a command for the style of a state, except for the base, only when
     /// that style has a property. It has a command for the focusability only when it can have the
     /// focus, one for its actions only when it handles some, one for its layer only when it is not in the
-    /// layout, and one for the style of its image only when that is not the default.
+    /// layout, one for its transition and one for its animation only when it has them, and one for the style of its image only when that is not the default.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -1259,6 +1270,16 @@ impl RetainedTree {
                     (frame.layer != Layer::InLayout).then_some(Command::SetLayer {
                         id,
                         layer: frame.layer,
+                    }),
+                )
+                .chain(frame.transition.map(|transition| Command::SetTransition {
+                    id,
+                    transition: Some(transition),
+                }))
+                .chain(
+                    (frame.animation.clone()).map(|animation| Command::SetAnimation {
+                        id,
+                        animation: Some(animation),
                     }),
                 )
         });

@@ -37,6 +37,9 @@ enum CodeKind derives Eq, Show {
   case Placement
   case Side
   case Alignment
+  case Presence
+  case Easing
+  case Repeat
 }
 
 /** The part of a message that has a number with limits. */
@@ -51,6 +54,7 @@ enum NumberKind derives Eq, Show {
   case ClickCount
   case RowIndex
   case RowCount
+  case Millis
 }
 
 /** Why a decoder could not read a batch. A `position` is the number of bytes before the wrong part.

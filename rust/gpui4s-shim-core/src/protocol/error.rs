@@ -36,6 +36,9 @@ pub enum CodeKind {
     Placement,
     Side,
     Alignment,
+    Presence,
+    Easing,
+    Repeat,
 }
 
 /// The part of a message that has a number with limits.
@@ -51,6 +54,7 @@ pub enum NumberKind {
     ClickCount,
     RowIndex,
     RowCount,
+    Millis,
 }
 
 /// Why a decoder could not read a batch. A `position` is the number of bytes before the wrong

@@ -172,6 +172,27 @@ private[protocol] object CodeTable {
     },
   )
 
+  val easing: CodeTable[Easing] = CodeTable(
+    CodeKind.Easing,
+    Easing.values.toList,
+    {
+      case Easing.Linear => 0
+      case Easing.EaseIn => 1
+      case Easing.EaseOut => 2
+      case Easing.EaseInOut => 3
+    },
+  )
+
+  val repeat: CodeTable[Repeat] = CodeTable(
+    CodeKind.Repeat,
+    Repeat.values.toList,
+    {
+      case Repeat.Once => 0
+      case Repeat.Loop => 1
+      case Repeat.Alternate => 2
+    },
+  )
+
   val cursorStyle: CodeTable[CursorStyle] = CodeTable(
     CodeKind.CursorStyle,
     CursorStyle.values.toList,

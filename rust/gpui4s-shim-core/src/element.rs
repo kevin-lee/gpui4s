@@ -282,7 +282,7 @@ impl<S: EventSink> Builder<'_, S> {
     ) -> Built {
         let frame = &node.frame;
         let mut element = div();
-        refine(element.style(), &frame.styles.base);
+        refine(element.style(), &self.handles.motions.style(id, frame));
         let mut has_state = frame.has_state;
         let mut has_popup = false;
         let mut tooltip = None;
@@ -437,7 +437,10 @@ impl<S: EventSink> Builder<'_, S> {
             ImageColors::Original => false,
             ImageColors::Grayscale => true,
         });
-        refine(element.style(), &node.frame.styles.base);
+        refine(
+            element.style(),
+            &self.handles.motions.style(id, &node.frame),
+        );
         let mut built = self.finish(element, id, &node.frame, node.frame.has_state);
         // An image has no children, so the invisible element goes around it.
         if let Some(scrollers) = self.handles.take_reveal(id) {
@@ -475,7 +478,10 @@ impl<S: EventSink> Builder<'_, S> {
             )
         });
         let mut element = div();
-        refine(element.style(), &node.frame.styles.base);
+        refine(
+            element.style(),
+            &self.handles.motions.style(id, &node.frame),
+        );
         let element = element
             .children(shape)
             .children(self.reveal_element(id, &node.frame));
@@ -499,7 +505,7 @@ impl<S: EventSink> Builder<'_, S> {
                 .unwrap_or_else(|| node.placeholder.clone()),
         );
         let mut element = div().cursor_text();
-        refine(element.style(), &frame.styles.base);
+        refine(element.style(), &self.handles.motions.style(id, frame));
         let sink = self.sink.clone();
         let keys = self.sink.clone();
         let element = element
@@ -523,7 +529,10 @@ impl<S: EventSink> Builder<'_, S> {
     /// The rows come during the draw, because only GPUI knows the view.
     fn virtual_list(&mut self, id: NodeId, node: &ListNode, level: usize) -> Built {
         let mut element = div();
-        refine(element.style(), &node.frame.styles.base);
+        refine(
+            element.style(),
+            &self.handles.motions.style(id, &node.frame),
+        );
         element.style().overflow.y = Some(gpui::Overflow::Scroll);
         let element = element
             .child(RowsElement {

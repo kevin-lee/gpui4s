@@ -1,6 +1,22 @@
+#[cfg(any(test, feature = "test-support"))]
+use super::reader::presence;
+
 /// A type that an encoder can write.
 pub(super) trait Write {
     fn write(&self, writer: &mut Writer);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<A: Write> Write for Option<A> {
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            None => writer.u8(presence::NONE),
+            Some(value) => {
+                writer.u8(presence::SOME);
+                value.write(writer);
+            }
+        }
+    }
 }
 
 /// Collects the bytes of a batch.

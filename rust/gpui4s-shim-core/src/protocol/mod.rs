@@ -12,6 +12,7 @@ mod error;
 mod event;
 mod image;
 mod layer;
+mod motion;
 mod number;
 mod reader;
 mod style;
@@ -36,9 +37,10 @@ pub use event::{
 };
 pub use image::{ImageColors, ImageFormat, ImageSource, ImageStyle, ObjectFit};
 pub use layer::{Alignment, Layer, Placement, Side};
+pub use motion::{Animation, Easing, Repeat, Transition};
 pub use number::{
-    ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, NodeId, Opacity, Pixels, Rems,
-    RequestId, RowCount, RowIndex, TextRevision, WindowId,
+    ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, Millis, NodeId, Opacity, Pixels,
+    Rems, RequestId, RowCount, RowIndex, TextRevision, WindowId,
 };
 pub use style::{
     AbsoluteLength, AlignContent, AlignItems, Color, CursorStyle, DefiniteLength, Display,

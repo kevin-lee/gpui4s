@@ -127,6 +127,18 @@ private[protocol] object Decoder {
   def list[A](minSize: Int)(decoder: Decoder[A]): Decoder[List[A]] =
     length(minSize).flatMap(count => repeat(count)(decoder))
 
+  /** Reads a value that can be missing. */
+  def option[A](decoder: Decoder[A]): Decoder[Option[A]] =
+    for {
+      at     <- position
+      code   <- u8
+      result <- code match {
+                  case Presence.None => pure(none[A])
+                  case Presence.Some => decoder.map(_.some)
+                  case unknown => fail(ProtocolError.UnknownCode(CodeKind.Presence, unknown.toLong, at))
+                }
+    } yield result
+
   /** Reads a number, and gives an error at its position when `from` does not accept it. */
   def number[A, B](kind: NumberKind, raw: Decoder[A])(from: A => Either[String, B]): Decoder[B] =
     for {

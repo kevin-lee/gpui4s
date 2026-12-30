@@ -11,6 +11,7 @@ import gpui4s.core.{
   ImageStyle,
   KeyBinding,
   Layer,
+  Transition,
   WindowOptions
 }
 
@@ -117,6 +118,12 @@ enum Command derives Eq, Show {
 
   /** Says how a `Div` shows. A popup needs a parent, because it shows next to it. */
   case SetLayer(id: NodeId, layer: Layer)
+
+  /** Says how a changed value of the base style moves to its new value. `None` means that it jumps. */
+  case SetTransition(id: NodeId, transition: Option[Transition])
+
+  /** Starts an animation, or takes it away. The same animation again changes nothing. */
+  case SetAnimation(id: NodeId, animation: Option[AnimationProperties])
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)

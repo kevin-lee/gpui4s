@@ -251,11 +251,13 @@ impl TestApp {
     }
 
     /// Does what GPUI does directly before it draws a frame. The test platform has no frames.
-    pub fn next_frame(&self) {
-        if let Some(mut window) = self.window() {
-            window.update(|window, cx| window.simulate_next_frame(cx));
-        }
+    /// `false` means that nothing waited for a frame.
+    pub fn next_frame(&self) -> bool {
+        let waited = self.window().is_some_and(|mut window| {
+            window.update(|window, cx| window.simulate_next_frame(cx) > 0)
+        });
         self.cx.run_until_parked();
+        waited
     }
 
     fn at_center(

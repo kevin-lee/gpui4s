@@ -49,6 +49,12 @@ final private[protocol] class ByteWriter {
     values.foreach(write)
   }
 
+  def option[A](value: Option[A])(write: A => Unit): Unit =
+    value.fold(u8(Presence.None)) { a =>
+      u8(Presence.Some)
+      write(a)
+    }
+
   /** Writes the operation code, the length of the payload, and the payload. */
   def message(code: Int)(writePayload: ByteWriter => Unit): Unit = {
     val payload = new ByteWriter()
@@ -57,4 +63,10 @@ final private[protocol] class ByteWriter {
     section(payload.toBytes)
   }
 
+}
+
+/** The first byte of a value that can be missing. */
+private[protocol] object Presence {
+  val None: Int = 0
+  val Some: Int = 1
 }

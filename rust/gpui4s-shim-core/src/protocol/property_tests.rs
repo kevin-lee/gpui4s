@@ -120,6 +120,18 @@ arbitrary! {
         any::<Placement>().prop_map(|placement| Layer::Menu { placement }),
         Just(Layer::Tooltip),
     ];
+    Millis => (0..=Millis::MAX).prop_map(|value| valid(Millis::new(value)));
+    Transition => (any::<Millis>(), one_of(Easing::ALL))
+        .prop_map(|(duration, easing)| Transition { duration, easing });
+    Animation => (
+        vec(any_style_property(), 0..6),
+        vec(any_style_property(), 0..6),
+        any::<Millis>(),
+        one_of(Easing::ALL),
+        one_of(Repeat::ALL),
+    ).prop_map(|(from, to, duration, easing, repeat)| {
+        Animation { from, to, duration, easing, repeat }
+    });
     Command => prop_oneof![
         (any::<NodeId>(), one_of(NodeKind::ALL))
             .prop_map(|(id, kind)| Command::CreateNode { id, kind }),
@@ -153,6 +165,10 @@ arbitrary! {
         (any::<NodeId>(), vec(any::<String>(), 0..4))
             .prop_map(|(id, actions)| Command::SetActions { id, actions }),
         any::<(NodeId, Layer)>().prop_map(|(id, layer)| Command::SetLayer { id, layer }),
+        any::<(NodeId, Option<Transition>)>()
+            .prop_map(|(id, transition)| Command::SetTransition { id, transition }),
+        any::<(NodeId, Option<Animation>)>()
+            .prop_map(|(id, animation)| Command::SetAnimation { id, animation }),
         vec(any::<KeyBinding>(), 0..4).prop_map(|bindings| Command::SetKeyBindings { bindings }),
         any::<String>().prop_map(|text| Command::WriteClipboard { text }),
         any::<RequestId>().prop_map(|request| Command::ReadClipboard { request }),
