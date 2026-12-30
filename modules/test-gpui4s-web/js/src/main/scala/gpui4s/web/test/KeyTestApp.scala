@@ -56,8 +56,7 @@ object KeyTestApp extends Gpui4sApp[Future, Int, KeyTestApp.Msg] {
     s"${keystroke.key.value}/${keystroke.char.getOrElse("-")}/" +
       keystroke.modifiers.map(_.show).toList.sorted.mkString("+")
 
-  // With the name `Element` of `gpui4s.ui` in the type, Scala finds each extension method 2 times.
-  private def box(name: String): gpui4s.core.Element.Div[Msg] =
+  private def box(name: String): Element.Div[Msg] =
     div(text(name))
       .w(200.px)
       .h(40.px)
