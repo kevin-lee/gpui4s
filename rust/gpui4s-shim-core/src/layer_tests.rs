@@ -1,7 +1,7 @@
 //! Popups, menus and tooltips in a test window: their place, the mouse, the keys and the focus.
 
 use super::*;
-use crate::protocol::{Alignment, Focusability, Overflow, Side};
+use crate::protocol::{Alignment, Focusability, Overflow, RowCount, RowIndex, Side};
 
 const BUTTON: u64 = 2;
 const POPUP: u64 = 3;
@@ -719,6 +719,67 @@ fn more_than_8_popups_inside_each_other_do_not_end_the_process() {
     assert!(app.bounds(NodeId(107)).is_some());
     assert!(app.bounds(NodeId(108)).is_none());
     app.end();
+}
+
+/// GPUI draws the popups of one depth after the other, and says nothing about this order. The doc of `popup` in
+/// Scala describes it.
+#[test]
+fn an_inner_popup_is_on_top_of_a_later_outer_one() {
+    let mut commands = popup_of_button(at(0.0, 0.0));
+    commands.extend([
+        create(20, NodeKind::Div),
+        popup(20, at(0.0, 0.0)),
+        sized(20, 60.0, 40.0),
+        listen(20),
+        insert(POPUP, 1, 20),
+        create(40, NodeKind::Div),
+        popup(40, at(0.0, 0.0)),
+        sized(40, 60.0, 40.0),
+        listen(40),
+        insert(OTHER, 0, 40),
+    ]);
+    let (scala, app) = launch(commands);
+    app.click_at(30.0, 30.0);
+    assert_eq!(scala.clicks(), [NodeId(20)]);
+    // Without the inner one, the later one of the 2 outer popups is on top.
+    send(&scala, &app, &take_out(POPUP, 20));
+    scala.forget();
+    app.click_at(30.0, 30.0);
+    assert_eq!(scala.clicks(), [NodeId(40)]);
+    app.end();
+}
+
+/// The docs of `popup` and `tooltip` in Scala say it.
+#[test]
+fn a_row_of_a_list_with_a_layer_is_a_normal_element() {
+    let layers = [
+        Layer::Tooltip,
+        Layer::Popup { placement: below() },
+        Layer::Menu { placement: below() },
+    ];
+    for row_layer in layers {
+        let (scala, app) = launch(vec![
+            create(70, NodeKind::VirtualList),
+            sized(70, 100.0, 40.0),
+            create(71, NodeKind::Div),
+            layer(71, row_layer),
+            sized(71, 50.0, 10.0),
+            create(72, NodeKind::Text),
+            text(72, "row"),
+            insert(71, 0, 72),
+            insert(70, 0, 71),
+            Command::SetRows {
+                id: NodeId(70),
+                count: RowCount::new(1).expect("a valid count"),
+                height: AbsoluteLength::InPixels(pixels(20.0)),
+                indexes: vec![RowIndex::new(0).expect("a valid index")],
+            },
+            insert(1, 3, 70),
+        ]);
+        assert_eq!(place(&app, 71), (0.0, 60.0, 50.0, 10.0), "{row_layer:?}");
+        assert!(scala.shim.drawn_texts().contains(&"row".to_owned()));
+        app.end();
+    }
 }
 
 const TOOLTIP: u64 = 60;

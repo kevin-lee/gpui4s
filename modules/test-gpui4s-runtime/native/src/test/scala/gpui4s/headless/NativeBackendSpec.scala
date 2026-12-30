@@ -26,6 +26,8 @@ object NativeBackendSpec extends Properties {
     example("the first command waits for WindowOpened, and its message changes the window", testFirstCommand),
     example("a batch from inside a click callback draws the window again", testClick),
     property("random elements: the window shows view(model) after each click", testRandomElements),
+    example("a tooltip that is a row of a list: the window shows view(model)", testTooltipRow),
+    example("a popup inside a popup over the next button: the window shows view(model)", testInnerPopup),
     example("a row with a key and a memo keeps its node after a move, and gets its click", testMovedRow),
     example("closing the window sends WindowClosed and ends the app", testClose),
     example("Cmd.quit ends the app", testQuit),
@@ -113,12 +115,19 @@ object NativeBackendSpec extends Properties {
       .flatten
       .collect { case Paint.Text(content, _, _, _, _) => content }
 
-  /** The shape without some nodes and everything below them. */
-  private def without(shape: TreeShape)(isGone: TreeShape.Node => Boolean): TreeShape = {
-    val (_, nodes) = shape.nodes.foldLeft((none[Int], List.empty[TreeShape.Node])) {
-      case ((Some(gone), nodes), node) if node.depth > gone => (gone.some, nodes)
-      case ((_, nodes), node) => if (isGone(node)) (node.depth.some, nodes) else (none, node :: nodes)
-    }
+  /** The shape without some nodes and everything below them.
+    *
+    * @param isGone gets the parent of the node, and the node. The root has no parent
+    */
+  private def without(shape: TreeShape)(isGone: (Option[TreeShape.Node], TreeShape.Node) => Boolean): TreeShape = {
+    val (_, _, nodes) =
+      shape.nodes.foldLeft((none[Int], List.empty[TreeShape.Node], List.empty[TreeShape.Node])) {
+        case ((Some(gone), around, nodes), node) if node.depth > gone => (gone.some, around, nodes)
+        case ((_, around, nodes), node) =>
+          val parents = around.dropWhile(_.depth >= node.depth)
+          if (isGone(parents.headOption, node)) (node.depth.some, parents, nodes)
+          else (none, node :: parents, node :: nodes)
+      }
     TreeShape(nodes.reverse)
   }
 
@@ -130,57 +139,88 @@ object NativeBackendSpec extends Properties {
       false
   }
 
-  /** It shows only while the mouse stays over its element. */
-  private def isTooltip(node: TreeShape.Node): Boolean = node.presentation.layer === Layer.Tooltip
+  /** A tooltip shows only while the mouse stays over its element. As a row of a list, it is a normal `div`. */
+  private def isHiddenTooltip(parent: Option[TreeShape.Node], node: TreeShape.Node): Boolean =
+    node.presentation.layer === Layer.Tooltip && !parent.exists(isList)
 
-  /** The button over each random element shows the next one.
+  /** A random element has at most this number of popups inside each other. */
+  private val RandomDepth: Int = 3
+
+  /** An inner popup is on top of each popup with fewer popups around it. So this one is on top of all popups of a random
+    * element.
+    */
+  private def onTop(element: Element[Int]): Element[Int] =
+    (0 to RandomDepth).foldLeft(element)((inner, _) => popup(Placement.at(Position(0.px, 0.px)))(inner))
+
+  def testRandomElements: Property =
+    for {
+      elements <- Gen.list(CoreGens.genElement(RandomDepth), Range.linear(1, 5)).log("elements")
+    } yield showsEach(elements)
+
+  /** Issue #51: the row is a normal `div`, so it shows with no mouse over it. */
+  def testTooltipRow: Result = {
+    val list = virtualList(Vector(0), 20.px)(index => index)(_ => tooltip(text("row"))).w(100.px).h(100.px)
+    Result.all(
+      List(
+        run(Program[Id, Int, Int]((0, Cmd.none), (msg, _) => (msg, Cmd.none), _ => list, _ => Sub.none))(
+          _.drawnTexts ==== List("row")
+        ),
+        showsEach(List(list)),
+      )
+    )
+  }
+
+  /** Issue #51: the inner popup is on top of each popup that is not inside another one. */
+  def testInnerPopup: Result = {
+    val corner = popup(Placement.at(Position(0.px, 0.px)))
+    showsEach(List(corner(corner.w(300.px).h(200.px)(text("inner")))))
+  }
+
+  /** The button over each element shows the next one.
     *
     * A list with random sizes can be outside the window, or can show some of its rows. So the window shows all texts
     * outside of the lists, and in the lists only texts of the tree. `VirtualListHeadlessSpec` checks which rows show. A
     * canvas can have no size, so it is the same for its texts.
     */
-  def testRandomElements: Property =
-    for {
-      elements <- Gen.list(CoreGens.genElement(3), Range.linear(1, 5)).log("elements")
-    } yield {
-      def view(index: Int): Element[Int]        =
-        div(
-          elements.lift(index).getOrElse(text("end")).map(_ => 0),
-          // A popup of a random element can cover the window, and the last popup is on top.
-          popup(Placement.at(Position(0.px, 0.px)))(button("next button").w(200.px).h(50.px).onClick(-1)),
-        )
-      def lines(shape: TreeShape): List[String] = textsOf(shape).flatMap(_.split("\n")).filter(_.nonEmpty)
+  private def showsEach(elements: List[Element[Int]]): Result = {
+    def view(index: Int): Element[Int]        =
+      div(
+        elements.lift(index).getOrElse(text("end")).map(_ => 0),
+        // A popup of the element can cover the window.
+        onTop(button("next button").w(200.px).h(50.px).onClick(-1)),
+      )
+    def lines(shape: TreeShape): List[String] = textsOf(shape).flatMap(_.split("\n")).filter(_.nonEmpty)
 
-      runWithBrokenImages(
-        Program[Id, Int, Int](
-          (0, Cmd.none),
-          (msg, model) => (if (msg < 0) model + 1 else model, Cmd.none),
-          view,
-          _ => Sub.none
-        )
-      ) { app =>
-        Result.all(
-          (0 to elements.length).toList.flatMap { index =>
-            val whole   = TreeShape.ofView(view(index))
-            val visible = without(TreeShape.ofView(view(index)))(isTooltip)
-            val outside = lines(without(visible)(isList))
-            val current = app.shape.getOrElse(whole)
-            val canvas  = textsOfCanvases(current).flatMap(_.split("\n"))
-            val drawn   = app.drawnTexts
-            val shows   =
-              if (outside === lines(visible) && textsOfCanvases(whole).isEmpty) drawn ==== outside
-              else
-                Result.all(
-                  List(
-                    outside.diff(drawn) ==== List.empty,
-                    drawn.filter(_.nonEmpty).diff(lines(current) ::: canvas) ==== List.empty,
-                  )
+    runWithBrokenImages(
+      Program[Id, Int, Int](
+        (0, Cmd.none),
+        (msg, model) => (if (msg < 0) model + 1 else model, Cmd.none),
+        view,
+        _ => Sub.none
+      )
+    ) { app =>
+      Result.all(
+        (0 to elements.length).toList.flatMap { index =>
+          val whole   = TreeShape.ofView(view(index))
+          val visible = without(TreeShape.ofView(view(index)))(isHiddenTooltip)
+          val outside = lines(without(visible)((_, node) => isList(node)))
+          val current = app.shape.getOrElse(whole)
+          val canvas  = textsOfCanvases(current).flatMap(_.split("\n"))
+          val drawn   = app.drawnTexts
+          val shows   =
+            if (outside === lines(visible) && textsOfCanvases(whole).isEmpty) drawn ==== outside
+            else
+              Result.all(
+                List(
+                  outside.diff(drawn) ==== List.empty,
+                  drawn.filter(_.nonEmpty).diff(lines(current) ::: canvas) ==== List.empty,
                 )
-            List(shows, app.click("next button") ==== Right(()))
-          }
-        )
-      }
+              )
+          List(shows, app.click("next button") ==== Right(()))
+        }
+      )
     }
+  }
 
   /** A row sends its place and its name, so a click shows the node, the handler and the function around the memo. */
   def testMovedRow: Result = {
