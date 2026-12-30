@@ -5,8 +5,8 @@ import cats.syntax.all.*
 
 /** A description of a part of the User Interface (UI). It is immutable data.
   *
-  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]], [[textField]], [[virtualList]] and
-  * [[memo]].
+  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]], [[textField]], [[virtualList]], [[popup]], [[menu]],
+  * [[tooltip]] and [[memo]].
   *
   * A deep tree can overflow the stack in `==`, `hashCode` and `toString`, because Scala makes them recursive.
   * No code of gpui4s calls them for an element. There is no `Eq` for it, because functions cannot be compared.
@@ -101,6 +101,19 @@ object Element {
     /** Adds children after the children that the element has. */
     def apply[B >: Msg](children: Element[B]*): Element.Div[B] =
       new Element.Div(div.styles, div.handlers, div.focusOptions, div.children ++ children.toList)
+
+    /** Sends `msg` when a person wants to close a [[popup]] or a [[menu]]: with Escape, or with a press of a mouse button
+      * outside of it. The popup stays open until `view` does not have it any more. Other elements never send it.
+      *
+      * A press on the element that the popup is in is not outside, because a click there often closes the popup itself. So
+      * put the popup into a small element, for example the button that opens it. A press in a popup inside this one is not
+      * outside too. For a popup with [[Placement.at]], each press outside of the popup counts.
+      *
+      * Escape goes to the popup on top, before an action or an `onKeyDown` gets it. While an Input Method Editor (IME) has
+      * marked text, the IME gets Escape.
+      */
+    def onDismiss[B >: Msg](msg: B): Element.Div[B] =
+      new Element.Div(div.styles, div.handlers.copy(dismiss = msg.some), div.focusOptions, div.children)
   }
 
   extension [E[+_], Msg](element: E[Msg])(using interactive: Interactive[E]) {
@@ -302,6 +315,62 @@ object Element {
 /** A container with no style, no handler and no children. */
 val div: Element.Div[Nothing] =
   new Element.Div(StateStyles.empty, Handlers.none, FocusOptions.none, List.empty)
+
+/** A `div` that shows over all other elements of the window, next to the element that it is in. It is open when `view` has
+  * it, so the model decides that:
+  * {{{
+  * val more = button("More").onClick(Msg.ToggleMenu)
+  * if (model.isOpen) more(popup(Placement.below).onDismiss(Msg.CloseMenu).bg(white)(text("Hello"))) else more
+  * }}}
+  *
+  * It takes no space in the layout, and no container cuts it off. It is as large as its content when the style gives no
+  * size. The mouse does not reach what is below it. It has the text style of the element that it is in.
+  *
+  * It leaves the focus where it is, so a person can type into a text field while it is open. When it goes away with the
+  * focus in it, the element that had the focus before gets it back.
+  *
+  * As the first element of a window, and as a row of a `virtualList`, it is a normal `div`.
+  */
+def popup(placement: Placement): Element.Div[Nothing] = layered(Layer.Popup(placement))
+
+/** A [[popup]] whose keys the shim handles, with no message:
+  * {{{
+  * menu(Placement.below).onDismiss(Msg.CloseMenu)(
+  *   menuItem("Rename").onClick(Msg.Rename(card.id)),
+  *   menuItem("Remove").onClick(Msg.Remove(card.id)),
+  * )
+  * }}}
+  *
+  * It takes the focus when it opens, and the element that had the focus before gets it back when the menu goes away. Up,
+  * Down, Home, End, Tab and Shift+Tab go from item to item, and Enter and Space click the item. An item is each element in
+  * the menu that can have the focus. A text field in the menu keeps the keys that it uses.
+  *
+  * An item does not close the menu by itself. The `update` for its message does it.
+  */
+def menu(placement: Placement): Element.Div[Nothing] = layered(Layer.Menu(placement))
+
+/** An item of a [[menu]]: a `div` with a text that can have the focus. It has no style. Use [[Element.focus]] to show which
+  * item has the focus.
+  */
+def menuItem(label: String): Element.Div[Nothing] = button(label).focusable
+
+/** A `div` that shows at the mouse, half a second after the mouse stopped over the element that it is in, with no message:
+  * {{{
+  * button("Save")(tooltip.bg(black).textColor(white).p(4.px)(text("Command+S")))
+  * }}}
+  *
+  * It goes away when the mouse leaves the element or a person presses a button. A person cannot click it. An element has at
+  * most one tooltip, the first one.
+  */
+val tooltip: Element.Div[Nothing] = layered(Layer.Tooltip)
+
+private def layered(layer: Layer): Element.Div[Nothing] =
+  new Element.Div(
+    StateStyles.empty.copy(presentation = Presentation(layer)),
+    Handlers.none,
+    FocusOptions.none,
+    List.empty,
+  )
 
 /** An image with its own colors, from its bytes or from an address. All elements with the same image share its memory, and
   * the memory is free again when no element shows it.

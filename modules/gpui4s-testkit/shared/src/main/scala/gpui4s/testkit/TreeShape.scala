@@ -1,7 +1,18 @@
 package gpui4s.testkit
 
 import cats.syntax.all.*
-import gpui4s.core.{AbsoluteLength, Action, Element, Focusability, ImageFormat, ImageSource, ImageStyle, StateStyles}
+import gpui4s.core.{
+  AbsoluteLength,
+  Action,
+  Element,
+  Focusability,
+  ImageFormat,
+  ImageSource,
+  ImageStyle,
+  Layer,
+  Presentation,
+  StateStyles
+}
 import gpui4s.protocol.*
 import gpui4s.runtime.{RenderedTree, StyleProperties}
 
@@ -18,8 +29,10 @@ import scala.annotation.tailrec
 final case class TreeShape(nodes: List[TreeShape.Node])
 object TreeShape {
 
-  /** @param actions the names of the actions that the node handles */
-  final case class Node(depth: Int, content: Content, actions: List[Action])
+  /** @param actions      the names of the actions that the node handles
+    * @param presentation how the node shows, for example as a popup
+    */
+  final case class Node(depth: Int, content: Content, actions: List[Action], presentation: Presentation)
 
   enum Content {
     case Div(
@@ -62,24 +75,20 @@ object TreeShape {
     )
   }
 
-  /** The shape that a window must have for the result of `view`. A root that is not a `div` is inside a
-    * `div`. A virtual list has all its rows.
+  /** The shape that a window must have for the result of `view`. A root that is not a `div`, or that is a popup, is
+    * inside a `div`. A virtual list has all its rows.
     */
   def ofView[Msg](element: Element[Msg]): TreeShape = {
     val shape = ofElement(element)
+    val root  = Node(
+      0,
+      Content.Div(Map.empty, Set.empty, Focusability.NotFocusable),
+      List.empty,
+      Presentation.default,
+    )
     shape.nodes match {
-      case Node(
-             _,
-             Content.Text(_) | Content.Img(_, _, _, _, _) | Content.Svg(_, _, _, _) | Content.TextField(_, _, _, _, _) |
-             Content.VirtualList(_, _, _, _, _, _),
-             _,
-           ) :: _ =>
-        TreeShape(
-          Node(0, Content.Div(Map.empty, Set.empty, Focusability.NotFocusable), List.empty) :: shape
-            .nodes
-            .map(node => node.copy(depth = node.depth + 1))
-        )
-      case Node(_, Content.Div(_, _, _), _) :: _ | Nil => shape
+      case Node(_, Content.Div(_, _, _), _, Presentation(Layer.InLayout)) :: _ | Nil => shape
+      case _ :: _ => TreeShape(root :: shape.nodes.map(node => node.copy(depth = node.depth + 1)))
     }
   }
 
@@ -90,7 +99,8 @@ object TreeShape {
       case (depth, Element.Mapped(inner, _)) :: rest => go((depth, inner) :: rest, done)
       case (depth, Element.Keyed(_, inner)) :: rest => go((depth, inner) :: rest, done)
       case (depth, Element.Memo(_, dependency, _, render)) :: rest => go((depth, render(dependency)) :: rest, done)
-      case (depth, Element.Text(content)) :: rest => go(rest, Node(depth, Content.Text(content), List.empty) :: done)
+      case (depth, Element.Text(content)) :: rest =>
+        go(rest, Node(depth, Content.Text(content), List.empty, Presentation.default) :: done)
       case (depth, Element.Img(styles, handlers, focus, source, imageStyle)) :: rest =>
         val content = Content.Img(
           stylesOf(styles),
@@ -99,7 +109,7 @@ object TreeShape {
           source.some,
           imageStyle,
         )
-        go(rest, Node(depth, content, RenderedTree.actions(handlers)) :: done)
+        go(rest, Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done)
       case (depth, Element.Svg(styles, handlers, focus, data)) :: rest =>
         val content = Content.Svg(
           stylesOf(styles),
@@ -107,7 +117,7 @@ object TreeShape {
           focus.focusability,
           ImageSource.bytes(ImageFormat.Svg, data).some,
         )
-        go(rest, Node(depth, content, RenderedTree.actions(handlers)) :: done)
+        go(rest, Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done)
       case (depth, Element.TextField(styles, handlers, focus, text, placeholder)) :: rest =>
         val content = Content.TextField(
           stylesOf(styles),
@@ -116,7 +126,7 @@ object TreeShape {
           text,
           placeholder,
         )
-        go(rest, Node(depth, content, RenderedTree.actions(handlers)) :: done)
+        go(rest, Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done)
       case (depth, Element.VirtualList(styles, handlers, focus, rowHeight, rows)) :: rest =>
         val indexes = (0 until rows.count).toList
         val content = Content.VirtualList(
@@ -129,11 +139,14 @@ object TreeShape {
         )
         go(
           indexes.map(index => (depth + 1, rows.elementAt(index))) ::: rest,
-          Node(depth, content, RenderedTree.actions(handlers)) :: done
+          Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done
         )
       case (depth, Element.Div(styles, handlers, focus, children)) :: rest =>
         val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers), focus.focusability)
-        go(children.map((depth + 1, _)) ::: rest, Node(depth, content, RenderedTree.actions(handlers)) :: done)
+        go(
+          children.map((depth + 1, _)) ::: rest,
+          Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done
+        )
     }
     TreeShape(go(List((0, element)), List.empty))
   }
@@ -144,18 +157,28 @@ object TreeShape {
     def go(waiting: List[(Int, NodeId)], done: List[Node]): Option[List[Node]] = waiting match {
       case Nil => done.reverse.some
       case (depth, id) :: rest =>
-        val actions = tree.actions.getOrElse(id, List.empty)
+        val actions      = tree.actions.getOrElse(id, List.empty)
+        val presentation = tree.presentations.getOrElse(id, Presentation.default)
         tree.nodes.get(id) match {
-          case Some(ReferenceNode.Text(content)) => go(rest, Node(depth, Content.Text(content), List.empty) :: done)
+          case Some(ReferenceNode.Text(content)) =>
+            go(rest, Node(depth, Content.Text(content), List.empty, Presentation.default) :: done)
           case Some(ReferenceNode.Img(styles, listeners, focusability, image, imageStyle)) =>
             val source = image.flatMap(tree.images.get)
-            go(rest, Node(depth, Content.Img(styles, listeners, focusability, source, imageStyle), actions) :: done)
+            go(
+              rest,
+              Node(
+                depth,
+                Content.Img(styles, listeners, focusability, source, imageStyle),
+                actions,
+                presentation
+              ) :: done
+            )
           case Some(ReferenceNode.Svg(styles, listeners, focusability, image)) =>
             val source = image.flatMap(tree.images.get)
-            go(rest, Node(depth, Content.Svg(styles, listeners, focusability, source), actions) :: done)
+            go(rest, Node(depth, Content.Svg(styles, listeners, focusability, source), actions, presentation) :: done)
           case Some(ReferenceNode.TextField(styles, listeners, focusability, text, placeholder)) =>
             val content = Content.TextField(styles, listeners, focusability, text.text, placeholder)
-            go(rest, Node(depth, content, actions) :: done)
+            go(rest, Node(depth, content, actions, presentation) :: done)
           case Some(ReferenceNode.VirtualList(styles, listeners, focusability, children, rows)) =>
             val content = Content.VirtualList(
               styles,
@@ -165,10 +188,10 @@ object TreeShape {
               rows.height,
               rows.indexes.map(_.value),
             )
-            go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content, actions) :: done)
+            go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content, actions, presentation) :: done)
           case Some(ReferenceNode.Div(styles, listeners, focusability, children)) =>
             val content = Content.Div(styles, listeners, focusability)
-            go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content, actions) :: done)
+            go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content, actions, presentation) :: done)
           case None => none
         }
     }

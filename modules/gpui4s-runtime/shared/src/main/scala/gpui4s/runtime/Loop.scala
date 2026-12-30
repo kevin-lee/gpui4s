@@ -318,6 +318,8 @@ private[gpui4s] object Loop {
       }
     case Event.ActionCalled(node, action) =>
       handleNodeEvent(program, tree, progress, node, ())(_.actions.get(action).map(msg => _ => msg.some))
+    case Event.Dismissed(node) =>
+      handleNodeEvent(program, tree, progress, node, ())(_.dismiss.map(msg => _ => msg.some))
     // It is a request, and `answer` handles it.
     case Event.RowsNeeded(node, _, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.ClipboardRead(request, result) =>

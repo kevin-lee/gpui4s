@@ -43,7 +43,7 @@ object ActionSpec extends Properties {
 
     def texts: List[String] =
       backend.shape(WindowId(1L)).toList.flatMap(_.nodes).collect {
-        case TreeShape.Node(_, TreeShape.Content.Text(content), _) => content
+        case TreeShape.Node(_, TreeShape.Content.Text(content), _, _) => content
       }
   }
 

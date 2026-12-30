@@ -32,6 +32,10 @@ pub enum CodeKind {
     ImageColors,
     TextUpdate,
     ClipboardResult,
+    Layer,
+    Placement,
+    Side,
+    Alignment,
 }
 
 /// The part of a message that has a number with limits.

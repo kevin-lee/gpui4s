@@ -3,6 +3,7 @@ use super::number::{
     ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision,
     WindowId,
 };
+use super::reader::{Read, Reader, Result};
 use super::style::coded_enum;
 use super::writer::{Write, Writer};
 
@@ -230,6 +231,10 @@ pub enum Event {
         node: NodeId,
         action: String,
     },
+    /// A person pressed Escape or a mouse button outside this popup.
+    Dismissed {
+        node: NodeId,
+    },
     WindowOpened {
         id: WindowId,
     },
@@ -269,6 +274,7 @@ pub(super) mod code {
     pub const TEXT_CHANGED: u16 = 0x000b;
     pub const ROWS_NEEDED: u16 = 0x000c;
     pub const ACTION_CALLED: u16 = 0x000d;
+    pub const DISMISSED: u16 = 0x000e;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
@@ -281,6 +287,15 @@ pub(super) mod code {
 pub(super) mod start_failure {
     pub const WINDOW_NOT_OPENED: u8 = 0;
     pub const FONT_NOT_LOADED: u8 = 1;
+}
+
+impl Read for Position {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        Ok(Position {
+            x: Pixels::read(reader)?,
+            y: Pixels::read(reader)?,
+        })
+    }
 }
 
 impl Write for Position {
@@ -353,6 +368,7 @@ impl Event {
             Event::KeyUp { node, .. } => Some((*node, EventKind::KeyUp)),
             Event::Focus { node } => Some((*node, EventKind::Focus)),
             Event::Blur { node } => Some((*node, EventKind::Blur)),
+            Event::Dismissed { node } => Some((*node, EventKind::Dismiss)),
             Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
@@ -472,6 +488,9 @@ impl Event {
                     node.write(payload);
                     payload.string(action);
                 });
+            }
+            Event::Dismissed { node } => {
+                writer.message(code::DISMISSED, |payload| node.write(payload));
             }
             Event::WindowOpened { id } => {
                 writer.message(code::WINDOW_OPENED, |payload| id.write(payload));

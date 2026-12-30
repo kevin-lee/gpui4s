@@ -1,7 +1,7 @@
 package gpui4s.runtime
 
 import cats.syntax.all.*
-import gpui4s.core.{StateStyles, Style}
+import gpui4s.core.{Presentation, StateStyles, Style}
 import gpui4s.protocol.*
 
 /** The style of the app as properties of the protocol.
@@ -65,7 +65,11 @@ private[gpui4s] object StyleProperties {
       stateCommands(id, StyleState.Active, previous.active, next.active) :::
       stateCommands(id, StyleState.InFocus, previous.inFocus, next.inFocus) :::
       stateCommands(id, StyleState.Focus, previous.focus, next.focus) :::
-      stateCommands(id, StyleState.FocusVisible, previous.focusVisible, next.focusVisible)
+      stateCommands(id, StyleState.FocusVisible, previous.focusVisible, next.focusVisible) :::
+      presentationCommands(id, previous.presentation, next.presentation)
+
+  private def presentationCommands(id: NodeId, previous: Presentation, next: Presentation): List[Command] =
+    if (previous === next) List.empty else List(Command.SetLayer(id, next.layer))
 
   private def stateCommands(id: NodeId, state: StyleState, previous: Style, next: Style): List[Command] =
     if (previous === next) {

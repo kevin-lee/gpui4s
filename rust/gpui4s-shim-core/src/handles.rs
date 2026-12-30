@@ -34,6 +34,10 @@ pub(crate) struct Handles {
     /// The node that this frame scrolls into view, with the containers around it that scroll. A row of a
     /// virtual list takes it later than the other nodes.
     revealed_now: Option<(NodeId, Vec<Scroller>)>,
+    /// Where some nodes are in the last frame. Only the nodes that need it are here.
+    bounds: HashMap<NodeId, Bounds<Pixels>>,
+    /// The popups and menus of the last frame. The one on top is the last one.
+    layers: Vec<NodeId>,
 }
 
 impl Handles {
@@ -81,6 +85,25 @@ impl Handles {
     /// Call it at the start of a frame. A request is for one frame.
     pub fn start_frame(&mut self, tree: &RetainedTree) {
         self.revealed_now = self.reveal.take().map(|id| (id, self.scrollers(tree, id)));
+        self.bounds.clear();
+        self.layers.clear();
+    }
+
+    pub fn measured(&mut self, id: NodeId, bounds: Bounds<Pixels>) {
+        self.bounds.insert(id, bounds);
+    }
+
+    /// Where the last frame shows a node. `None` means that nothing measured it.
+    pub fn bounds(&self, id: NodeId) -> Option<Bounds<Pixels>> {
+        self.bounds.get(&id).copied()
+    }
+
+    pub fn layer_drawn(&mut self, id: NodeId) {
+        self.layers.push(id);
+    }
+
+    pub fn layers(&self) -> &[NodeId] {
+        &self.layers
     }
 
     /// The containers around the node that scroll, the inner one first, when the node must come into

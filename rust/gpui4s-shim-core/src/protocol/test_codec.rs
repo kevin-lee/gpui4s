@@ -242,6 +242,10 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 payload.list(actions);
             });
         }
+        Command::SetLayer { id, layer } => writer.message(command_code::SET_LAYER, |payload| {
+            id.write(payload);
+            layer.write(payload);
+        }),
         Command::OpenWindow {
             id,
             options,
@@ -332,15 +336,6 @@ impl Read for Keystroke {
             key,
             key_char,
             modifiers: read_modifiers(reader)?,
-        })
-    }
-}
-
-impl Read for Position {
-    fn read(reader: &mut Reader<'_>) -> Result<Self> {
-        Ok(Position {
-            x: Pixels::read(reader)?,
-            y: Pixels::read(reader)?,
         })
     }
 }
@@ -476,6 +471,9 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         event_code::ACTION_CALLED => Event::ActionCalled {
             node: NodeId::read(reader)?,
             action: reader.string()?,
+        },
+        event_code::DISMISSED => Event::Dismissed {
+            node: NodeId::read(reader)?,
         },
         event_code::WINDOW_OPENED => Event::WindowOpened {
             id: WindowId::read(reader)?,

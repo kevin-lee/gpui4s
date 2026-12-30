@@ -179,6 +179,7 @@ object CoreGens {
       handlers.focus.map(_.some),
       handlers.blur.map(_.some),
       handlers.textChanged.map(_(text)),
+      handlers.dismiss.map(_.some),
     ) ::: Actions.map(action => handlers.actions.get(action).map(_.some))
   }
   object NodeEvents {
@@ -292,8 +293,29 @@ object CoreGens {
       in     <- genOther
       focus  <- genOther
       seen   <- genOther
-    } yield StateStyles(base, hover, active, in, focus, seen)
+    } yield StateStyles(base, hover, active, in, focus, seen, Presentation.default)
   }
+
+  def genPlacement: Gen[Placement] =
+    Gen.choice1(
+      for {
+        side      <- genOf(Side.values)
+        alignment <- genOf(Alignment.values)
+        space     <- genPixels
+      } yield Placement.Beside(side, alignment, space),
+      for {
+        x <- genPixels
+        y <- genPixels
+      } yield Placement.at(Position(x, y)),
+    )
+
+  def genLayer: Gen[Layer] =
+    Gen.choice1(
+      Gen.constant(Layer.InLayout),
+      genPlacement.map(Layer.Popup(_)),
+      genPlacement.map(Layer.Menu(_)),
+      Gen.constant(Layer.Tooltip),
+    )
 
   /** A handler that always gives a message, that uses the event, or that gives no message for some events. */
   private def genHandler[E](number: E => Int, isFirst: E => Boolean): Gen[E => Option[Int]] =
@@ -321,7 +343,22 @@ object CoreGens {
       focus     <- Gen.int(Range.linear(0, 100)).option
       blur      <- Gen.int(Range.linear(0, 100)).option
       actions   <- genActions
-    } yield Handlers(click, mouseDown, mouseUp, mouseMove, hover, scroll, keyDown, keyUp, focus, blur, none, actions)
+      dismiss   <- Gen.int(Range.linear(0, 100)).option
+    } yield Handlers(
+      click,
+      mouseDown,
+      mouseUp,
+      mouseMove,
+      hover,
+      scroll,
+      keyDown,
+      keyUp,
+      focus,
+      blur,
+      none,
+      actions,
+      dismiss
+    )
   }
 
   /** The actions that a random element handles. */
@@ -489,6 +526,7 @@ object CoreGens {
       styles   <- genStateStyles
       handlers <- genHandlers
       focus    <- genFocusOptions
+      layer    <- Gen.frequency1(3 -> Gen.constant(Layer.InLayout), 1 -> genLayer)
       elements <- Gen.list(genElementWith(depth - 1, siblingKeys), Range.linear(0, 5))
       keys     <- Gen.list(genKey.option, Range.singleton(elements.length))
     } yield {
@@ -497,7 +535,7 @@ object CoreGens {
           (used + key, element.key(key))
         case (used, (element, _)) => (used, element)
       }
-      Element.Div(styles, handlers, focus, children)
+      Element.Div(styles.copy(presentation = Presentation(layer)), handlers, focus, children)
     }
 
 }

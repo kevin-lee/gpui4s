@@ -11,6 +11,7 @@ mod command;
 mod error;
 mod event;
 mod image;
+mod layer;
 mod number;
 mod reader;
 mod style;
@@ -34,6 +35,7 @@ pub use event::{
     Position, ScrollDelta, StartFailure,
 };
 pub use image::{ImageColors, ImageFormat, ImageSource, ImageStyle, ObjectFit};
+pub use layer::{Alignment, Layer, Placement, Side};
 pub use number::{
     ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, NodeId, Opacity, Pixels, Rems,
     RequestId, RowCount, RowIndex, TextRevision, WindowId,

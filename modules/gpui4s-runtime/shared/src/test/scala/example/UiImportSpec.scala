@@ -89,6 +89,15 @@ object UiImportSpec extends Properties {
         .onKeyUp(KeyName.Enter, model)
         .onAction(Save, 1)
 
+    private val place: Placement = Placement.below.end.gap(2.px)
+
+    private def popups(model: Int): Element[Int] =
+      button("More").onClick(1)(
+        tooltip.p(4.px)(text("More")),
+        popup(place).onDismiss(0)(text("Hello")),
+        menu(Placement.at(Position(1.px, 2.px))).onDismiss(0)(menuItem("Rename").onClick(model)),
+      )
+
     private val icon: ImageBytes = ImageBytes.ofText("<svg/>")
 
     private def images: Element[Int] =
@@ -123,6 +132,7 @@ object UiImportSpec extends Properties {
           mouse(model),
           keyboard(model),
           images,
+          popups(model),
           textField("").placeholder("Name").onTextChanged(_.length),
           virtualList(Vector(1, 2, 3), 20.px)(identity)(n => button(n.toString).onClick(n)).h(100.px).onFocus(1),
         )
@@ -132,7 +142,7 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 8
+      case Element.Div(_, _, _, children) => children.length ==== 9
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
            Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
            Element.VirtualList(_, _, _, _, _) =>

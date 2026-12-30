@@ -1,25 +1,27 @@
 //! Builds GPUI elements from the retained tree.
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Element, ElementId, GlobalElementId, ImageCacheError,
-    InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Point, ScrollEvent, SharedString,
-    Size, StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, Window, canvas, div,
-    img,
+    AnyElement, App, AppContext, Bounds, ClickEvent, Element, ElementId, GlobalElementId,
+    ImageCacheError, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
+    LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Point, ScrollEvent,
+    SharedString, Size, StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, Window,
+    canvas, div, img,
 };
 
 use crate::handles::{Handles, Scroller, scroll_into_view};
 use crate::images::{ImageLoader, ImageRequest, paint_svg};
+use crate::layers::{LayerElement, MAX_LAYERS, Measured, TooltipView};
 use crate::list::{RowsElement, is_drawn};
 use crate::protocol::{
     AbsoluteLength, AlignContent, AlignItems, ClickCount, ClickSource, Color, CursorStyle,
     DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, ImageColors,
-    ImageId, ImageSource, KeyPress, Keystroke, Length, Lines, Listeners, Modifiers, MouseButton,
-    NodeId, ObjectFit, Overflow, Pixels, Position, ScrollDelta, StyleProperty,
+    ImageId, ImageSource, KeyPress, Keystroke, Layer, Length, Lines, Listeners, Modifiers,
+    MouseButton, NodeId, ObjectFit, Overflow, Pixels, Placement, Position, ScrollDelta,
+    StyleProperty,
 };
 use crate::text_field::{self, FieldHost, FieldLine};
 use crate::tree::{
-    Frame, ImgNode, ListNode, Node, RetainedTree, StyleTable, SvgNode, TextFieldNode,
+    DivNode, Frame, ImgNode, ListNode, Node, RetainedTree, StyleTable, SvgNode, TextFieldNode,
 };
 use std::ops::Range;
 
@@ -35,6 +37,8 @@ pub const MAX_DRAWN_LEVELS: usize = 256;
 pub(crate) struct Drawn {
     /// A node was below [`MAX_DRAWN_LEVELS`], so it does not show.
     pub too_deep: bool,
+    /// A popup was inside more than [`MAX_LAYERS`] other ones, so it does not show.
+    pub too_many_layers: bool,
     /// The texts, from the root down and from the first child to the last.
     #[cfg(any(test, feature = "drawn-texts"))]
     pub texts: Vec<String>,
@@ -57,6 +61,35 @@ pub(crate) trait EventSink: FieldHost {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<(usize, AnyElement)>;
+
+    /// Runs a function with what the window keeps for its nodes. `None` means that the window is gone.
+    fn with_handles<A>(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        body: impl FnOnce(&mut Handles) -> A,
+    ) -> Option<A>;
+
+    /// GPUI draws a popup or a menu in this frame.
+    fn layer_drawn(&self, id: NodeId, window: &mut Window, cx: &mut App);
+
+    /// A mouse button went down outside a popup that listens to it.
+    fn pressed_outside(
+        &self,
+        id: NodeId,
+        place: Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    );
+
+    /// The content of a tooltip that shows now. `None` means that the node is gone.
+    fn tooltip_content(
+        &self,
+        id: NodeId,
+        level: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement>;
 }
 
 /// A transparent layer over all elements of a window. The mouse does not reach what is below it.
@@ -98,6 +131,7 @@ pub(crate) fn build_root(
         sink,
         handles,
         cx,
+        is_covered: layer.is_some(),
         drawn: Drawn::default(),
     };
     let built = builder.build(root, 1, layer);
@@ -112,6 +146,29 @@ pub(crate) struct ListView<'a> {
     pub busy: &'a [NodeId],
     /// The level of the rows in the tree.
     pub level: usize,
+    /// GPUI draws a question over the window.
+    pub is_covered: bool,
+}
+
+/// Builds the content of a tooltip.
+pub(crate) fn build_tooltip(
+    tree: &RetainedTree,
+    id: NodeId,
+    level: usize,
+    sink: &impl EventSink,
+    handles: &mut Handles,
+    cx: &App,
+) -> (Option<AnyElement>, Drawn) {
+    let mut builder = Builder {
+        tree,
+        sink,
+        handles,
+        cx,
+        is_covered: false,
+        drawn: Drawn::default(),
+    };
+    let built = builder.build(id, level, None);
+    (built.map(|built| built.element), builder.drawn)
 }
 
 /// Builds the rows of a virtual list that the tree has now: the ones near the view, and the busy ones.
@@ -128,6 +185,7 @@ pub(crate) fn build_rows(
         sink,
         handles,
         cx,
+        is_covered: view.is_covered,
         drawn: Drawn::default(),
     };
     let &ListView {
@@ -167,6 +225,8 @@ struct Builder<'a, S> {
     sink: &'a S,
     handles: &'a mut Handles,
     cx: &'a App,
+    /// GPUI draws a question over the window, so no popup gets the mouse.
+    is_covered: bool,
     drawn: Drawn,
 }
 
@@ -206,27 +266,125 @@ impl<S: EventSink> Builder<'_, S> {
             Node::Svg(node) => Some(self.svg(id, node)),
             Node::TextField(node) => Some(self.text_field(id, node)),
             Node::VirtualList(node) => Some(self.virtual_list(id, node, level)),
-            Node::Div(node) => {
-                let frame = &node.frame;
-                let mut element = div();
-                refine(element.style(), &frame.styles.base);
-                let mut has_state = frame.has_state;
-                for &child in &node.children {
-                    if let Some(child) = self.build(child, level + 1, None) {
-                        has_state |= child.has_state;
-                        element = element.child(child.element);
-                    }
-                }
-                let element = element
-                    .children(self.reveal_element(id, frame))
-                    .children(layer.map(InputLayer::into_element));
-                Some(self.finish(element, id, frame, has_state))
-            }
+            Node::Div(node) => Some(self.div(id, node, level, layer, false)),
         }
     }
 
+    /// `is_layer` means that the element shows over the other elements, so the mouse must not reach what is
+    /// below it.
+    fn div(
+        &mut self,
+        id: NodeId,
+        node: &DivNode,
+        level: usize,
+        layer: Option<InputLayer>,
+        is_layer: bool,
+    ) -> Built {
+        let frame = &node.frame;
+        let mut element = div();
+        refine(element.style(), &frame.styles.base);
+        let mut has_state = frame.has_state;
+        let mut has_popup = false;
+        let mut tooltip = None;
+        for &child in &node.children {
+            let layer = self.tree.layer(child);
+            let built = match layer.placement() {
+                Some(placement) => {
+                    has_popup = true;
+                    self.popup(child, id, placement, level + 1)
+                }
+                None if layer == Layer::Tooltip => {
+                    tooltip = tooltip.or(Some((child, level + 1)));
+                    None
+                }
+                None => self.build(child, level + 1, None),
+            };
+            if let Some(built) = built {
+                has_state |= built.has_state;
+                element = element.child(built.element);
+            }
+        }
+        element = element
+            .children(self.reveal_element(id, frame))
+            .children(layer.map(InputLayer::into_element));
+        if is_layer {
+            element = element.occlude();
+            if self.is_covered {
+                let cover = div().absolute().top_0().left_0().size_full().occlude();
+                element = element.child(cover);
+            }
+            if frame.listeners.contains(EventKind::Dismiss) {
+                let sink = self.sink.clone();
+                element = element.on_mouse_down_out(move |down, window, cx| {
+                    sink.pressed_outside(id, down.position, window, cx);
+                });
+            }
+        }
+        let mut built = self.finish_with(element, id, frame, has_state, tooltip);
+        if has_popup {
+            built.element = Measured {
+                sink: self.sink.clone(),
+                id,
+                element: built.element,
+            }
+            .into_any_element();
+        }
+        built
+    }
+
+    /// A popup or a menu, as a child of the element that it belongs to.
+    fn popup(
+        &mut self,
+        id: NodeId,
+        anchor: NodeId,
+        placement: Placement,
+        level: usize,
+    ) -> Option<Built> {
+        let Some(Node::Div(node)) = self.tree.node(id) else {
+            return None;
+        };
+        if level > MAX_DRAWN_LEVELS {
+            self.drawn.too_deep = true;
+            return None;
+        }
+        let around = (self.tree.ancestors(id))
+            .filter(|&around| self.tree.layer(around).placement().is_some())
+            .count();
+        if around >= MAX_LAYERS {
+            self.drawn.too_many_layers = true;
+            return None;
+        }
+        let Built { element, has_state } = self.div(id, node, level, None, true);
+        let element = LayerElement {
+            sink: self.sink.clone(),
+            id,
+            anchor,
+            placement,
+            content: Some(element),
+        };
+        Some(Built {
+            element: element.into_any_element(),
+            has_state,
+        })
+    }
+
     /// Adds the listeners, and what needs state in GPUI.
-    fn finish<E>(&mut self, mut element: E, id: NodeId, frame: &Frame, has_state: bool) -> Built
+    fn finish<E>(&mut self, element: E, id: NodeId, frame: &Frame, has_state: bool) -> Built
+    where
+        E: InteractiveElement + Styled + Element,
+    {
+        self.finish_with(element, id, frame, has_state, None)
+    }
+
+    /// `tooltip` is the node of the tooltip with its level.
+    fn finish_with<E>(
+        &mut self,
+        mut element: E,
+        id: NodeId,
+        frame: &Frame,
+        has_state: bool,
+        tooltip: Option<(NodeId, usize)>,
+    ) -> Built
     where
         E: InteractiveElement + Styled + Element,
     {
@@ -234,8 +392,15 @@ impl<S: EventSink> Builder<'_, S> {
         // Only a build with `test-support` keeps the selector.
         let element = element.debug_selector(|| debug_selector(id));
         let element = if has_state {
-            self.with_state(element.id(element_id(id)), id, frame)
-                .into_any_element()
+            let mut element = self.with_state(element.id(element_id(id)), id, frame);
+            if let Some((id, level)) = tooltip.filter(|_| !self.is_covered) {
+                let sink = self.sink.clone();
+                element = element.tooltip(move |_window, cx| {
+                    let sink = sink.clone();
+                    cx.new(|_cx| TooltipView { sink, id, level }).into()
+                });
+            }
+            element.into_any_element()
         } else {
             element.into_any_element()
         };

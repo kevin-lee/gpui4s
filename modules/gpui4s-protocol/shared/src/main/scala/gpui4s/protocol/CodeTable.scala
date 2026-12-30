@@ -151,6 +151,27 @@ private[protocol] object CodeTable {
     },
   )
 
+  val side: CodeTable[Side] = CodeTable(
+    CodeKind.Side,
+    Side.values.toList,
+    {
+      case Side.Below => 0
+      case Side.Above => 1
+      case Side.Right => 2
+      case Side.Left => 3
+    },
+  )
+
+  val alignment: CodeTable[Alignment] = CodeTable(
+    CodeKind.Alignment,
+    Alignment.values.toList,
+    {
+      case Alignment.Start => 0
+      case Alignment.Center => 1
+      case Alignment.End => 2
+    },
+  )
+
   val cursorStyle: CodeTable[CursorStyle] = CodeTable(
     CodeKind.CursorStyle,
     CursorStyle.values.toList,

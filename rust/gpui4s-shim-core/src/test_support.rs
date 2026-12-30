@@ -244,6 +244,12 @@ impl TestApp {
             .write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
     }
 
+    /// Moves the clock of the app forward. GPUI then runs the timers that are due.
+    pub fn advance(&self, time: Duration) {
+        self.cx.background_executor.advance_clock(time);
+        self.cx.run_until_parked();
+    }
+
     /// Does what GPUI does directly before it draws a frame. The test platform has no frames.
     pub fn next_frame(&self) {
         if let Some(mut window) = self.window() {

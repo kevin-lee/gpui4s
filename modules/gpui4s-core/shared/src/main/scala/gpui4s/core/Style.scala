@@ -171,6 +171,7 @@ object Style {
   * @param inFocus while the element has the focus, or is inside an element that has it
   * @param focus while the element has the focus
   * @param focusVisible while the element has the focus and the last input came from the keyboard
+  * @param presentation what is not a style, for example that the element is a popup. It is the same for all states
   */
 final case class StateStyles(
   base: Style,
@@ -179,9 +180,18 @@ final case class StateStyles(
   inFocus: Style,
   focus: Style,
   focusVisible: Style,
+  presentation: Presentation,
 ) derives Eq,
       Show
 object StateStyles {
   val empty: StateStyles =
-    StateStyles(Style.empty, Style.empty, Style.empty, Style.empty, Style.empty, Style.empty)
+    StateStyles(
+      Style.empty,
+      Style.empty,
+      Style.empty,
+      Style.empty,
+      Style.empty,
+      Style.empty,
+      Presentation.default,
+    )
 }

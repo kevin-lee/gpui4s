@@ -407,6 +407,10 @@ object ReferenceTreeSpec extends Properties {
         id      <- genId
         actions <- Gen.list(Gen.elementUnsafe(CoreGens.Actions), Range.linear(0, 3))
       } yield Command.SetActions(id, actions),
+      for {
+        id    <- genId
+        layer <- CoreGens.genLayer
+      } yield Command.SetLayer(id, layer),
       Gen.list(CoreGens.genKeyBinding, Range.linear(0, 2)).map(Command.SetKeyBindings(_)),
       // Most lists of the random trees have few children, so many of these commands are valid.
       for {

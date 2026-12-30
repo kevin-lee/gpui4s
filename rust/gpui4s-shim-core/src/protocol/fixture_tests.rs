@@ -477,6 +477,33 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
             ],
         ),
         (
+            "set-layer",
+            Side::ALL
+                .iter()
+                .zip(Alignment::ALL.iter().cycle())
+                .map(|(&side, &alignment)| Layer::Popup {
+                    placement: Placement::Beside {
+                        side,
+                        alignment,
+                        gap: pixels(4.5),
+                    },
+                })
+                .chain([
+                    Layer::Menu {
+                        placement: Placement::At {
+                            position: Position {
+                                x: pixels(120.0),
+                                y: pixels(-1.0),
+                            },
+                        },
+                    },
+                    Layer::Tooltip,
+                    Layer::InLayout,
+                ])
+                .map(|layer| Command::SetLayer { id: node(1), layer })
+                .collect(),
+        ),
+        (
             "set-key-bindings",
             vec![
                 Command::SetKeyBindings {
@@ -817,6 +844,7 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
                 action: "검색".to_owned(),
             }],
         ),
+        ("dismissed", vec![Event::Dismissed { node: node(1) }]),
         (
             "clipboard-read",
             [
@@ -1220,6 +1248,26 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "fraction-as-row-height",
             one(COMMANDS, 0x1a, &[&ID, &[1, 0, 0, 0], &[2, 0, 0, 0, 0]]),
             unknown_code(CodeKind::LengthUnit, 2, 30),
+        ),
+        (
+            "unknown-layer",
+            one(COMMANDS, 0x1c, &[&ID, &[4]]),
+            unknown_code(CodeKind::Layer, 4, 26),
+        ),
+        (
+            "unknown-placement",
+            one(COMMANDS, 0x1c, &[&ID, &[1, 2]]),
+            unknown_code(CodeKind::Placement, 2, 27),
+        ),
+        (
+            "unknown-side",
+            one(COMMANDS, 0x1c, &[&ID, &[2, 0, 4, 0], &[0; 4]]),
+            unknown_code(CodeKind::Side, 4, 28),
+        ),
+        (
+            "unknown-alignment",
+            one(COMMANDS, 0x1c, &[&ID, &[1, 0, 0, 3], &[0; 4]]),
+            unknown_code(CodeKind::Alignment, 3, 29),
         ),
         (
             "image-length-too-large",

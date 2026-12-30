@@ -10,6 +10,7 @@ import gpui4s.core.{
   ImageSource,
   ImageStyle,
   KeyBinding,
+  Layer,
   WindowOptions
 }
 
@@ -61,6 +62,9 @@ enum EventKind derives Eq, Show {
 
   /** The node loses the focus of the keyboard. */
   case Blur
+
+  /** A person pressed Escape or a mouse button outside a popup. */
+  case Dismiss
 }
 
 /** A message from Scala to the Rust shim.
@@ -110,6 +114,9 @@ enum Command derives Eq, Show {
 
   /** Replaces the names of the actions that the node handles. */
   case SetActions(id: NodeId, actions: List[Action])
+
+  /** Says how a `Div` shows. A popup needs a parent, because it shows next to it. */
+  case SetLayer(id: NodeId, layer: Layer)
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)

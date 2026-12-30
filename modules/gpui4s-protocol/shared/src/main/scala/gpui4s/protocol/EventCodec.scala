@@ -72,11 +72,6 @@ object EventCodec {
         writer.string(reason)
     }
 
-  private def writePosition(writer: ByteWriter, position: Position): Unit = {
-    writer.f32(position.x.value)
-    writer.f32(position.y.value)
-  }
-
   private def writeModifiers(writer: ByteWriter, modifiers: Set[ModifierKey]): Unit =
     writer.u8(modifiers.toList.map(bit).sum)
 
@@ -90,7 +85,7 @@ object EventCodec {
   ): Unit = {
     writer.u64(node.value)
     CodeTable.mouseButton.write(writer, button)
-    writePosition(writer, position)
+    StyleCodec.writePosition(writer, position)
     writeModifiers(writer, modifiers)
     writer.u32(count.value)
   }
@@ -122,7 +117,7 @@ object EventCodec {
       writer.message(EventCode.Click.code) { payload =>
         payload.u64(node.value)
         CodeTable.clickSource.write(payload, source)
-        writePosition(payload, position)
+        StyleCodec.writePosition(payload, position)
         writeModifiers(payload, modifiers)
         payload.u32(count.value)
       }
@@ -133,7 +128,7 @@ object EventCodec {
     case Event.MouseMove(node, position, pressed, modifiers) =>
       writer.message(EventCode.MouseMove.code) { payload =>
         payload.u64(node.value)
-        writePosition(payload, position)
+        StyleCodec.writePosition(payload, position)
         CodeTable.pressedButton.write(payload, pressed)
         writeModifiers(payload, modifiers)
       }
@@ -145,7 +140,7 @@ object EventCodec {
     case Event.Scroll(node, position, delta, modifiers) =>
       writer.message(EventCode.Scroll.code) { payload =>
         payload.u64(node.value)
-        writePosition(payload, position)
+        StyleCodec.writePosition(payload, position)
         writeDelta(payload, delta)
         writeModifiers(payload, modifiers)
       }
@@ -182,6 +177,8 @@ object EventCodec {
         payload.u64(node.value)
         payload.string(action.value)
       }
+    case Event.Dismissed(node) =>
+      writer.message(EventCode.Dismissed.code)(_.u64(node.value))
     case Event.WindowOpened(id) =>
       writer.message(EventCode.WindowOpened.code)(_.u64(id.value))
     case Event.WindowClosed(id) =>
@@ -214,12 +211,6 @@ object EventCodec {
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
 
   private val nodeId: Decoder[NodeId] = Decoder.u64.map(NodeId(_))
-
-  private val position: Decoder[Position] =
-    for {
-      x <- StyleCodec.pixels
-      y <- StyleCodec.pixels
-    } yield Position(x, y)
 
   private val clickCount: Decoder[ClickCount] = Decoder.nonNegativeInt(NumberKind.ClickCount)(ClickCount.from)
 
@@ -268,7 +259,7 @@ object EventCodec {
     for {
       node      <- nodeId
       button    <- CodeTable.mouseButton.decoder
-      position  <- position
+      position  <- StyleCodec.position
       modifiers <- modifiers
       count     <- clickCount
     } yield toEvent(node, button, position, modifiers, count)
@@ -311,7 +302,7 @@ object EventCodec {
       for {
         node      <- nodeId
         source    <- CodeTable.clickSource.decoder
-        position  <- position
+        position  <- StyleCodec.position
         modifiers <- modifiers
         count     <- clickCount
       } yield Event.Click(node, source, position, modifiers, count)
@@ -320,7 +311,7 @@ object EventCodec {
     case EventCode.MouseMove =>
       for {
         node      <- nodeId
-        position  <- position
+        position  <- StyleCodec.position
         pressed   <- CodeTable.pressedButton.decoder
         modifiers <- modifiers
       } yield Event.MouseMove(node, position, pressed, modifiers)
@@ -332,7 +323,7 @@ object EventCodec {
     case EventCode.Scroll =>
       for {
         node      <- nodeId
-        position  <- position
+        position  <- StyleCodec.position
         delta     <- scrollDelta
         modifiers <- modifiers
       } yield Event.Scroll(node, position, delta, modifiers)
@@ -367,6 +358,7 @@ object EventCodec {
         node   <- nodeId
         action <- Decoder.string
       } yield Event.ActionCalled(node, Action(action))
+    case EventCode.Dismissed => nodeId.map(Event.Dismissed(_))
     case EventCode.WindowOpened => windowId.map(Event.WindowOpened(_))
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))

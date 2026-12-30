@@ -42,6 +42,7 @@ object CommandCodec {
     case EventKind.KeyUp => 128
     case EventKind.Focus => 256
     case EventKind.Blur => 512
+    case EventKind.Dismiss => 1024
   }
 
   private val events: Decoder[Set[EventKind]] = {
@@ -235,6 +236,11 @@ object CommandCodec {
         payload.u64(id.value)
         payload.list(actions)(action => payload.string(action.value))
       }
+    case Command.SetLayer(id, layer) =>
+      writer.message(CommandCode.SetLayer.code) { payload =>
+        payload.u64(id.value)
+        LayerCodec.write(payload, layer)
+      }
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -373,6 +379,11 @@ object CommandCodec {
         id      <- nodeId
         actions <- Decoder.list(4)(Decoder.string.map(Action(_)))
       } yield Command.SetActions(id, actions)
+    case CommandCode.SetLayer =>
+      for {
+        id    <- nodeId
+        layer <- LayerCodec.decoder
+      } yield Command.SetLayer(id, layer)
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId

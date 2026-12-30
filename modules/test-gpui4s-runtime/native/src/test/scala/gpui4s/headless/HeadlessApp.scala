@@ -78,6 +78,16 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   def moveTo(x: Float, y: Float): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.moveTo(x, y))
 
+  /** Moves the mouse with the left mouse button down. */
+  def dragTo(x: Float, y: Float): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.dragTo(x, y))
+
+  def pressAt(x: Float, y: Float): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.pressAt(x, y))
+
+  def releaseAt(x: Float, y: Float): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.releaseAt(x, y))
+
+  /** Moves the clock of the app forward. The test needs no `sleep` for a tooltip or an animation. */
+  def advance(millis: Int): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.advance(millis.toUInt))
+
   def press(label: String): Either[BackendError, Unit] = withNode(label)(ShimTestC.press(_))
 
   def release(label: String): Either[BackendError, Unit] = withNode(label)(ShimTestC.release(_))

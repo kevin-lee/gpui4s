@@ -4,6 +4,7 @@
 //! - [`tree`]: the nodes and the windows that Scala described.
 //! - [`element`]: the GPUI elements for the nodes.
 //! - `editor`: the text of a text field, with the cursor, the selection and undo.
+//! - `layers`: popups, menus and tooltips.
 //! - `list`: the rows of a virtual list, and which ones Scala must give.
 //! - `text_field`: the text field in GPUI, with its keys, the mouse and the clipboard.
 //! - [`app`]: a running app, with its windows and its events.
@@ -19,6 +20,7 @@ mod editor;
 pub mod element;
 mod handles;
 mod images;
+mod layers;
 mod list;
 pub mod protocol;
 pub mod question;
