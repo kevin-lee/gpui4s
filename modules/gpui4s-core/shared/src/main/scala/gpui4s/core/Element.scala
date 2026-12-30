@@ -410,7 +410,8 @@ val div: Element.Div[Nothing] =
   * A popup inside another popup is on top of it, and also on top of a later popup with fewer popups around it. Of 2
   * popups with the same number of popups around them, the later one is on top.
   *
-  * As the first element of a window, and as a row of a `virtualList`, it is a normal `div`.
+  * As the first element of a window, it is a popup of a `div` that the runtime puts around it. As a row of a
+  * `virtualList`, it is a normal `div`.
   */
 def popup(placement: Placement): Element.Div[Nothing] = layered(Layer.Popup(placement))
 
@@ -443,7 +444,8 @@ def menuItem(label: String): Element.Div[Nothing] = button(label).focusable
   * It goes away when the mouse leaves the element or a person presses a button. A person cannot click it. An element has at
   * most one tooltip, the first one.
   *
-  * As a row of a `virtualList`, it is a normal `div` that always shows. For a tooltip of a row, put it inside the row.
+  * As the first element of a window, it is the tooltip of a `div` that the runtime puts around it. As a row of a
+  * `virtualList`, it is a normal `div` that always shows. For a tooltip of a row, put it inside the row.
   */
 val tooltip: Element.Div[Nothing] = layered(Layer.Tooltip)
 
