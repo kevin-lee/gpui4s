@@ -19,6 +19,7 @@ object ElementSpec extends Properties {
     property("focusable, tabIndex and trackFocus change only the focus of the element", testFocus),
     example("button is a div with a text and no style", testButton),
     property("img and svg keep their image when a method changes another part", testImages),
+    example("a text field can have the focus, and its methods change only their part", testTextField),
     property("objectFit and grayscale change only the style of the image", testImageStyle),
     property("the bytes of an image are a copy, and 2 images with the same bytes are equal", testImageBytes),
     example("key puts a number or a text around the element", testKey),
@@ -44,6 +45,13 @@ object ElementSpec extends Properties {
       focus: FocusOptions,
       content: Either[ImageBytes, (ImageSource, ImageStyle)],
     )
+    case Field(
+      styles: StateStyles,
+      results: List[List[Option[Option[Int]]]],
+      focus: FocusOptions,
+      content: String,
+      placeholder: String,
+    )
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
@@ -62,6 +70,9 @@ object ElementSpec extends Properties {
         )
       case Element.Svg(styles, handlers, focus, data) =>
         Observed.Image(styles, events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg)))), focus, Left(data))
+      case Element.TextField(styles, handlers, focus, content, placeholder) =>
+        val results = events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg))))
+        Observed.Field(styles, results, focus, content, placeholder)
       case Element.Mapped(inner, f) => go(inner, f.andThen(toMsg))
       case Element.Keyed(_, inner) => go(inner, toMsg)
       case Element.Memo(_, dependency, _, render) => go(render(dependency), toMsg)
@@ -71,7 +82,25 @@ object ElementSpec extends Properties {
 
   private def genEvents: Gen[List[CoreGens.NodeEvents]] = Gen.list(CoreGens.genNodeEvents, Range.linear(1, 5))
 
-  private val noHandlers: List[Option[Option[Int]]] = List.fill(10)(None)
+  private val noHandlers: List[Option[Option[Int]]] = List.fill(11)(None)
+
+  def testTextField: Result = {
+    val plain = textField("a")
+    val field = plain.placeholder("Name").w(10.px).onBlur(1).onTextChanged(_.length)
+    val none  = field.onTextChangedWith(_ => None)
+    Result.all(
+      List(
+        plain.focusOptions ==== FocusOptions(Focusability.TabStop(0), None),
+        Result.assert(plain.handlers.isEmpty),
+        (field.content, field.placeholderText) ==== (("a", "Name")),
+        field.styles.base.width ==== Style.empty.w(10.px).width,
+        field.handlers.blur ==== Some(1),
+        field.handlers.textChanged.map(_("abc")) ==== Some(Some(3)),
+        Result.assert(!Handlers.none.copy(textChanged = field.handlers.textChanged).isEmpty),
+        none.handlers.textChanged.map(_("abc")) ==== Some(None),
+      )
+    )
+  }
 
   def testIdentity: Property =
     for {
@@ -137,7 +166,7 @@ object ElementSpec extends Properties {
               )
             )
           case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
-               Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+               Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
             Result.failure
         }
       val isLeftDown = events.mouseDown.button === MouseButton.Left
@@ -182,7 +211,7 @@ object ElementSpec extends Properties {
       def changed(change: Element.Div[Int] => Element.Div[Int]): Option[FocusOptions] = element match {
         case before @ Element.Div(_, _, _, _) => change(before).focusOptions.some
         case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
-             Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+             Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
           none
       }
       val before                                                                      = changed(identity)
@@ -277,7 +306,7 @@ object ElementSpec extends Properties {
   private def keyOf(element: Element[Int]): Option[Key] = element match {
     case Element.Keyed(key, _) => key.some
     case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) |
-         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
       none
   }
 
@@ -300,7 +329,7 @@ object ElementSpec extends Properties {
   private def siteOf(element: Element[Int]): Option[MemoSite[?]] = element match {
     case Element.Memo(site, _, _, _) => site.some
     case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) |
-         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) =>
+         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
       none
   }
 

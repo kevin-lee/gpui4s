@@ -1,6 +1,6 @@
 package gpui4s.core
 
-/** An element with styles, handlers and the focus: a `div`, an `img` or an `svg`.
+/** An element with styles, handlers and the focus: a `div`, an `img`, an `svg` or a `textField`.
   *
   * The methods that use it are in [[Element]], for example `onClick`, `hover` and `tabIndex`.
   *
@@ -55,6 +55,19 @@ object Interactive {
       handlers: Handlers[B],
       focusOptions: FocusOptions,
     ): Element.Svg[B] = new Element.Svg(styles, handlers, focusOptions, element.data)
+  }
+
+  given interactiveTextField: Interactive[Element.TextField] with {
+    override def styles[Msg](element: Element.TextField[Msg]): StateStyles        = element.styles
+    override def handlers[Msg](element: Element.TextField[Msg]): Handlers[Msg]    = element.handlers
+    override def focusOptions[Msg](element: Element.TextField[Msg]): FocusOptions = element.focusOptions
+
+    override def withParts[A, B >: A](element: Element.TextField[A])(
+      styles: StateStyles,
+      handlers: Handlers[B],
+      focusOptions: FocusOptions,
+    ): Element.TextField[B] =
+      new Element.TextField(styles, handlers, focusOptions, element.content, element.placeholderText)
   }
 
 }

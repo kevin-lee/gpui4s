@@ -48,6 +48,7 @@ final private[gpui4s] case class LoopState[Model, Msg](
   model: Model,
   tree: RenderedTree[Msg],
   work: MarkedWork,
+  requests: Requests[Msg],
 )
 
 /** The Model-View-Update (MVU) loop as pure functions. [[Runtime]] does the side effects that they describe.
@@ -89,7 +90,7 @@ private[gpui4s] object Loop {
     // The functions of the memos are a part of `view`, and `create` calls them.
     Either.catchNonFatal(RenderedTree.create(program.view(model))).map { rendering =>
       Started(
-        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty),
+        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty, Requests.empty),
         rendering.commands ::: List(Command.OpenWindow(MainWindow, window, rendering.tree.root)),
         rendering.errors,
       )
@@ -105,15 +106,26 @@ private[gpui4s] object Loop {
     state: LoopState[Model, Msg],
     inbound: List[Inbound[Msg]],
   ): Step[F, Model, Msg] = {
-    val start    =
-      Progress[F, Model, Msg](state.phase, state.model, state.work, Rendered.Same, Cmd.none, Chain.empty, Map.empty)
+    val start    = Progress[F, Model, Msg](
+      state.phase,
+      state.model,
+      state.work,
+      Rendered.Same,
+      Cmd.none,
+      Chain.empty,
+      Map.empty,
+      state.tree.fields,
+      state.requests,
+    )
     val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree))
-    val next     = LoopState(progress.phase, progress.model, state.tree, progress.work)
+    // The window shows what a person typed, also when `view` fails.
+    val tree     = state.tree.copy(fields = progress.fields)
+    val next     = LoopState(progress.phase, progress.model, tree, progress.work, progress.requests)
     (progress.phase, progress.rendered) match {
       case (Phase.Ended(_), _) | (_, Rendered.Same) =>
         Step(next, List.empty, progress.cmd, progress.errors.toList)
       case (Phase.Starting | Phase.Running, Rendered.Old) =>
-        Either.catchNonFatal(RenderedTree.update(state.tree, program.view(progress.model))) match {
+        Either.catchNonFatal(RenderedTree.update(tree, program.view(progress.model))) match {
           case Right(rendering) =>
             val errors = progress.errors.toList ::: rendering.errors
             Step(next.copy(tree = rendering.tree), rendering.commands, progress.cmd, errors)
@@ -160,7 +172,9 @@ private[gpui4s] object Loop {
     case Old
   }
 
-  /** @param handlers the handlers of the nodes that got an event in this pass. The tree of a pass does not change */
+  /** @param handlers the handlers of the nodes that got an event in this pass. The tree of a pass does not change
+    * @param fields   the text fields with what a person typed in this pass
+    */
   final private case class Progress[F[*], Model, Msg](
     phase: Phase,
     model: Model,
@@ -169,6 +183,8 @@ private[gpui4s] object Loop {
     cmd: Cmd[F, Msg],
     errors: Chain[RuntimeError],
     handlers: Map[NodeId, Handlers[Msg]],
+    fields: Fields,
+    requests: Requests[Msg],
   )
 
   private enum Signal[Msg] {
@@ -233,6 +249,24 @@ private[gpui4s] object Loop {
       handleNodeEvent(program, tree, progress, node, ())(_.focus.map(msg => _ => msg.some))
     case Event.Blur(node) =>
       handleNodeEvent(program, tree, progress, node, ())(_.blur.map(msg => _ => msg.some))
+    case Event.TextChanged(node, revision, text) =>
+      if (progress.fields.contains(node)) {
+        // `view` must run also with no message, because the field must show the text of the model again.
+        val typed = progress.copy(fields = progress.fields.typed(node, revision, text), rendered = Rendered.Old)
+        handleNodeEvent(program, tree, typed, node, text)(_.textChanged.getOrElse((_: String) => none[Msg]).some)
+      } else {
+        fail(progress, RuntimeError.HandlerNotFound(node))
+      }
+    case Event.ClipboardRead(request, result) =>
+      progress.requests.take(request) match {
+        case Some((requests, toMsg)) =>
+          val answered = progress.copy(requests = requests)
+          Either.catchNonFatal(toMsg(result)) match {
+            case Right(msg) => update(program, answered, msg)
+            case Left(cause) => fail(answered, RuntimeError.AppFailed(AppFunction.ReadClipboardToMsg, cause))
+          }
+        case None => fail(progress, RuntimeError.UnknownRequest(request))
+      }
     case Event.WindowOpened(MainWindow) =>
       progress.phase match {
         case Phase.Starting =>

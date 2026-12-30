@@ -66,7 +66,8 @@ private[gpui4s] object MarkedWork {
             val id = WorkId(work.nextId)
             (work.copy(nextId = work.nextId + 1L, running = work.running + id), (action, id.some))
           case Cmd.Action.Effect(_, Cmd.OnClose.Ignore) | Cmd.Action.Attempt(_, _, Cmd.OnClose.Ignore) |
-               Cmd.Action.Focus(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() =>
+               Cmd.Action.Focus(_) | Cmd.Action.ReadClipboard(_) | Cmd.Action.WriteClipboard(_) | Cmd.Action.Quit() |
+               Cmd.Action.QuitNow() =>
             (work, (action, none))
         }
       }

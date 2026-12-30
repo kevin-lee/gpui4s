@@ -16,7 +16,8 @@ use crate::protocol::{
     ImageId, ImageSource, KeyPress, Keystroke, Length, Lines, Listeners, Modifiers, MouseButton,
     NodeId, ObjectFit, Overflow, Pixels, Position, ScrollDelta, StyleProperty,
 };
-use crate::tree::{Frame, ImgNode, Node, RetainedTree, StyleTable, SvgNode};
+use crate::text_field::{self, FieldHost, FieldLine};
+use crate::tree::{Frame, ImgNode, Node, RetainedTree, StyleTable, SvgNode, TextFieldNode};
 
 /// The number of levels that the shim draws. The root of a window is level 1.
 ///
@@ -36,7 +37,7 @@ pub(crate) struct Drawn {
 }
 
 /// Gets the events of the nodes. GPUI keeps the copies of it until the next frame.
-pub(crate) trait EventSink: Clone + 'static {
+pub(crate) trait EventSink: FieldHost {
     fn emit(&self, event: Event, window: &Window, cx: &mut App);
 
     /// GPUI drew the image, or it cannot do so. It comes for each frame.
@@ -133,6 +134,7 @@ impl<S: EventSink> Builder<'_, S> {
             }
             Node::Img(node) => Some(self.img(id, node)),
             Node::Svg(node) => Some(self.svg(id, node)),
+            Node::TextField(node) => Some(self.text_field(id, node)),
             Node::Div(node) => {
                 let frame = &node.frame;
                 let mut element = div();
@@ -244,6 +246,44 @@ impl<S: EventSink> Builder<'_, S> {
         self.finish(element, id, &node.frame, node.frame.has_state)
     }
 
+    /// GPUI gives no width to a field in a row by itself, so the app must give one.
+    fn text_field(&mut self, id: NodeId, node: &TextFieldNode) -> Built {
+        let frame = &node.frame;
+        let focus = frame
+            .is_focusable()
+            .then(|| self.handles.focus(id, frame.focusability, self.cx));
+        let _drawn = self.sink.with_field(id, |field| {
+            field.focus = focus;
+            text_field::drawn_text(field.editor())
+        });
+        #[cfg(any(test, feature = "drawn-texts"))]
+        self.drawn.texts.push(
+            _drawn
+                .filter(|text| !text.is_empty())
+                .unwrap_or_else(|| node.placeholder.clone()),
+        );
+        let mut element = div().cursor_text();
+        refine(element.style(), &frame.styles.base);
+        let sink = self.sink.clone();
+        let keys = self.sink.clone();
+        let element = element
+            .on_mouse_down(gpui::MouseButton::Left, move |down, window, cx| {
+                text_field::press_mouse(&sink, id, down, window, cx);
+            })
+            .on_key_down(move |down, window, cx| {
+                if text_field::press_key(&keys, id, &down.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(FieldLine {
+                host: self.sink.clone(),
+                id,
+                placeholder: node.placeholder.clone().into(),
+            })
+            .children(self.reveal_element(id, frame));
+        self.finish(element, id, frame, frame.has_state)
+    }
+
     /// An invisible child with the size of the node. GPUI tells it where it is, and it then scrolls
     /// the node into view. The next frame shows the result.
     fn reveal_element(&mut self, id: NodeId, frame: &Frame) -> Option<AnyElement> {
@@ -279,8 +319,13 @@ impl<S: EventSink> Builder<'_, S> {
         let styles = &node.styles;
         if node.listeners.contains(EventKind::Click) {
             let sink = self.sink.clone();
-            element = element
-                .on_click(move |click, window, cx| sink.emit(click_event(id, click), window, cx));
+            let is_text_field = self.tree.is_text_field(id);
+            element = element.on_click(move |click, window, cx| {
+                // Enter and Space do not click a text field.
+                if !(is_text_field && matches!(click, ClickEvent::Keyboard(_))) {
+                    sink.emit(click_event(id, click), window, cx);
+                }
+            });
         } else if node.tracks_clicks {
             // It only ends a press that started before the listener went away.
             element = element.on_click(|_, _, _| {});
@@ -422,13 +467,17 @@ fn listen(
     if listeners.contains(EventKind::KeyDown) {
         let sink = sink.clone();
         interactivity.on_key_down(move |down, window, cx| {
-            sink.emit(key_down_event(id, down), window, cx);
+            if !sink.field_takes_key(&down.keystroke, window, cx) {
+                sink.emit(key_down_event(id, down), window, cx);
+            }
         });
     }
     if listeners.contains(EventKind::KeyUp) {
         let sink = sink.clone();
         interactivity.on_key_up(move |up, window, cx| {
-            sink.emit(key_up_event(id, up), window, cx);
+            if !sink.field_takes_key(&up.keystroke, window, cx) {
+                sink.emit(key_up_event(id, up), window, cx);
+            }
         });
     }
 }

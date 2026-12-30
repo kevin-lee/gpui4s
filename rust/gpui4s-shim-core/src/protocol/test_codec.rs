@@ -5,11 +5,14 @@ use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
 use super::command::{Command, Focusability, code as command_code, focusability};
 use super::error::{CodeKind, ProtocolError};
 use super::event::{
-    ClickSource, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton, NO_BUTTON,
-    Position, ScrollDelta, StartFailure, code as event_code, key_char, scroll_unit, start_failure,
+    ClickSource, ClipboardResult, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton,
+    NO_BUTTON, Position, ScrollDelta, StartFailure, clipboard_result, code as event_code, key_char,
+    scroll_unit, start_failure,
 };
 use super::image::{ImageSource, ImageStyle, image_source};
-use super::number::{ClickCount, ImageId, Lines, NodeId, Pixels, WindowId};
+use super::number::{
+    ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, TextRevision, WindowId,
+};
 use super::reader::{Read, Reader, Result};
 use super::style::{AbsoluteLength, Color, DefiniteLength, Length};
 use super::writer::{Write, Writer};
@@ -189,6 +192,23 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 style.write(payload);
             });
         }
+        Command::SetFieldText {
+            id,
+            revision,
+            update,
+            text,
+        } => writer.message(command_code::SET_FIELD_TEXT, |payload| {
+            id.write(payload);
+            revision.write(payload);
+            update.write(payload);
+            payload.string(text);
+        }),
+        Command::SetPlaceholder { id, text } => {
+            writer.message(command_code::SET_PLACEHOLDER, |payload| {
+                id.write(payload);
+                payload.string(text);
+            });
+        }
         Command::OpenWindow {
             id,
             options,
@@ -228,6 +248,16 @@ fn write_command(command: &Command, writer: &mut Writer) {
         }),
         Command::RemoveImage { id } => {
             writer.message(command_code::REMOVE_IMAGE, |payload| id.write(payload));
+        }
+        Command::WriteClipboard { text } => {
+            writer.message(command_code::WRITE_CLIPBOARD, |payload| {
+                payload.string(text)
+            });
+        }
+        Command::ReadClipboard { request } => {
+            writer.message(command_code::READ_CLIPBOARD, |payload| {
+                request.write(payload)
+            });
         }
     }
 }
@@ -327,6 +357,25 @@ fn read_start_failure(reader: &mut Reader<'_>) -> Result<StartFailure> {
     }
 }
 
+fn read_clipboard_result(reader: &mut Reader<'_>) -> Result<ClipboardResult> {
+    let position = reader.position();
+    match reader.u8()? {
+        clipboard_result::NO_TEXT => Ok(ClipboardResult::NoText),
+        clipboard_result::TEXT => Ok(ClipboardResult::Text {
+            text: reader.string()?,
+        }),
+        clipboard_result::UNAVAILABLE => Ok(ClipboardResult::Unavailable),
+        clipboard_result::DENIED => Ok(ClipboardResult::Denied {
+            message: reader.string()?,
+        }),
+        code => Err(ProtocolError::UnknownCode {
+            kind: CodeKind::ClipboardResult,
+            code: u32::from(code),
+            position,
+        }),
+    }
+}
+
 fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
     let event = match code {
         event_code::CLICK => Event::Click {
@@ -381,6 +430,11 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         event_code::BLUR => Event::Blur {
             node: NodeId::read(reader)?,
         },
+        event_code::TEXT_CHANGED => Event::TextChanged {
+            node: NodeId::read(reader)?,
+            revision: TextRevision::read(reader)?,
+            text: reader.string()?,
+        },
         event_code::WINDOW_OPENED => Event::WindowOpened {
             id: WindowId::read(reader)?,
         },
@@ -394,6 +448,10 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         event_code::IMAGE_FAILED => Event::ImageFailed {
             id: ImageId::read(reader)?,
             message: reader.string()?,
+        },
+        event_code::CLIPBOARD_READ => Event::ClipboardRead {
+            request: RequestId::read(reader)?,
+            result: read_clipboard_result(reader)?,
         },
         _ => return Ok(None),
     };

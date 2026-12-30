@@ -14,6 +14,21 @@ enum NodeKind derives Eq, Show {
 
   /** The shape of an SVG image in the text color. */
   case Svg
+
+  /** A field with one line of text that a person can change. */
+  case TextField
+}
+
+/** Why Scala gives a text to a text field. */
+enum TextUpdate derives Eq, Show {
+
+  /** The answer to a change of a person. The person can still undo the earlier changes. */
+  case Correct
+
+  /** A new text, for example an empty one after the app used the old one. The person cannot undo it, because the old text
+    * can belong to something else.
+    */
+  case Replace
 }
 
 /** The kind of event that a node can listen to. */
@@ -65,6 +80,14 @@ enum Command derives Eq, Show {
   /** The node shows this image now. It needs an image that `AddImage` gave before. */
   case SetImage(id: NodeId, image: ImageId)
   case SetImageStyle(id: NodeId, style: ImageStyle)
+
+  /** The text that a text field must show. The shim ignores it when a person changed the field after `revision`, because
+    * Scala then answers the newer change too.
+    */
+  case SetFieldText(id: NodeId, revision: TextRevision, update: TextUpdate, text: String)
+
+  /** The text that an empty text field shows. */
+  case SetPlaceholder(id: NodeId, text: String)
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)
@@ -86,4 +109,8 @@ enum Command derives Eq, Show {
 
   /** The shim forgets the image and its decoded pixels. A node that has it shows an empty place. */
   case RemoveImage(id: ImageId)
+  case WriteClipboard(text: String)
+
+  /** The event `ClipboardRead` has the answer. */
+  case ReadClipboard(request: RequestId)
 }

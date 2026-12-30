@@ -197,6 +197,19 @@ mod test_functions {
         images.into_iter().map(|id| id as f64).collect()
     }
 
+    /// The state of each text field, in the order of their nodes. Each one has 4 lines: the start of the
+    /// selection, the cursor, the text of the Input Method Editor (IME) that is not finished, and the
+    /// whole text.
+    #[wasm_bindgen(js_name = testFields)]
+    pub fn test_fields() -> Vec<String> {
+        running().map_or(Vec::new(), |shim| {
+            shim.field_states()
+                .iter()
+                .map(|field| field.to_lines())
+                .collect()
+        })
+    }
+
     /// The texts of the last frame, from the root down.
     #[wasm_bindgen(js_name = testDrawnTexts)]
     pub fn test_drawn_texts() -> Vec<String> {

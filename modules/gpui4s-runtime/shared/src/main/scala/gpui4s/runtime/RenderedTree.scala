@@ -12,10 +12,16 @@ import scala.annotation.tailrec
   * @param node   the root. The protocol cannot change the root of a window, so a root that is a text goes into a `Div`
   * @param nextId the ID of the next node. An ID is never used again
   * @param images the images that the nodes show
+  * @param fields the text in the window for each text field
   * @author Kevin Lee
   * @since 2026-12-29
   */
-final private[gpui4s] case class RenderedTree[Msg](node: Rendered[Msg], nextId: Long, images: Images)
+final private[gpui4s] case class RenderedTree[Msg](
+  node: Rendered[Msg],
+  nextId: Long,
+  images: Images,
+  fields: Fields,
+)
 
 /** The diff: it compares an element with the tree of the backend, and gives the commands that change the tree.
   *
@@ -40,7 +46,7 @@ private[gpui4s] object RenderedTree {
     * It calls the functions of the memos, and they can throw.
     */
   def create[Msg](element: Element[Msg]): Rendering[Msg] =
-    renderRoot(none, element, Out(Root.value + 1L, List.empty, List.empty, Images.empty))
+    renderRoot(none, element, Out(Root.value + 1L, List.empty, List.empty, Images.empty, Fields.empty))
 
   /** Changes the tree to show `element`.
     *
@@ -51,7 +57,7 @@ private[gpui4s] object RenderedTree {
     * It calls the function of a memo only when no equal memo was at its place. The functions can throw.
     */
   def update[Msg](tree: RenderedTree[Msg], element: Element[Msg]): Rendering[Msg] =
-    renderRoot(tree.node.some, element, Out(tree.nextId, List.empty, List.empty, tree.images))
+    renderRoot(tree.node.some, element, Out(tree.nextId, List.empty, List.empty, tree.images, tree.fields))
 
   /** What the loop made until now. The last command and the last error come first. */
   final private case class Out(
@@ -59,6 +65,7 @@ private[gpui4s] object RenderedTree {
     commands: List[Command],
     errors: List[RuntimeError],
     images: Images,
+    fields: Fields,
   )
   private object Out {
     extension (out: Out) {
@@ -79,6 +86,13 @@ private[gpui4s] object RenderedTree {
     case Div(styles: StateStyles, handlers: Handlers[Msg], focus: FocusOptions, children: Children[Msg])
     case Text(content: String)
     case Image(styles: StateStyles, handlers: Handlers[Msg], focus: FocusOptions, picture: Picture)
+    case Field(
+      styles: StateStyles,
+      handlers: Handlers[Msg],
+      focus: FocusOptions,
+      content: String,
+      placeholder: String,
+    )
   }
 
   private enum Children[Msg] {
@@ -100,6 +114,8 @@ private[gpui4s] object RenderedTree {
         Peeled(key, NodeCore.Image(styles, handlers.map(toMsg), focus, Picture.Img(source, style)))
       case Element.Svg(styles, handlers, focus, data) =>
         Peeled(key, NodeCore.Image(styles, handlers.map(toMsg), focus, Picture.Svg(data)))
+      case Element.TextField(styles, handlers, focus, content, placeholder) =>
+        Peeled(key, NodeCore.Field(styles, handlers.map(toMsg), focus, content, placeholder))
       case memo @ Element.Memo(_, _, _, _) => Peeled(key, MemoCore(memo, toMsg))
     }
 
@@ -164,27 +180,38 @@ private[gpui4s] object RenderedTree {
       case previous @ Rendered.Memo(_, site, _, _, _) if memo.site.isSamePlace(site) =>
         previous.asInstanceOf[Rendered.Memo[D, A, Any]].some // scalafix:ok
       case Rendered.Memo(_, _, _, _, _) | Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) |
-           Rendered.Image(_, _, _, _, _) =>
+           Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _) =>
         none
     }
 
   private def withoutMemo(rendered: Rendered[Any]): Rendered[Any] = rendered match {
     case Rendered.Memo(_, _, _, inner, _) => inner
-    case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) => rendered
+    case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) |
+         Rendered.Field(_, _, _, _, _, _) =>
+      rendered
   }
 
   @tailrec
   private def withoutMemos(rendered: Rendered[Any]): Rendered[Any] = rendered match {
     case Rendered.Memo(_, _, _, inner, _) => withoutMemos(inner)
-    case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) => rendered
+    case Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _) |
+         Rendered.Field(_, _, _, _, _, _) =>
+      rendered
   }
 
+  /** The diff calls it for each node, so it makes no object. */
   private def isSameKind[Msg](rendered: Rendered[Any], core: NodeCore[Msg]): Boolean = (rendered, core) match {
-    case (Rendered.Div(_, _, _, _, _, _), NodeCore.Div(_, _, _, _)) | (Rendered.Text(_, _), NodeCore.Text(_)) => true
+    case (Rendered.Div(_, _, _, _, _, _), NodeCore.Div(_, _, _, _)) | (Rendered.Text(_, _), NodeCore.Text(_)) |
+         (Rendered.Field(_, _, _, _, _, _), NodeCore.Field(_, _, _, _, _)) =>
+      true
     case (Rendered.Image(_, _, _, _, old), NodeCore.Image(_, _, _, picture)) => old.kind === picture.kind
-    case (Rendered.Div(_, _, _, _, _, _), NodeCore.Text(_) | NodeCore.Image(_, _, _, _)) |
-         (Rendered.Text(_, _), NodeCore.Div(_, _, _, _) | NodeCore.Image(_, _, _, _)) |
-         (Rendered.Image(_, _, _, _, _), NodeCore.Div(_, _, _, _) | NodeCore.Text(_)) |
+    case (
+           Rendered.Div(_, _, _, _, _, _),
+           NodeCore.Text(_) | NodeCore.Image(_, _, _, _) | NodeCore.Field(_, _, _, _, _)
+         ) |
+         (Rendered.Text(_, _), NodeCore.Div(_, _, _, _) | NodeCore.Image(_, _, _, _) | NodeCore.Field(_, _, _, _, _)) |
+         (Rendered.Image(_, _, _, _, _), NodeCore.Div(_, _, _, _) | NodeCore.Text(_) | NodeCore.Field(_, _, _, _, _)) |
+         (Rendered.Field(_, _, _, _, _, _), NodeCore.Div(_, _, _, _) | NodeCore.Text(_) | NodeCore.Image(_, _, _, _)) |
          (Rendered.Memo(_, _, _, _, _), _) =>
       false
   }
@@ -230,7 +257,7 @@ private[gpui4s] object RenderedTree {
     resolve(peel(element, identityOf[Msg], none).core, old, Layers.End()) match {
       case Resolved.Reused(rendered) => toRendering(rendered, out)
       case Resolved.Changed(core, _, layers) =>
-        /* The old root is always a `Div`, also when the element is a text or an image. */
+        /* The old root is always a `Div`, also when the element is something else. */
         openRoot(rootOf(core), old.map(withoutMemos), layers, out)
     }
 
@@ -240,6 +267,8 @@ private[gpui4s] object RenderedTree {
       around(Element.Img(styles, handlers, focus, source, style))
     case NodeCore.Image(styles, handlers, focus, Picture.Svg(data)) =>
       around(Element.Svg(styles, handlers, focus, data))
+    case NodeCore.Field(styles, handlers, focus, content, placeholder) =>
+      around(new Element.TextField(styles, handlers, focus, content, placeholder))
     case NodeCore.Div(_, _, _, _) => core
   }
 
@@ -265,9 +294,12 @@ private[gpui4s] object RenderedTree {
   }
 
   /** An image goes last, because no node shows it then. */
-  private def toRendering[Msg](node: Rendered[Msg], out: Out): Rendering[Msg] = {
+  private def toRendering[Msg](node: Rendered[Msg], visited: Out): Rendering[Msg] = {
+    val out                = visited.fields.due.foldLeft(visited) { (out, id) =>
+      node.fieldText(id).fold(out.copy(fields = out.fields.remove(id)))(showText(id, _, out))
+    }
     val (images, removals) = out.images.settle
-    Rendering(RenderedTree(node, out.nextId, images), out.commands reverse_::: removals, out.errors.reverse)
+    Rendering(RenderedTree(node, out.nextId, images, out.fields), out.commands reverse_::: removals, out.errors.reverse)
   }
 
   /** Goes through the tree from the root down, and from the first child to the last. A `Div` is complete after its last
@@ -308,8 +340,10 @@ private[gpui4s] object RenderedTree {
         val commands = visit.old match {
           case Some(Rendered.Text(_, before)) =>
             if (before === content) List.empty else List(Command.SetText(id, content))
-          case Some(Rendered.Div(_, _, _, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Image(_, _, _, _, _)) |
-               None =>
+          case Some(
+                 Rendered.Div(_, _, _, _, _, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Image(_, _, _, _, _) |
+                 Rendered.Field(_, _, _, _, _, _)
+               ) | None =>
             Command.CreateNode(id, NodeKind.Text) :: Command.SetText(id, content) :: insert(id, visit.place)
         }
         Entered.Leaf(close(Rendered.Text(id, content), visit.layers), out.add(commands))
@@ -317,6 +351,10 @@ private[gpui4s] object RenderedTree {
       case image @ NodeCore.Image(styles, handlers, focus, picture) =>
         val rendered = Rendered.Image(id, styles, handlers, focus, picture)
         Entered.Leaf(close(rendered, visit.layers), enterImage(id, image, visit.old, visit.place, out))
+
+      case field @ NodeCore.Field(styles, handlers, focus, content, placeholder) =>
+        val rendered = Rendered.Field(id, styles, handlers, focus, content, placeholder)
+        Entered.Leaf(close(rendered, visit.layers), enterField(id, field, visit.old, visit.place, out))
 
       case NodeCore.Div(styles, handlers, focus, children) =>
         val events = listeners(handlers)
@@ -335,7 +373,10 @@ private[gpui4s] object RenderedTree {
               planChildren(id, oldChildren, oldKeys, peelAll(children), changed),
               outer
             )
-          case Some(Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Image(_, _, _, _, _)) | None =>
+          case Some(
+                 Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) | Rendered.Image(_, _, _, _, _) |
+                 Rendered.Field(_, _, _, _, _, _)
+               ) | None =>
             val listening = if (events.isEmpty) List.empty else setListeners(id, events)
             val created   = out
               .add(List(Command.CreateNode(id, NodeKind.Div)))
@@ -379,7 +420,10 @@ private[gpui4s] object RenderedTree {
             next.copy(images = next.images.release(oldPicture.source))
           }
         shown.add(setImageStyle(id, oldPicture.imageStyle, core.picture.imageStyle))
-      case Some(Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _)) | None =>
+      case Some(
+             Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) |
+             Rendered.Field(_, _, _, _, _, _)
+           ) | None =>
         val events    = listeners(core.handlers)
         val listening = if (events.isEmpty) List.empty else setListeners(id, events)
         val created   = out
@@ -393,6 +437,48 @@ private[gpui4s] object RenderedTree {
     }
   }
 
+  /** Makes or changes a text field. The text is compared with the window, because a person can have changed it. */
+  private def enterField[A](
+    id: NodeId,
+    core: NodeCore.Field[A],
+    old: Option[Rendered[Any]],
+    place: Option[Place],
+    out: Out,
+  ): Out = {
+    val events = listeners(core.handlers)
+    old match {
+      case Some(Rendered.Field(_, oldStyles, oldHandlers, oldFocus, _, oldPlaceholder)) =>
+        val listening   = if (hasSameKinds(core.handlers, oldHandlers)) List.empty else setListeners(id, events)
+        val placeholder = if (oldPlaceholder === core.placeholder) List.empty else setPlaceholder(id, core.placeholder)
+        val changed     = out
+          .add(StyleProperties.commands(id, oldStyles, core.styles))
+          .add(listening)
+          .add(setFocusability(id, oldFocus, core.focus))
+          .add(placeholder)
+        showText(id, core.content, changed)
+      case Some(
+             Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) |
+             Rendered.Image(_, _, _, _, _)
+           ) | None =>
+        val listening   = if (events.isEmpty) List.empty else setListeners(id, events)
+        val placeholder = if (core.placeholder.isEmpty) List.empty else setPlaceholder(id, core.placeholder)
+        val created     = out
+          .add(List(Command.CreateNode(id, NodeKind.TextField)))
+          .add(StyleProperties.commands(id, StateStyles.empty, core.styles))
+          .add(listening)
+          .add(setFocusability(id, FocusOptions.none, core.focus))
+          .add(placeholder)
+        showText(id, core.content, created).add(insert(id, place))
+    }
+  }
+
+  private def setPlaceholder(id: NodeId, text: String): List[Command] = List(Command.SetPlaceholder(id, text))
+
+  private def showText(id: NodeId, text: String, out: Out): Out = {
+    val (fields, commands) = out.fields.display(id, text)
+    out.copy(fields = fields).add(commands)
+  }
+
   private def showImage(id: NodeId, source: ImageSource, out: Out): Out = {
     val (images, image, commands) = out.images.acquire(source)
     out.copy(images = images).add(commands ::: List(Command.SetImage(id, image)))
@@ -401,14 +487,18 @@ private[gpui4s] object RenderedTree {
   private def setImageStyle(id: NodeId, old: ImageStyle, style: ImageStyle): List[Command] =
     if (old === style) List.empty else List(Command.SetImageStyle(id, style))
 
-  /** The images of these nodes and of everything below them have fewer nodes now. */
+  /** These nodes and everything below them are gone. Their images have fewer nodes now, and their text fields have no
+    * text in the window.
+    */
   @tailrec
-  private def releaseImages(waiting: List[Rendered[Any]], images: Images): Images = waiting match {
-    case Nil => images
-    case Rendered.Div(_, _, _, _, _, children) :: rest => releaseImages(children ::: rest, images)
-    case Rendered.Text(_, _) :: rest => releaseImages(rest, images)
-    case Rendered.Memo(_, _, _, inner, _) :: rest => releaseImages(inner :: rest, images)
-    case Rendered.Image(_, _, _, _, picture) :: rest => releaseImages(rest, images.release(picture.source))
+  private def release(waiting: List[Rendered[Any]], out: Out): Out = waiting match {
+    case Nil => out
+    case Rendered.Div(_, _, _, _, _, children) :: rest => release(children ::: rest, out)
+    case Rendered.Text(_, _) :: rest => release(rest, out)
+    case Rendered.Memo(_, _, _, inner, _) :: rest => release(inner :: rest, out)
+    case Rendered.Image(_, _, _, _, picture) :: rest =>
+      release(rest, out.copy(images = out.images.release(picture.source)))
+    case Rendered.Field(id, _, _, _, _, _) :: rest => release(rest, out.copy(fields = out.fields.remove(id)))
   }
 
   private def open[A, P, R](
@@ -503,8 +593,8 @@ private[gpui4s] object RenderedTree {
     val removals           = removed.flatMap { child =>
       List(Command.RemoveChild(parent, child.id), Command.RemoveNode(child.id))
     }
-    // An app with no image needs no walk through the removed nodes.
-    val images             = if (out.images.isEmpty) out.images else releaseImages(removed, out.images)
+    // An app with no image and no text field needs no walk through the removed nodes.
+    val released           = if (out.images.isEmpty && out.fields.isEmpty) out else release(removed, out)
     val moves              = Moves.toSort(ranks(kept, isKept)).map { move =>
       Command.MoveChild(parent, ChildIndex.unsafeFrom(move.from), ChildIndex.unsafeFrom(move.to))
     }
@@ -518,10 +608,10 @@ private[gpui4s] object RenderedTree {
     ChildPlan(
       matching.keys,
       children,
-      out
+      released
         .add(removals)
         .add(moves)
-        .copy(nextId = nextId, errors = matching.errors reverse_::: out.errors, images = images),
+        .copy(nextId = nextId, errors = matching.errors reverse_::: out.errors),
     )
   }
 

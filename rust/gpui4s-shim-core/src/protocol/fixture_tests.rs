@@ -410,6 +410,39 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
             }],
         ),
         (
+            "set-field-text",
+            TextUpdate::ALL
+                .iter()
+                .map(|&update| (update, 0, "한글 😀"))
+                .chain([(TextUpdate::Correct, u64::MAX, "")])
+                .map(|(update, revision, text)| Command::SetFieldText {
+                    id: node(8),
+                    revision: TextRevision(revision),
+                    update,
+                    text: text.to_owned(),
+                })
+                .collect(),
+        ),
+        (
+            "set-placeholder",
+            vec![Command::SetPlaceholder {
+                id: node(8),
+                text: "이름".to_owned(),
+            }],
+        ),
+        (
+            "write-clipboard",
+            vec![Command::WriteClipboard {
+                text: "é\n한글".to_owned(),
+            }],
+        ),
+        (
+            "read-clipboard",
+            vec![Command::ReadClipboard {
+                request: RequestId(u64::MAX),
+            }],
+        ),
+        (
             "open-window",
             vec![Command::OpenWindow {
                 id: window(1),
@@ -685,6 +718,39 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
         ),
         ("focus", vec![Event::Focus { node: node(1) }]),
         ("blur", vec![Event::Blur { node: node(1) }]),
+        (
+            "text-changed",
+            vec![
+                Event::TextChanged {
+                    node: node(8),
+                    revision: TextRevision(1),
+                    text: "하".to_owned(),
+                },
+                Event::TextChanged {
+                    node: node(8),
+                    revision: TextRevision(u64::MAX),
+                    text: String::new(),
+                },
+            ],
+        ),
+        (
+            "clipboard-read",
+            [
+                ClipboardResult::NoText,
+                ClipboardResult::Text {
+                    text: "é\n한글".to_owned(),
+                },
+                ClipboardResult::Unavailable,
+                ClipboardResult::Denied {
+                    message: "not allowed".to_owned(),
+                },
+            ]
+            .map(|result| Event::ClipboardRead {
+                request: RequestId(1),
+                result,
+            })
+            .to_vec(),
+        ),
         ("window-opened", vec![Event::WindowOpened { id: window(1) }]),
         (
             "window-closed",
@@ -868,8 +934,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-node-kind",
-            one(COMMANDS, 0x01, &[&ID, &[4]]),
-            unknown_code(CodeKind::NodeKind, 4, 26),
+            one(COMMANDS, 0x01, &[&ID, &[5]]),
+            unknown_code(CodeKind::NodeKind, 5, 26),
         ),
         (
             "unknown-style-state",
@@ -1007,6 +1073,11 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             unknown_code(CodeKind::ImageFormat, 9, 27),
         ),
         (
+            "unknown-text-update",
+            one(COMMANDS, 0x18, &[&ID, &ID, &[2], &[0, 0, 0, 0]]),
+            unknown_code(CodeKind::TextUpdate, 2, 34),
+        ),
+        (
             "image-length-too-large",
             one(COMMANDS, 0x40, &[&ID, &[0, 0], &[3, 0, 0, 0], &[1, 2]]),
             too_large(3, 2, 28),
@@ -1098,6 +1169,11 @@ fn broken_event_cases() -> Vec<BrokenCase> {
             "unknown-key-char",
             one(EVENTS, 0x08, &[&ID, &[1, 0, 0, 0, b'a'], &[2], &[0]]),
             unknown_code(CodeKind::KeyChar, 2, 31),
+        ),
+        (
+            "unknown-clipboard-result",
+            one(EVENTS, 0x50, &[&ID, &[4]]),
+            unknown_code(CodeKind::ClipboardResult, 4, 26),
         ),
         (
             "unknown-start-failure",

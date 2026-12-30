@@ -37,6 +37,16 @@ private[protocol] object CodeTable {
       case NodeKind.Text => 1
       case NodeKind.Img => 2
       case NodeKind.Svg => 3
+      case NodeKind.TextField => 4
+    },
+  )
+
+  val textUpdate: CodeTable[TextUpdate] = CodeTable(
+    CodeKind.TextUpdate,
+    TextUpdate.values.toList,
+    {
+      case TextUpdate.Correct => 0
+      case TextUpdate.Replace => 1
     },
   )
 

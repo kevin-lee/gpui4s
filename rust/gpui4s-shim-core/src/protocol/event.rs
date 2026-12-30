@@ -1,5 +1,7 @@
 use super::command::EventKind;
-use super::number::{ClickCount, ImageId, Lines, NodeId, Pixels, WindowId};
+use super::number::{
+    ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, TextRevision, WindowId,
+};
 use super::style::coded_enum;
 use super::writer::{Write, Writer};
 
@@ -110,6 +112,30 @@ pub enum StartFailure {
     FontNotLoaded { message: String },
 }
 
+/// The answer to a question for the text of the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardResult {
+    /// The clipboard is empty, or has something that is not a text.
+    NoText,
+    Text {
+        text: String,
+    },
+    /// The page of a browser has no clipboard, for example because it does not use HTTPS.
+    Unavailable,
+    /// The browser or the person refused. `message` is the text of the browser.
+    Denied {
+        message: String,
+    },
+}
+
+/// The first byte of a [`ClipboardResult`].
+pub(super) mod clipboard_result {
+    pub const NO_TEXT: u8 = 0;
+    pub const TEXT: u8 = 1;
+    pub const UNAVAILABLE: u8 = 2;
+    pub const DENIED: u8 = 3;
+}
+
 /// A message from the shim to Scala.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -168,6 +194,13 @@ pub enum Event {
     Blur {
         node: NodeId,
     },
+    /// A person changed the text of a text field, also with text of the Input Method Editor (IME) that
+    /// is not finished. `text` is the whole text.
+    TextChanged {
+        node: NodeId,
+        revision: TextRevision,
+        text: String,
+    },
     WindowOpened {
         id: WindowId,
     },
@@ -186,6 +219,10 @@ pub enum Event {
         id: ImageId,
         message: String,
     },
+    ClipboardRead {
+        request: RequestId,
+        result: ClipboardResult,
+    },
 }
 
 /// The operation codes of the events.
@@ -200,11 +237,13 @@ pub(super) mod code {
     pub const KEY_UP: u16 = 0x0008;
     pub const FOCUS: u16 = 0x0009;
     pub const BLUR: u16 = 0x000a;
+    pub const TEXT_CHANGED: u16 = 0x000b;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
     pub const CLOSE_DELAYED: u16 = 0x0031;
     pub const IMAGE_FAILED: u16 = 0x0040;
+    pub const CLIPBOARD_READ: u16 = 0x0050;
 }
 
 /// The first byte of the payload of [`Event::StartFailed`].
@@ -251,9 +290,26 @@ impl Write for ScrollDelta {
     }
 }
 
+impl Write for ClipboardResult {
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            ClipboardResult::NoText => writer.u8(clipboard_result::NO_TEXT),
+            ClipboardResult::Text { text } => {
+                writer.u8(clipboard_result::TEXT);
+                writer.string(text);
+            }
+            ClipboardResult::Unavailable => writer.u8(clipboard_result::UNAVAILABLE),
+            ClipboardResult::Denied { message } => {
+                writer.u8(clipboard_result::DENIED);
+                writer.string(message);
+            }
+        }
+    }
+}
+
 impl Event {
     /// The node that must listen to this event, and the kind of the event. An event of a window or
-    /// of the app has none.
+    /// of the app has none, and a text field always sends its changes.
     pub fn target(&self) -> Option<(NodeId, EventKind)> {
         match self {
             Event::Click { node, .. } => Some((*node, EventKind::Click)),
@@ -266,11 +322,13 @@ impl Event {
             Event::KeyUp { node, .. } => Some((*node, EventKind::KeyUp)),
             Event::Focus { node } => Some((*node, EventKind::Focus)),
             Event::Blur { node } => Some((*node, EventKind::Blur)),
-            Event::WindowOpened { .. }
+            Event::TextChanged { .. }
+            | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
             | Event::CloseDelayed
-            | Event::ImageFailed { .. } => None,
+            | Event::ImageFailed { .. }
+            | Event::ClipboardRead { .. } => None,
         }
     }
 
@@ -356,6 +414,15 @@ impl Event {
             }),
             Event::Focus { node } => writer.message(code::FOCUS, |payload| node.write(payload)),
             Event::Blur { node } => writer.message(code::BLUR, |payload| node.write(payload)),
+            Event::TextChanged {
+                node,
+                revision,
+                text,
+            } => writer.message(code::TEXT_CHANGED, |payload| {
+                node.write(payload);
+                revision.write(payload);
+                payload.string(text);
+            }),
             Event::WindowOpened { id } => {
                 writer.message(code::WINDOW_OPENED, |payload| id.write(payload));
             }
@@ -380,6 +447,12 @@ impl Event {
                 writer.message(code::IMAGE_FAILED, |payload| {
                     id.write(payload);
                     payload.string(message);
+                });
+            }
+            Event::ClipboardRead { request, result } => {
+                writer.message(code::CLIPBOARD_READ, |payload| {
+                    request.write(payload);
+                    result.write(payload);
                 });
             }
         }

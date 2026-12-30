@@ -32,7 +32,9 @@ object EffectsSpec extends Properties {
     val (saving, cmd) = update(Msg.Save(Work.Succeeds), initial)
     val asks          = cmd.actions.toList.map {
       case Cmd.Action.Attempt(_, _, onClose) => Some(onClose)
-      case Cmd.Action.Effect(_, _) | Cmd.Action.Focus(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() => None
+      case Cmd.Action.Effect(_, _) | Cmd.Action.Focus(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() |
+           Cmd.Action.ReadClipboard(_) | Cmd.Action.WriteClipboard(_) =>
+        None
     }
     Result.all(
       List(

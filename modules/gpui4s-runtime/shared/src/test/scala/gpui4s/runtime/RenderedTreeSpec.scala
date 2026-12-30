@@ -24,6 +24,7 @@ object RenderedTreeSpec extends Properties {
     example("a child of a different kind gets a new ID, and its neighbours keep theirs", testDifferentKind),
     example("children at the end come and go, and the others keep their IDs", testLength),
     example("a removed subtree leaves no node and no handler", testRemovedSubtree),
+    example("the text of a removed text field is forgotten, also inside other elements", testRemovedField),
     property("an ID is never used again", testNewIds),
     example("a root that is a text goes into a div, and the root keeps its ID", testTextRoot),
     property("map changes the messages of the handlers below it", testMapped),
@@ -41,6 +42,13 @@ object RenderedTreeSpec extends Properties {
     case Div(styles: StateStyles, listeners: Set[EventKind], focus: FocusOptions, children: Vector[NodeId])
     case Text(content: String)
     case Image(styles: StateStyles, listeners: Set[EventKind], focus: FocusOptions, picture: Picture)
+    case Field(
+      styles: StateStyles,
+      listeners: Set[EventKind],
+      focus: FocusOptions,
+      content: String,
+      placeholder: String,
+    )
   }
 
   private def nodes(tree: RenderedTree[Int]): Map[NodeId, Shown] = {
@@ -51,6 +59,9 @@ object RenderedTreeSpec extends Properties {
       case Rendered.Text(id, content) :: rest => go(rest, done.updated(id, Shown.Text(content)))
       case Rendered.Image(id, styles, handlers, focus, picture) :: rest =>
         go(rest, done.updated(id, Shown.Image(styles, RenderedTree.listeners(handlers), focus, picture)))
+      case Rendered.Field(id, styles, handlers, focus, content, placeholder) :: rest =>
+        val shown = Shown.Field(styles, RenderedTree.listeners(handlers), focus, content, placeholder)
+        go(rest, done.updated(id, shown))
       case Rendered.Div(id, styles, handlers, focus, _, children) :: rest =>
         val shown = Shown.Div(styles, RenderedTree.listeners(handlers), focus, children.map(_.id).toVector)
         go(children ::: rest, done.updated(id, shown))
@@ -60,7 +71,7 @@ object RenderedTreeSpec extends Properties {
 
   private def children(tree: RenderedTree[Int], id: NodeId): Vector[NodeId] = nodes(tree).get(id) match {
     case Some(Shown.Div(_, _, _, children)) => children
-    case Some(Shown.Text(_) | Shown.Image(_, _, _, _)) | None => Vector.empty
+    case Some(Shown.Text(_) | Shown.Image(_, _, _, _) | Shown.Field(_, _, _, _, _)) | None => Vector.empty
   }
 
   private def click(tree: RenderedTree[Int], id: NodeId): Option[ClickEvent => Option[Int]] =
@@ -245,6 +256,15 @@ object RenderedTreeSpec extends Properties {
         handlerCount(rendering.tree) ==== 0,
       )
     )
+  }
+
+  def testRemovedField: Result = {
+    val field                             = textField("a").key(1)
+    val inside                            = div(div(memo("b")(textField(_)))).key(2)
+    val both                              = RenderedTree.create[Int](div(field, inside)).tree
+    def count(element: Element[Int]): Int = RenderedTree.update(both, element).tree.fields.entries.size
+    List(count(div(field, inside)), count(div(inside)), count(div(field)), count(div(text("c")))) ====
+      List(2, 1, 1, 0)
   }
 
   def testNewIds: Property =

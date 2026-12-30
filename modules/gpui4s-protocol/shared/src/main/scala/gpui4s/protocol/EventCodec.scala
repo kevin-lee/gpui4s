@@ -52,6 +52,26 @@ object EventCodec {
     val Present: Int = 1
   }
 
+  /** The first byte of the answer in a `ClipboardRead`. */
+  private object ClipboardResultCode {
+    val NoText: Int      = 0
+    val Text: Int        = 1
+    val Unavailable: Int = 2
+    val Denied: Int      = 3
+  }
+
+  private def writeClipboardResult(writer: ByteWriter, result: Either[ClipboardError, Option[String]]): Unit =
+    result match {
+      case Right(None) => writer.u8(ClipboardResultCode.NoText)
+      case Right(Some(text)) =>
+        writer.u8(ClipboardResultCode.Text)
+        writer.string(text)
+      case Left(ClipboardError.Unavailable) => writer.u8(ClipboardResultCode.Unavailable)
+      case Left(ClipboardError.Denied(reason)) =>
+        writer.u8(ClipboardResultCode.Denied)
+        writer.string(reason)
+    }
+
   private def writePosition(writer: ByteWriter, position: Position): Unit = {
     writer.f32(position.x.value)
     writer.f32(position.y.value)
@@ -144,6 +164,12 @@ object EventCodec {
       writer.message(EventCode.Focus.code)(_.u64(node.value))
     case Event.Blur(node) =>
       writer.message(EventCode.Blur.code)(_.u64(node.value))
+    case Event.TextChanged(node, revision, text) =>
+      writer.message(EventCode.TextChanged.code) { payload =>
+        payload.u64(node.value)
+        payload.u64(revision.value)
+        payload.string(text)
+      }
     case Event.WindowOpened(id) =>
       writer.message(EventCode.WindowOpened.code)(_.u64(id.value))
     case Event.WindowClosed(id) =>
@@ -165,6 +191,11 @@ object EventCodec {
       writer.message(EventCode.ImageFailed.code) { payload =>
         payload.u64(id.value)
         payload.string(message)
+      }
+    case Event.ClipboardRead(request, result) =>
+      writer.message(EventCode.ClipboardRead.code) { payload =>
+        payload.u64(request.value)
+        writeClipboardResult(payload, result)
       }
   }
 
@@ -247,6 +278,22 @@ object EventCodec {
                  }
     } yield failure
 
+  private val clipboardResult: Decoder[Either[ClipboardError, Option[String]]] =
+    for {
+      at     <- Decoder.position
+      code   <- Decoder.u8
+      result <- code match {
+                  case ClipboardResultCode.NoText => Decoder.pure(none[String].asRight[ClipboardError])
+                  case ClipboardResultCode.Text => Decoder.string.map(_.some.asRight[ClipboardError])
+                  case ClipboardResultCode.Unavailable =>
+                    Decoder.pure(ClipboardError.Unavailable.asLeft[Option[String]])
+                  case ClipboardResultCode.Denied =>
+                    Decoder.string.map(ClipboardError.Denied(_).asLeft[Option[String]])
+                  case unknown =>
+                    Decoder.fail(ProtocolError.UnknownCode(CodeKind.ClipboardResult, unknown.toLong, at))
+                }
+    } yield result
+
   private def payload(code: EventCode): Decoder[Event] = code match {
     case EventCode.Click =>
       for {
@@ -290,6 +337,12 @@ object EventCodec {
       } yield Event.KeyUp(node, keystroke)
     case EventCode.Focus => nodeId.map(Event.Focus(_))
     case EventCode.Blur => nodeId.map(Event.Blur(_))
+    case EventCode.TextChanged =>
+      for {
+        node     <- nodeId
+        revision <- Decoder.u64.map(TextRevision(_))
+        text     <- Decoder.string
+      } yield Event.TextChanged(node, revision, text)
     case EventCode.WindowOpened => windowId.map(Event.WindowOpened(_))
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))
@@ -299,6 +352,11 @@ object EventCodec {
         id      <- Decoder.u64.map(ImageId(_))
         message <- Decoder.string
       } yield Event.ImageFailed(id, message)
+    case EventCode.ClipboardRead =>
+      for {
+        request <- Decoder.u64.map(RequestId(_))
+        result  <- clipboardResult
+      } yield Event.ClipboardRead(request, result)
   }
 
 }

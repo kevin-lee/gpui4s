@@ -12,6 +12,8 @@ use crate::protocol::{
 };
 use crate::test_support::TestApp;
 
+#[path = "field_tests.rs"]
+mod field;
 #[path = "focus_tests.rs"]
 mod focus;
 #[path = "image_tests.rs"]
@@ -149,6 +151,7 @@ impl Scala {
             let replies = replies.clone();
             Shim {
                 state: RefCell::default(),
+                fields: RefCell::default(),
                 on_event: Rc::new(move |bytes| {
                     let batch = decode_events(bytes).expect("the events are valid");
                     assert!(batch.skipped.is_empty());
@@ -742,6 +745,7 @@ impl WakeApp {
             let (weak, queue, handled) = (weak.clone(), queue.clone(), handled.clone());
             Shim {
                 state: RefCell::default(),
+                fields: RefCell::default(),
                 on_event: Rc::new(|_bytes| {}),
                 on_wake: Rc::new(move || {
                     assert_eq!(std::thread::current().id(), ui_thread);

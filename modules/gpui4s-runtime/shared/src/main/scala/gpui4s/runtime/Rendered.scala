@@ -84,6 +84,16 @@ private[gpui4s] enum Rendered[+Msg] {
     picture: Picture,
   ) extends Rendered[Msg]
 
+  /** @param content the text of the last `view`. [[Fields]] has the text in the window */
+  case Field[+Msg](
+    nodeId: NodeId,
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focus: FocusOptions,
+    content: String,
+    placeholder: String,
+  ) extends Rendered[Msg]
+
   /** The result of a memo. It has the same node as `inner`.
     *
     * `inner` has the handlers without the functions around the memo. So a new `toMsg` changes the messages of the whole
@@ -107,6 +117,7 @@ private[gpui4s] object Rendered {
       case Rendered.Div(id, _, _, _, _, _) => id
       case Rendered.Text(id, _) => id
       case Rendered.Image(id, _, _, _, _) => id
+      case Rendered.Field(id, _, _, _, _, _) => id
       case Rendered.Memo(id, _, _, _, _) => id
     }
 
@@ -117,6 +128,9 @@ private[gpui4s] object Rendered {
       * other events of a pass, so the many moves of the mouse in one frame need one search for each node.
       */
     def handlers(id: NodeId): Option[Handlers[Msg]] = find(List(Siblings.Of(List(rendered), identityOf)), id)
+
+    /** The text of the last `view` for a text field. */
+    def fieldText(id: NodeId): Option[String] = findFieldText(List(rendered), id)
 
     /** The first node with this handle, from the root down and from the first child to the last. */
     def focusTarget(handle: FocusHandle): Option[NodeId] = findFocus(List(rendered), handle)
@@ -130,7 +144,19 @@ private[gpui4s] object Rendered {
     case Rendered.Text(_, _) :: rest => findFocus(rest, handle)
     case Rendered.Image(id, _, _, focus, _) :: rest =>
       if (focus.handle.contains(handle)) id.some else findFocus(rest, handle)
+    case Rendered.Field(id, _, _, focus, _, _) :: rest =>
+      if (focus.handle.contains(handle)) id.some else findFocus(rest, handle)
     case Rendered.Memo(_, _, _, inner, _) :: rest => findFocus(inner :: rest, handle)
+  }
+
+  @tailrec
+  private def findFieldText(waiting: List[Rendered[Any]], id: NodeId): Option[String] = waiting match {
+    case Nil => none
+    case Rendered.Field(nodeId, _, _, _, content, _) :: rest =>
+      if (nodeId === id) content.some else findFieldText(rest, id)
+    case Rendered.Div(_, _, _, _, _, children) :: rest => findFieldText(children ::: rest, id)
+    case (Rendered.Text(_, _) | Rendered.Image(_, _, _, _, _)) :: rest => findFieldText(rest, id)
+    case Rendered.Memo(_, _, _, inner, _) :: rest => findFieldText(inner :: rest, id)
   }
 
   private def identityOf[A]: AndThen[A, A] = AndThen(identity[A])
@@ -154,6 +180,8 @@ private[gpui4s] object Rendered {
             find(if (children.isEmpty) others else Siblings.Of(children, toMsg) :: others, id)
         case Rendered.Text(_, _) => find(others, id)
         case Rendered.Image(nodeId, _, handlers, _, _) =>
+          if (nodeId === id) handlers.map(toMsg).some else find(others, id)
+        case Rendered.Field(nodeId, _, handlers, _, _, _) =>
           if (nodeId === id) handlers.map(toMsg).some else find(others, id)
         case Rendered.Memo(_, _, _, inner, innerToMsg) =>
           find(Siblings.Of(List(inner), innerToMsg.andThen(toMsg)) :: others, id)

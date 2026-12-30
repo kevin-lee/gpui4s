@@ -12,11 +12,13 @@ object ProtocolGens {
 
   import CoreGens.*
 
-  def genId: Gen[Long]           = Gen.long(Range.linearFrom(0L, Long.MinValue, Long.MaxValue))
-  def genNodeId: Gen[NodeId]     = genId.map(NodeId(_))
-  def genWindowId: Gen[WindowId] = genId.map(WindowId(_))
-  def genImageId: Gen[ImageId]   = genId.map(ImageId(_))
-  def genIndex: Gen[ChildIndex]  = Gen.int(Range.linear(0, Int.MaxValue)).map(ChildIndex.unsafeFrom)
+  def genId: Gen[Long]               = Gen.long(Range.linearFrom(0L, Long.MinValue, Long.MaxValue))
+  def genNodeId: Gen[NodeId]         = genId.map(NodeId(_))
+  def genWindowId: Gen[WindowId]     = genId.map(WindowId(_))
+  def genImageId: Gen[ImageId]       = genId.map(ImageId(_))
+  def genRevision: Gen[TextRevision] = genId.map(TextRevision(_))
+  def genRequestId: Gen[RequestId]   = genId.map(RequestId(_))
+  def genIndex: Gen[ChildIndex]      = Gen.int(Range.linear(0, Int.MaxValue)).map(ChildIndex.unsafeFrom)
 
   /** The match has no wildcard, so a new property without a generator does not compile. */
   def genStyleProperty: Gen[StyleProperty] =
@@ -127,6 +129,18 @@ object ProtocolGens {
         style <- genImageStyle
       } yield Command.SetImageStyle(id, style),
       for {
+        id       <- genNodeId
+        revision <- genRevision
+        update   <- genOf(TextUpdate.values)
+        text     <- genText
+      } yield Command.SetFieldText(id, revision, update, text),
+      for {
+        id   <- genNodeId
+        text <- genText
+      } yield Command.SetPlaceholder(id, text),
+      genText.map(Command.WriteClipboard(_)),
+      genRequestId.map(Command.ReadClipboard(_)),
+      for {
         id     <- genImageId
         source <- genAnyImageSource
       } yield Command.AddImage(id, source),
@@ -152,6 +166,13 @@ object ProtocolGens {
       } yield Command.SetCloseQuestion(CloseQuestion(message, detail, waitLabel, quitLabel)),
       Gen.constant(Command.ClearCloseQuestion),
       Gen.constant(Command.AskBeforeQuit),
+    )
+
+  def genClipboardResult: Gen[Either[ClipboardError, Option[String]]] =
+    Gen.choice1(
+      genText.option.map(text => Right(text)),
+      Gen.constant(Left(ClipboardError.Unavailable)),
+      genText.map(reason => Left(ClipboardError.Denied(reason))),
     )
 
   def genCommands: Gen[List[Command]] = Gen.list(genCommand, Range.linear(0, 20))
@@ -192,6 +213,15 @@ object ProtocolGens {
       } yield Event.KeyUp(node, keystroke),
       genNodeId.map(Event.Focus(_)),
       genNodeId.map(Event.Blur(_)),
+      for {
+        node     <- genNodeId
+        revision <- genRevision
+        text     <- genText
+      } yield Event.TextChanged(node, revision, text),
+      for {
+        request <- genRequestId
+        result  <- genClipboardResult
+      } yield Event.ClipboardRead(request, result),
       genWindowId.map(Event.WindowOpened(_)),
       genWindowId.map(Event.WindowClosed(_)),
       Gen.constant(Event.CloseDelayed),

@@ -5,7 +5,7 @@ import cats.syntax.all.*
 
 /** A description of a part of the User Interface (UI). It is immutable data.
   *
-  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]] and [[memo]].
+  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]], [[textField]] and [[memo]].
   *
   * A deep tree can overflow the stack in `==`, `hashCode` and `toString`, because Scala makes them recursive.
   * No code of gpui4s calls them for an element. There is no `Eq` for it, because functions cannot be compared.
@@ -41,6 +41,15 @@ enum Element[+Msg] {
     handlers: Handlers[Msg],
     focusOptions: FocusOptions,
     data: ImageBytes,
+  ) extends Element[Msg], HasStyle
+
+  /** A field with one line of text that a person can change. It shows `placeholder` while it is empty. */
+  case TextField[+Msg](
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focusOptions: FocusOptions,
+    content: String,
+    placeholderText: String,
   ) extends Element[Msg], HasStyle
 
   /** The result of `map`. The runtime applies `f` when it reads a handler, so `map` does not visit the children. */
@@ -250,6 +259,22 @@ object Element {
       )
   }
 
+  extension [Msg](field: Element.TextField[Msg]) {
+
+    /** Sends a message with the whole text for each change of a person: typing, deleting, a paste, a cut and undo. It
+      * also comes for text of an Input Method Editor (IME) that is not finished, for example `ㅎ`, `하` and `한`.
+      */
+    def onTextChanged[B >: Msg](toMsg: String => B): Element.TextField[B] =
+      field.onTextChangedWith(text => toMsg(text).some)
+
+    /** Calls `handler` for each change of a person. */
+    def onTextChangedWith[B >: Msg](handler: String => Option[B]): Element.TextField[B] =
+      field.copy(handlers = field.handlers.copy(textChanged = handler.some))
+
+    /** The text that an empty field shows, with the text color of the field at half opacity. */
+    def placeholder(text: String): Element.TextField[Msg] = field.copy(placeholderText = text)
+  }
+
   private def isOnly(key: KeyName, keystroke: Keystroke): Boolean =
     keystroke.key === key && keystroke.modifiers.isEmpty
 
@@ -279,6 +304,27 @@ def img(source: ImageSource): Element.Img[Nothing] =
   */
 def svg(data: ImageBytes): Element.Svg[Nothing] =
   new Element.Svg(StateStyles.empty, Handlers.none, FocusOptions.none, data)
+
+/** A field with one line of text that a person can change. The app owns the text, so the field always shows `content`:
+  * {{{
+  * textField(model.draft)
+  *   .placeholder("New task")
+  *   .onTextChanged(Msg.DraftChanged(_))
+  *   .onKeyDown(KeyName.Enter, Msg.Add)
+  * }}}
+  *
+  * `update` must put the new text into the model. It can also change the text, for example remove letters from a number,
+  * and an empty text in the model clears the field. A field without `onTextChanged` does not change. The field shows each
+  * typed character before `update` gets it, so a slow `update` or `view` loses no character. While an Input Method
+  * Editor (IME) has text that is not finished, a different text of the model waits.
+  *
+  * A click and the Tab key give the focus to the field. The keys that it uses, for example the letters, Backspace and the
+  * arrows, go to no `onKeyDown`, also not to the ones of the elements around it. Enter and Escape do.
+  *
+  * It fills the width that it gets. In a row, it needs a width or `flexGrow`. A line break in the text shows as a space.
+  */
+def textField(content: String): Element.TextField[Nothing] =
+  new Element.TextField(StateStyles.empty, Handlers.none, FocusOptions.none.tabStop(0), content, "")
 
 def text(content: String): Element[Nothing] = Element.Text(content)
 

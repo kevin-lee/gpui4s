@@ -8,6 +8,7 @@ use crate::protocol::{
     Command, FlexFactor, Focusability, Fraction, NodeKind, Opacity, Rems, StylePropertyName,
     StyleState,
 };
+use crate::text_field::{Changed, Field};
 
 fn in_px(value: f32) -> AbsoluteLength {
     AbsoluteLength::InPixels(Pixels::new(value).expect("valid pixels"))
@@ -222,6 +223,18 @@ fn the_id_of_an_element_is_the_id_of_its_node() {
 
 #[derive(Clone)]
 struct NoSink;
+
+impl FieldHost for NoSink {
+    fn with_field<A>(&self, _id: NodeId, _body: impl FnOnce(&mut Field) -> A) -> Option<A> {
+        None
+    }
+
+    fn text_changed(&self, _id: NodeId, _changed: Changed, _cx: &mut App) {}
+
+    fn field_takes_key(&self, _key: &gpui::Keystroke, _window: &Window, _cx: &App) -> bool {
+        false
+    }
+}
 
 impl EventSink for NoSink {
     fn image_drawn(&self, _id: ImageId, _result: Result<(), &str>, _cx: &mut App) {}

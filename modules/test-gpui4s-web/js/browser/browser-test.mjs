@@ -328,12 +328,16 @@ async function testTodo(chrome, { todoJS }) {
     (await findBoxes(chrome, await chrome.screenshot(), color)).filter(
       ({ left, right, top, bottom }) => right - left > width && bottom - top > height,
     );
-  const waitForBox = (what, color, width, height) =>
-    waitFor(what, async () => (await large(color, width, height))[0], async () => JSON.stringify(await app.texts()));
-  await app.waitForTexts("12 of 12 open", "Below the mouse: nothing", "Scroll events: 0");
+  const waitForBox = (what, color, width, height, index = 0) =>
+    waitFor(what, async () => (await large(color, width, height))[index], async () => JSON.stringify(await app.texts()));
+  await app.waitForTexts("12 of 12 open", "Below the mouse: nothing", "Scroll events: 0", "New task");
+  // The title for "Add" below.
+  await chrome.key("Tab", tab);
+  await chrome.type("Buy milk");
+  await app.waitForTexts("Buy milk");
 
   // The first row gets its hover style, and `onHover` tells the app about it.
-  const firstRow = await waitForBox("the page shows the rows", white, 300, 20);
+  const firstRow = await waitForBox("the page shows the text field and the rows", white, 300, 20, 1);
   await chrome.mouse("mouseMoved", { x: firstRow.left + 30, y: middleOf(firstRow).y });
   await app.waitForTexts("Below the mouse: Task 1");
   const hovered = await waitForBox("the row gets the hover color", pageHover, 300, 20);
@@ -358,7 +362,7 @@ async function testTodo(chrome, { todoJS }) {
   await chrome.mouse("mousePressed", inAdd);
   await waitForBox("Add gets the color of a press", greenPressed, 20, 10);
   await chrome.mouse("mouseReleased", inAdd);
-  await app.waitForTexts("13 of 13 open", "Task 13");
+  await app.waitForTexts("13 of 13 open", "Buy milk", "New task");
   await waitForBox("Add gets the hover color back", greenHover, 20, 10);
   await chrome.mouse("mouseMoved", { x: firstRow.left + 30, y: middleOf(firstRow).y });
   await app.waitForTexts("Below the mouse: Task 1", "Scroll events: 1");
@@ -510,14 +514,20 @@ async function testTodoKeyboard(chrome, { todoJS }) {
   const app = await openApp(chrome, todoJS);
   await app.waitForTexts("12 of 12 open");
   const focusColor = [0x15, 0x65, 0xc0];
-  // The border of the element with the focus. A row is wide, and a button is not.
+  // The border of the element with the focus. A row is wide and below the text field, and a button is not wide.
   const focusedRow = (what) =>
     waitFor(what, async () =>
-      (await findBoxes(chrome, await chrome.screenshot(), focusColor)).find(({ left, right }) => right - left > 300),
+      (await findBoxes(chrome, await chrome.screenshot(), focusColor)).find(({ left, right, top }) => right - left > 300 && top > 60),
     );
+  // A person with a Korean keyboard types the title. The placeholder shows again when the text field is empty.
   await chrome.key("Tab", tab);
+  for (const text of ["ㅇ", "우", "우유"]) await chrome.compose(text);
+  await app.waitForTexts("우유", "12 of 12 open");
+  await chrome.commit("우유");
   await chrome.key("Enter", { code: 13 });
-  await app.waitForTexts("13 of 13 open", "Task 13");
+  await app.waitForTexts("13 of 13 open", "우유", "New task");
+  // "Add", and then the first row.
+  await chrome.key("Tab", tab);
   await chrome.key("Tab", tab);
   const first = await focusedRow("the first row has the focus");
   await chrome.key("ArrowDown", { code: 40, repeats: 11 });
@@ -535,6 +545,163 @@ async function testTodoKeyboard(chrome, { todoJS }) {
   await chrome.key(" ", { code: 32, text: " " });
   await app.waitForTexts("11 of 12 open");
   assertNoProblem(chrome);
+}
+
+/** The page `?text` or `?text-slow`, with the keyboard in the text field. */
+async function openTextField(chrome, url, before = "") {
+  const app = await openApp(chrome, url, { labels: ["Copy", "Read"], before });
+  const field = async () => {
+    const [state] = await chrome.evaluate(`import("gpui4s-shim-web").then((shim) => shim.testFields())`);
+    const [anchor, head, marked, ...text] = state.split("\n");
+    return { text: text.join("\n"), anchor: Number(anchor), head: Number(head), marked };
+  };
+  const waitForField = async (text, { anchor, head = text.length, marked = "" } = {}) => {
+    const expected = { text, anchor: anchor ?? head, head, marked };
+    let shown;
+    await waitFor(
+      `the field has ${JSON.stringify(expected)}`,
+      async () => JSON.stringify((shown = await field())) === JSON.stringify(expected),
+      async () => JSON.stringify([shown, await eventLog(chrome), await app.errors()]),
+    );
+  };
+  const waitForEvent = (line) =>
+    waitFor(line, async () => (await eventLog(chrome)).at(-1) === line, async () => JSON.stringify(await eventLog(chrome)));
+  await app.waitForTexts("Type here", "Model: ");
+  await chrome.key("Tab", tab);
+  return { ...app, waitForField, waitForEvent };
+}
+
+async function testTextField(chrome, { webTestJS }) {
+  const app = await openTextField(chrome, `${webTestJS}?text`);
+  await chrome.type("ab c");
+  await app.waitForField("ab c");
+  await app.waitForTexts("ab c", "Model: ab c");
+  assert.deepEqual(await eventLog(chrome), ["text a", "text ab", "text ab ", "text ab c"]);
+  await chrome.key("ArrowLeft", { code: 37 });
+  await chrome.key("ArrowLeft", { code: 37, shift: true });
+  await app.waitForField("ab c", { anchor: 3, head: 2 });
+  await chrome.type("-");
+  await app.waitForField("ab-c", { head: 3 });
+  await chrome.key("Backspace", { code: 8 });
+  await app.waitForField("abc", { head: 2 });
+
+  // The unfinished Korean text shows, and `update` gets each step of it.
+  await chrome.evaluate("void (gpui4sTest.events.length = 0)");
+  for (const text of ["ㅎ", "하", "한"]) {
+    await chrome.compose(text);
+    await app.waitForField(`ab${text}c`, { head: 3, marked: text });
+  }
+  await app.waitForTexts("ab한c", "Model: ab한c");
+  await app.saveScreenshot("text-field-ime");
+  // The IME uses this Enter.
+  await chrome.key("Enter", { code: 13 });
+  await chrome.commit("한");
+  await app.waitForField("ab한c", { head: 3 });
+  await chrome.nextFrames();
+  assert.deepEqual(await eventLog(chrome), ["text abㅎc", "text ab하c", "text ab한c"]);
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForEvent("enter");
+
+  // A click while the IME is not done keeps the text one time, and the next text goes to the new place.
+  const area = await waitFor("the page shows the field", async () =>
+    (await findBoxes(chrome, await chrome.screenshot(), [0xe3, 0xf2, 0xfd])).find(({ left, right }) => right - left > 200),
+  );
+  await chrome.compose("글");
+  await app.waitForField("ab한글c", { head: 4, marked: "글" });
+  await chrome.click({ x: area.left + 2, y: (area.top + area.bottom) / 2 });
+  await app.waitForField("ab한글c", { head: 0 });
+  await chrome.nextFrames();
+  // The browser ended its text of the IME too. Else it keeps the next key for the IME, and the key is lost.
+  await chrome.type("z");
+  await app.waitForField("zab한글c", { head: 1 });
+  await chrome.key("Backspace", { code: 8 });
+  await app.waitForField("ab한글c", { head: 0 });
+  await chrome.compose("나");
+  await app.waitForField("나ab한글c", { head: 1, marked: "나" });
+  await chrome.commit("나");
+  await app.waitForField("나ab한글c", { head: 1 });
+  await app.waitForTexts("Model: 나ab한글c");
+
+  // The mouse selects all with a move, and undo goes back step by step.
+  const middle = (area.top + area.bottom) / 2;
+  await chrome.mouse("mousePressed", { x: area.left + 2, y: middle });
+  await chrome.drag({ x: area.right - 2, y: middle });
+  await chrome.mouse("mouseReleased", { x: area.right - 2, y: middle });
+  await app.waitForField("나ab한글c", { anchor: 0, head: 6 });
+  await chrome.type("x");
+  await app.waitForField("x");
+  await chrome.key("z", { code: 90, command: true });
+  await app.waitForField("나ab한글c", { anchor: 0, head: 6 });
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+}
+
+/** Each change needs 20 ms in `update`, and the keys come much faster. */
+async function testSlowTextField(chrome, { webTestJS }) {
+  const app = await openTextField(chrome, `${webTestJS}?text-slow`);
+  const text = "the quick brown fox jumps over the lazy dogs";
+  await chrome.type(text);
+  await app.waitForField(text.toUpperCase());
+  await app.waitForTexts(`Model: ${text.toUpperCase()}`);
+  assert.equal((await eventLog(chrome)).length, text.length);
+  assertNoProblem(chrome);
+}
+
+/** Headless Chrome has an own clipboard, so the test does not change the one of the computer. */
+async function testClipboard(chrome, { webTestJS }) {
+  const selectAll = () => chrome.key("a", { code: 65, command: true });
+  const copy = () => chrome.key("c", { code: 67, command: true, edits: ["copy"] });
+  const cut = () => chrome.key("x", { code: 88, command: true, edits: ["cut"] });
+  const paste = () => chrome.key("v", { code: 86, command: true, edits: ["paste"] });
+  const useKeys = async (app) => {
+    await chrome.type("한 a");
+    await app.waitForField("한 a");
+    await selectAll();
+    await app.waitForField("한 a", { anchor: 0, head: 3 });
+    await copy();
+    await chrome.nextFrames();
+    await chrome.key("ArrowRight", { code: 39 });
+    await paste();
+    await app.waitForField("한 a한 a");
+    await selectAll();
+    await app.waitForField("한 a한 a", { anchor: 0, head: 6 });
+    await cut();
+    await app.waitForField("");
+    await chrome.nextFrames();
+    await paste();
+    await paste();
+    await app.waitForField("한 a한 a한 a한 a");
+  };
+
+  await chrome.allowClipboard();
+  const app = await openTextField(chrome, `${webTestJS}?text`);
+  await useKeys(app);
+  await app.click("Read");
+  await app.waitForEvent("clipboard: text 한 a한 a");
+  await app.click("Copy");
+  await chrome.nextFrames();
+  await app.click("Read");
+  await app.waitForEvent("clipboard: text copy of 한 a한 a한 a한 a");
+  assert.deepEqual(await app.errors(), []);
+  assertNoProblem(chrome);
+
+  // A page without HTTPS has no `navigator.clipboard`. Then the browser itself copies and cuts.
+  const noClipboard = `Object.defineProperty(Navigator.prototype, "clipboard", { value: undefined });`;
+  const plain = await openTextField(chrome, `${webTestJS}?text`, noClipboard);
+  await useKeys(plain);
+  await plain.click("Read");
+  await plain.waitForEvent("clipboard: unavailable");
+  await plain.click("Copy");
+  const warnings = () => chrome.seen.console.filter((line) => line.includes("[gpui4s]"));
+  await waitFor("the shim tells the developer about it", () => warnings().length > 0);
+  assert.deepEqual(warnings(), ["[gpui4s] This page has no clipboard. A page needs HTTPS for it."]);
+  assert.deepEqual(chrome.seen.exceptions, []);
+
+  await chrome.denyClipboard();
+  const denied = await openTextField(chrome, `${webTestJS}?text`);
+  await denied.click("Read");
+  await denied.waitForEvent("clipboard: denied");
+  assert.deepEqual(await denied.errors(), []);
 }
 
 /** 30 x 20 pixels in one color (0x00bfa5). */
@@ -675,6 +842,9 @@ const tests = [
   ["each mouse event arrives, all moves of a frame give one view, and a question stops them", testMouse],
   ["each key event and each change of the focus arrives, and Tab stays in the app", testKeys],
   ["to-do list: it works with the keyboard only", testTodoKeyboard],
+  ["text field: the keys, the mouse, unfinished Korean text and undo work", testTextField],
+  ["text field: fast typing loses no character while update is slow", testSlowTextField],
+  ["text field and commands: copy, cut and paste work, also with no clipboard or no permission", testClipboard],
   ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
   ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],

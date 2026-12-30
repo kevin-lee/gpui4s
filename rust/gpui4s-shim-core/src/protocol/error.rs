@@ -30,6 +30,8 @@ pub enum CodeKind {
     ImageFormat,
     ObjectFit,
     ImageColors,
+    TextUpdate,
+    ClipboardResult,
 }
 
 /// The part of a message that has a number with limits.

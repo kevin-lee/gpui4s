@@ -165,6 +165,18 @@ object CommandCodec {
         CodeTable.objectFit.write(payload, objectFit)
         CodeTable.imageColors.write(payload, colors)
       }
+    case Command.SetFieldText(id, revision, update, text) =>
+      writer.message(CommandCode.SetFieldText.code) { payload =>
+        payload.u64(id.value)
+        payload.u64(revision.value)
+        CodeTable.textUpdate.write(payload, update)
+        payload.string(text)
+      }
+    case Command.SetPlaceholder(id, text) =>
+      writer.message(CommandCode.SetPlaceholder.code) { payload =>
+        payload.u64(id.value)
+        payload.string(text)
+      }
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -200,6 +212,10 @@ object CommandCodec {
       }
     case Command.RemoveImage(id) =>
       writer.message(CommandCode.RemoveImage.code)(_.u64(id.value))
+    case Command.WriteClipboard(text) =>
+      writer.message(CommandCode.WriteClipboard.code)(_.string(text))
+    case Command.ReadClipboard(request) =>
+      writer.message(CommandCode.ReadClipboard.code)(_.u64(request.value))
   }
 
   private val nodeId: Decoder[NodeId]     = Decoder.u64.map(NodeId(_))
@@ -270,6 +286,18 @@ object CommandCodec {
         objectFit <- CodeTable.objectFit.decoder
         colors    <- CodeTable.imageColors.decoder
       } yield Command.SetImageStyle(id, ImageStyle(objectFit, colors))
+    case CommandCode.SetFieldText =>
+      for {
+        id       <- nodeId
+        revision <- Decoder.u64.map(TextRevision(_))
+        update   <- CodeTable.textUpdate.decoder
+        text     <- Decoder.string
+      } yield Command.SetFieldText(id, revision, update, text)
+    case CommandCode.SetPlaceholder =>
+      for {
+        id   <- nodeId
+        text <- Decoder.string
+      } yield Command.SetPlaceholder(id, text)
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId
@@ -300,6 +328,8 @@ object CommandCodec {
         source <- imageSource
       } yield Command.AddImage(id, source)
     case CommandCode.RemoveImage => imageId.map(Command.RemoveImage(_))
+    case CommandCode.WriteClipboard => Decoder.string.map(Command.WriteClipboard(_))
+    case CommandCode.ReadClipboard => Decoder.u64.map(request => Command.ReadClipboard(RequestId(request)))
   }
 
 }

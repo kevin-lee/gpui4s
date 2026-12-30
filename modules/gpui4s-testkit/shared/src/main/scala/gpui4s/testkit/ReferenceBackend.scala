@@ -3,7 +3,7 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.CloseQuestion
+import gpui4s.core.{ClipboardError, CloseQuestion}
 import gpui4s.protocol.*
 import gpui4s.runtime.{Backend, BackendError}
 
@@ -54,6 +54,8 @@ final class ReferenceBackend private (
             batches = current.batches + 1,
             openQuestion = ReferenceBackend.questionAfter(batch, tree, current.openQuestion),
             focused = current.focused ::: ReferenceBackend.focusedBy(batch),
+            fields = ReferenceBackend.fieldsAfter(batch, current.fields),
+            clipboard = ReferenceBackend.clipboardAfter(batch, current.clipboard),
           )
         }
         ().asRight
@@ -113,6 +115,31 @@ final class ReferenceBackend private (
     */
   def focused: List[NodeId] = state.get.focused
 
+  /** Changes the text of a text field, as a person does, and sends `Event.TextChanged`. */
+  def typeText(node: NodeId, text: String): Unit = {
+    val fields = state.updateAndGet { current =>
+      val (revision, _) = current.fields.getOrElse(node, (TextRevision(0L), ""))
+      current.copy(fields = current.fields.updated(node, (TextRevision(revision.value + 1L), text)))
+    }.fields
+    fields.get(node).foreach { case (revision, text) => send(List(Event.TextChanged(node, revision, text))) }
+  }
+
+  /** The text that the window shows in a text field: what the person typed, or a later text of the app. */
+  def fieldText(node: NodeId): Option[String] = tree.nodes.get(node).collect {
+    case ReferenceNode.TextField(_, _, _, text, _) =>
+      state.get.fields.get(node).fold(text.text) { case (_, text) => text }
+  }
+
+  /** The text of the last `Cmd.writeClipboard`. */
+  def clipboard: Option[String] = state.get.clipboard.text
+
+  /** Answers all waiting `Cmd.readClipboard`, the first one first. */
+  def answerClipboard(result: Either[ClipboardError, Option[String]]): Unit = {
+    val requests =
+      state.getAndUpdate(current => current.copy(clipboard = current.clipboard.copy(requests = List.empty)))
+    send(requests.clipboard.requests.map(Event.ClipboardRead(_, result)))
+  }
+
   /** Sends events to the runtime as bytes. The runtime handles them before this function returns.
     * It does nothing before the start.
     */
@@ -137,7 +164,31 @@ object ReferenceBackend {
     batches: Int,
     openQuestion: Option[CloseQuestion],
     focused: List[NodeId],
+    fields: Map[NodeId, (TextRevision, String)],
+    clipboard: Clipboard,
   )
+
+  /** @param requests the questions that wait for an answer */
+  final private case class Clipboard(text: Option[String], requests: List[RequestId])
+
+  /** The shim ignores a text for an older change. */
+  private def fieldsAfter(
+    batch: Array[Byte],
+    fields: Map[NodeId, (TextRevision, String)],
+  ): Map[NodeId, (TextRevision, String)] =
+    CommandCodec.decode(batch).toList.flatMap(_.messages).foldLeft(fields) {
+      case (fields, Command.SetFieldText(id, revision, _, text)) =>
+        val (known, _) = fields.getOrElse(id, (TextRevision(0L), ""))
+        if (revision.value >= known.value) fields.updated(id, (known, text)) else fields
+      case (fields, _) => fields
+    }
+
+  private def clipboardAfter(batch: Array[Byte], clipboard: Clipboard): Clipboard =
+    CommandCodec.decode(batch).toList.flatMap(_.messages).foldLeft(clipboard) {
+      case (clipboard, Command.WriteClipboard(text)) => clipboard.copy(text = text.some)
+      case (clipboard, Command.ReadClipboard(id)) => clipboard.copy(requests = clipboard.requests ::: List(id))
+      case (clipboard, _) => clipboard
+    }
 
   private def focusedBy(batch: Array[Byte]): List[NodeId] =
     CommandCodec.decode(batch).toList.flatMap(_.messages).collect { case Command.FocusNode(id) => id }
@@ -156,7 +207,9 @@ object ReferenceBackend {
 
   def create(): ReferenceBackend =
     new ReferenceBackend(
-      new AtomicReference(State(ReferenceTree.empty, none, 0, none, List.empty)),
+      new AtomicReference(
+        State(ReferenceTree.empty, none, 0, none, List.empty, Map.empty, Clipboard(none, List.empty))
+      ),
       new AtomicReference(Promise[Unit]()),
     )
 }

@@ -48,6 +48,11 @@ enum Event derives Eq, Show {
 
   /** The node had the focus of the keyboard before. */
   case Blur(node: NodeId)
+
+  /** A person changed the text of a text field, also with text of the Input Method Editor (IME) that is not finished.
+    * `text` is the whole text. A text field always sends it.
+    */
+  case TextChanged(node: NodeId, revision: TextRevision, text: String)
   case WindowOpened(id: WindowId)
   case WindowClosed(id: WindowId)
 
@@ -61,4 +66,7 @@ enum Event derives Eq, Show {
     * time for each image.
     */
   case ImageFailed(id: ImageId, message: String)
+
+  /** The answer to `ReadClipboard`. `None` means that the clipboard has no text. */
+  case ClipboardRead(request: RequestId, result: Either[ClipboardError, Option[String]])
 }

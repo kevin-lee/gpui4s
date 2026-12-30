@@ -42,15 +42,25 @@ object TreeShape {
       focusability: Focusability,
       source: Option[ImageSource],
     )
+    case TextField(
+      styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+      listeners: Set[EventKind],
+      focusability: Focusability,
+      text: String,
+      placeholder: String,
+    )
   }
 
-  /** The shape that a window must have for the result of `view`. A root that is a text or an image is inside a
+  /** The shape that a window must have for the result of `view`. A root that is not a `div` is inside a
     * `div`.
     */
   def ofView[Msg](element: Element[Msg]): TreeShape = {
     val shape = ofElement(element)
     shape.nodes match {
-      case Node(_, Content.Text(_) | Content.Img(_, _, _, _, _) | Content.Svg(_, _, _, _)) :: _ =>
+      case Node(
+             _,
+             Content.Text(_) | Content.Img(_, _, _, _, _) | Content.Svg(_, _, _, _) | Content.TextField(_, _, _, _, _),
+           ) :: _ =>
         TreeShape(
           Node(0, Content.Div(Map.empty, Set.empty, Focusability.NotFocusable)) :: shape
             .nodes
@@ -85,6 +95,15 @@ object TreeShape {
           ImageSource.bytes(ImageFormat.Svg, data).some,
         )
         go(rest, Node(depth, content) :: done)
+      case (depth, Element.TextField(styles, handlers, focus, text, placeholder)) :: rest =>
+        val content = Content.TextField(
+          stylesOf(styles),
+          RenderedTree.listeners(handlers),
+          focus.focusability,
+          text,
+          placeholder,
+        )
+        go(rest, Node(depth, content) :: done)
       case (depth, Element.Div(styles, handlers, focus, children)) :: rest =>
         val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers), focus.focusability)
         go(children.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)
@@ -106,6 +125,9 @@ object TreeShape {
           case Some(ReferenceNode.Svg(styles, listeners, focusability, image)) =>
             val source = image.flatMap(tree.images.get)
             go(rest, Node(depth, Content.Svg(styles, listeners, focusability, source)) :: done)
+          case Some(ReferenceNode.TextField(styles, listeners, focusability, text, placeholder)) =>
+            val content = Content.TextField(styles, listeners, focusability, text.text, placeholder)
+            go(rest, Node(depth, content) :: done)
           case Some(ReferenceNode.Div(styles, listeners, focusability, children)) =>
             val content = Content.Div(styles, listeners, focusability)
             go(children.toList.map((depth + 1, _)) ::: rest, Node(depth, content) :: done)

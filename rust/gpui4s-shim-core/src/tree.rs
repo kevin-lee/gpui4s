@@ -11,8 +11,8 @@ use std::fmt;
 
 use crate::protocol::{
     ChildIndex, CloseQuestion, Command, EventKind, Focusability, ImageFormat, ImageId, ImageSource,
-    ImageStyle, Listeners, NodeId, NodeKind, Overflow, ProtocolError, StyleProperty, StyleState,
-    WindowId, WindowOptions, decode_commands,
+    ImageStyle, Listeners, NodeId, NodeKind, Overflow, ProtocolError, RequestId, StyleProperty,
+    StyleState, TextRevision, TextUpdate, WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -291,12 +291,39 @@ pub struct SvgNode {
     pub image: Option<ImageId>,
 }
 
+/// The text that Scala gave to a text field, and what the shim must know to use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldText {
+    pub revision: TextRevision,
+    pub update: TextUpdate,
+    pub text: String,
+}
+
+impl Default for FieldText {
+    fn default() -> Self {
+        Self {
+            revision: TextRevision(0),
+            update: TextUpdate::Correct,
+            text: String::new(),
+        }
+    }
+}
+
+/// A field with one line of text. What a person typed is not here, because no command says it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextFieldNode {
+    pub frame: Frame,
+    pub text: FieldText,
+    pub placeholder: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Div(DivNode),
     Text(String),
     Img(ImgNode),
     Svg(SvgNode),
+    TextField(TextFieldNode),
 }
 
 impl Node {
@@ -313,6 +340,7 @@ impl Node {
                 ..ImgNode::default()
             }),
             NodeKind::Svg => Node::Svg(SvgNode::default()),
+            NodeKind::TextField => Node::TextField(TextFieldNode::default()),
         }
     }
 
@@ -322,6 +350,7 @@ impl Node {
             Node::Div(div) => Some(&div.frame),
             Node::Img(img) => Some(&img.frame),
             Node::Svg(svg) => Some(&svg.frame),
+            Node::TextField(field) => Some(&field.frame),
             Node::Text(_) => None,
         }
     }
@@ -331,6 +360,7 @@ impl Node {
             Node::Div(div) => Some(&mut div.frame),
             Node::Img(img) => Some(&mut img.frame),
             Node::Svg(svg) => Some(&mut svg.frame),
+            Node::TextField(field) => Some(&mut field.frame),
             Node::Text(_) => None,
         }
     }
@@ -338,7 +368,7 @@ impl Node {
     fn children(&self) -> &[NodeId] {
         match self {
             Node::Div(div) => &div.children,
-            Node::Text(_) | Node::Img(_) | Node::Svg(_) => &[],
+            Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => &[],
         }
     }
 }
@@ -374,6 +404,19 @@ pub enum WindowTask {
         id: ImageId,
         source: ImageSource,
     },
+    WriteClipboard {
+        text: String,
+    },
+    ReadClipboard {
+        request: RequestId,
+    },
+}
+
+/// What a batch did with the text fields. The caller has the text that a person typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldChange {
+    Created { id: NodeId },
+    TextSet { id: NodeId, text: FieldText },
 }
 
 /// What a batch changed.
@@ -382,6 +425,7 @@ pub struct Changes {
     /// A window can look different now.
     pub redraw: bool,
     pub tasks: Vec<WindowTask>,
+    pub fields: Vec<FieldChange>,
 }
 
 /// The state of an app as Scala described it.
@@ -437,6 +481,10 @@ impl RetainedTree {
     /// If the node exists and can have the focus of the keyboard.
     pub fn is_focusable(&self, id: NodeId) -> bool {
         self.frame(id).is_ok_and(Frame::is_focusable)
+    }
+
+    pub fn is_text_field(&self, id: NodeId) -> bool {
+        matches!(self.node(id), Some(Node::TextField(_)))
     }
 
     /// The nodes around a node, from its parent to the root.
@@ -501,6 +549,9 @@ impl RetainedTree {
                 }
                 self.save_node(id, saved);
                 self.nodes.insert(id, Node::new(kind));
+                if kind == NodeKind::TextField {
+                    changes.fields.push(FieldChange::Created { id });
+                }
             }
             Command::RemoveNode { id } => {
                 self.existing(id)?;
@@ -556,7 +607,7 @@ impl RetainedTree {
             Command::SetText { id, text } => {
                 match self.existing(id)? {
                     Node::Text(_) => (),
-                    Node::Div(_) | Node::Img(_) | Node::Svg(_) => {
+                    Node::Div(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Text,
@@ -613,7 +664,7 @@ impl RetainedTree {
                 let needs_svg = match self.existing(id)? {
                     Node::Img(_) => false,
                     Node::Svg(_) => true,
-                    Node::Div(_) | Node::Text(_) => {
+                    Node::Div(_) | Node::Text(_) | Node::TextField(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Img,
@@ -635,14 +686,14 @@ impl RetainedTree {
                 match self.nodes.get_mut(&id) {
                     Some(Node::Img(img)) => img.image = Some(image),
                     Some(Node::Svg(svg)) => svg.image = Some(image),
-                    Some(Node::Div(_) | Node::Text(_)) | None => (),
+                    Some(Node::Div(_) | Node::Text(_) | Node::TextField(_)) | None => (),
                 }
                 changes.redraw = true;
             }
             Command::SetImageStyle { id, style } => {
                 match self.existing(id)? {
                     Node::Img(_) => (),
-                    Node::Div(_) | Node::Text(_) | Node::Svg(_) => {
+                    Node::Div(_) | Node::Text(_) | Node::Svg(_) | Node::TextField(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Img,
@@ -670,6 +721,31 @@ impl RetainedTree {
                 }
                 // GPUI frees the graphics memory of an image when it draws the next frame.
                 changes.redraw = true;
+            }
+            Command::SetFieldText {
+                id,
+                revision,
+                update,
+                text,
+            } => {
+                let text = FieldText {
+                    revision,
+                    update,
+                    text,
+                };
+                self.field_mut(id, saved)?.text.clone_from(&text);
+                changes.fields.push(FieldChange::TextSet { id, text });
+                changes.redraw = true;
+            }
+            Command::SetPlaceholder { id, text } => {
+                self.field_mut(id, saved)?.placeholder = text;
+                changes.redraw = true;
+            }
+            Command::WriteClipboard { text } => {
+                changes.tasks.push(WindowTask::WriteClipboard { text });
+            }
+            Command::ReadClipboard { request } => {
+                changes.tasks.push(WindowTask::ReadClipboard { request });
             }
             Command::OpenWindow {
                 id,
@@ -782,10 +858,12 @@ impl RetainedTree {
     fn div(&self, id: NodeId) -> Result<&DivNode> {
         match self.existing(id)? {
             Node::Div(div) => Ok(div),
-            Node::Text(_) | Node::Img(_) | Node::Svg(_) => Err(TreeError::WrongKind {
-                id,
-                expected: NodeKind::Div,
-            }),
+            Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => {
+                Err(TreeError::WrongKind {
+                    id,
+                    expected: NodeKind::Div,
+                })
+            }
         }
     }
 
@@ -795,8 +873,26 @@ impl RetainedTree {
         self.save_node(id, saved);
         match self.nodes.get_mut(&id) {
             Some(Node::Div(div)) => Ok(div),
-            Some(Node::Text(_) | Node::Img(_) | Node::Svg(_)) | None => {
+            Some(Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_)) | None => {
                 Err(TreeError::UnknownNode { id })
+            }
+        }
+    }
+
+    /// Gives a text field to change, and saves it first.
+    fn field_mut(&mut self, id: NodeId, saved: &mut Saved) -> Result<&mut TextFieldNode> {
+        let wrong_kind = TreeError::WrongKind {
+            id,
+            expected: NodeKind::TextField,
+        };
+        self.existing(id)?;
+        if self.is_text_field(id) {
+            self.save_node(id, saved);
+        }
+        match self.nodes.get_mut(&id) {
+            Some(Node::TextField(field)) => Ok(field),
+            Some(Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_)) | None => {
+                Err(wrong_kind)
             }
         }
     }
@@ -898,6 +994,24 @@ impl RetainedTree {
                 NodeKind::Svg,
                 set_image(&svg.image).into_iter().collect::<Vec<_>>(),
             ),
+            Node::TextField(field) => {
+                let FieldText {
+                    revision,
+                    update,
+                    text,
+                } = field.text.clone();
+                let text = Command::SetFieldText {
+                    id,
+                    revision,
+                    update,
+                    text,
+                };
+                let placeholder = Command::SetPlaceholder {
+                    id,
+                    text: field.placeholder.clone(),
+                };
+                (NodeKind::TextField, vec![text, placeholder])
+            }
         };
         let frame = node.frame().into_iter().flat_map(|frame| {
             StyleState::ALL
