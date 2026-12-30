@@ -144,6 +144,8 @@ async function connect(socket) {
       call("Input.dispatchMouseEvent", { type, x, y, ...(type === "mouseMoved" ? {} : { button: "left", clickCount: 1 }) }),
     /** Moves the mouse while its left button is down. */
     drag: ({ x, y }) => call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 }),
+    /** What Chrome does for files from another app. `type` is `dragEnter`, `dragOver` or `drop`. */
+    dropFiles: (type, { x, y }, data) => call("Input.dispatchDragEvent", { type, x, y, data }),
     /** A positive `y` shows what is below, as in a browser. */
     wheel: ({ x, y }, deltaY) => call("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY }),
     /** Presses and releases a key. `key` is the name of the browser, and `code` its number on Windows. Chrome moves its

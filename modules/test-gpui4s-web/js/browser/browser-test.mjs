@@ -1210,6 +1210,84 @@ async function testStartFailed(chrome, { webTestJS }) {
   assert.match(await firstError(graphics), /^The window 1 did not open: browser graphics are unavailable/);
 }
 
+const noMenus = "This platform has no menu bar, so the menus of the app do not show";
+const noFiles = "On this platform, an app gets no files that a person drags into the window from another app";
+
+/** The page `?missing`: a dialog answers at once, and the other features of the desktop give 1 error at their first use. */
+async function testMissing(chrome, { webTestJS }) {
+  const app = await openApp(chrome, `${webTestJS}?missing`);
+  await app.waitForTexts("Missing test");
+  const command = (key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
+  const waitForLog = async (...expected) => {
+    const log = () => chrome.evaluate("gpui4sTest.events");
+    await waitFor(`the log is ${expected}`, async () => (await log()).length >= expected.length, async () => JSON.stringify(await log()));
+    await chrome.nextFrames();
+    assert.deepEqual(await chrome.evaluate("gpui4sTest.events.splice(0)"), expected);
+  };
+  // The app starts with the standard menus and with no target for files.
+  assert.deepEqual(await app.errors(), []);
+
+  await command("e");
+  await waitForLog("files Left(Unavailable)");
+  await command("d");
+  await waitForLog("folders Left(Unavailable)");
+  await command("s");
+  await waitForLog("save Left(Unavailable)");
+  assert.deepEqual(await app.errors(), []);
+
+  await command("m");
+  await waitForLog("menus 1");
+  assert.deepEqual(await app.errors(), [noMenus]);
+  await command("m");
+  await waitForLog("menus 2");
+  assert.deepEqual(await app.errors(), [noMenus]);
+
+  await command("t");
+  await waitForLog("target true");
+  assert.deepEqual(await app.errors(), [noMenus, noFiles]);
+  await command("t");
+  await waitForLog("target false");
+  await command("t");
+  await waitForLog("target true");
+  assert.deepEqual(await app.errors(), [noMenus, noFiles]);
+
+  // The page stays when a person drops a real file on it, and the app gets no message.
+  const data = { items: [], files: [process.argv[1]], dragOperationsMask: 1 };
+  for (const type of ["dragEnter", "dragOver", "drop"]) await chrome.dropFiles(type, { x: 200, y: 200 }, data);
+  await chrome.nextFrames();
+  await command("m");
+  await waitForLog("menus 3");
+  assert.equal(chrome.seen.loads, 1);
+  assertNoProblem(chrome);
+}
+
+/** The example with dialogs, menus and files from outside, from the same source as on the desktop. */
+async function testFiles(chrome, { filesJS }) {
+  const app = await openApp(chrome, filesJS);
+  await app.waitForTexts("Name of the list", "No files yet", "Drop text files here");
+  const command = (key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
+  await command("o");
+  await app.waitForTexts("Open: this platform has no file dialogs");
+  await command("s");
+  await app.waitForTexts("Save: this platform has no file dialogs");
+
+  // The keys of the menu items take nothing from the text field and from the IME.
+  await chrome.key("Tab", tab);
+  await chrome.type("os");
+  await app.waitForTexts("os");
+  for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
+  await command("o");
+  await chrome.nextFrames();
+  await app.waitForTexts("os한", "Save: this platform has no file dialogs");
+  await chrome.commit("한");
+  await command("o");
+  await app.waitForTexts("os한", "Open: this platform has no file dialogs");
+  await app.saveScreenshot("files");
+  // Both come at the start, in the order of the commands for the backend.
+  assert.deepEqual(chrome.seen.console.filter((line) => line.includes("[gpui4s]")), [`[gpui4s] ${noFiles}`, `[gpui4s] ${noMenus}`]);
+  assert.deepEqual(chrome.seen.exceptions, []);
+}
+
 const tests = [
   ["counter: the clicks change the window, and the page never asks before it closes", testCounter],
   ["counter: it also works with WebGL2 in a browser without WebGPU", testWebGl],
@@ -1232,6 +1310,8 @@ const tests = [
   ["canvas: a rectangle, 2 filled paths, a line and a text show, and a new size draws again", testCanvas],
   ["drag and drop: a copy follows the mouse, and only a drop on the right kind gives a message", testDragDrop],
   ["board: a card moves with the mouse and with the keyboard, and the chart shows it", testBoard],
+  ["a feature that a browser does not have gives its typed error: dialogs, menus and files from outside", testMissing],
+  ["files: the dialogs show their error, and the keys of the menu take nothing from a text field and the IME", testFiles],
   ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
   ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],

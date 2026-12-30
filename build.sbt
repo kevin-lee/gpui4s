@@ -48,6 +48,7 @@ addCommandAlias(
     "todoJS/testFull",
     "peopleJS/testFull",
     "boardJS/testFull",
+    "filesJS/testFull",
   ).mkString("all ", " ", ""),
 )
 addCommandAlias(
@@ -70,6 +71,7 @@ addCommandAlias(
     "todoNative/testFull",
     "peopleNative/testFull",
     "boardNative/testFull",
+    "filesNative/testFull",
   ).mkString("all ", " ", ""),
 )
 
@@ -91,6 +93,7 @@ addCommandAlias(
     "todoJS/test",
     "peopleJS/test",
     "boardJS/test",
+    "filesJS/test",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
 )
@@ -138,6 +141,8 @@ lazy val root = (project in file("."))
     peopleNative,
     boardJs,
     boardNative,
+    filesJs,
+    filesNative,
     webTestJs,
   )
 
@@ -301,6 +306,24 @@ lazy val boardNative = board
   .settings(ShimBuild.settings)
   .dependsOn(testRuntimeNative % "test->test")
 
+/* An example with file dialogs, menus of the platform and files that a person drags in from another app.
+ * `sbt filesNative/run` and `sbt filesJS/webPage` work as for the counter. In a browser it shows the typed errors.
+ */
+lazy val files = exampleModule("files", crossProject(JSPlatform, NativePlatform))
+  .settings(noPublish)
+  .dependsOn(runtime)
+
+lazy val filesJs = files
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.pageSettings)
+
+lazy val filesNative = files
+  .native
+  .settings(nativeSettings)
+  .settings(ShimBuild.settings)
+  .dependsOn(testRuntimeNative % "test->test")
+
 /* The browser test of the `js/` backend and of the examples, with an app that only the test uses. It is not published.
  * `sbt testBrowser` runs it for both outputs of Scala.js.
  */
@@ -313,7 +336,9 @@ lazy val webTestJs = webTest
   .settings(jsSettings)
   .settings(ShimWebBuild.pageSettings)
   .settings(
-    ShimWebBuild.browserTestSettings(List("counterJS", "effectsJS", "todoJS", "peopleJS", "boardJS", "webTestJS"))
+    ShimWebBuild.browserTestSettings(
+      List("counterJS", "effectsJS", "todoJS", "peopleJS", "boardJS", "filesJS", "webTestJS")
+    )
   )
   .settings(Compile / mainClass := "gpui4s.web.test.WebTestMain".some)
 
