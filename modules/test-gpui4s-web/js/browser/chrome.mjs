@@ -1,5 +1,6 @@
 // Controls the installed Chrome through the Chrome DevTools Protocol, with no npm package. It needs
-// Node.js 22 or later for the built-in WebSocket. The environment variable CHROME can give the path.
+// Node.js 22 or later for the built-in WebSocket. The environment variable CHROME can give the path,
+// and CHROME_ARGS can give more options, for example to draw on a machine with no graphics card.
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -10,6 +11,8 @@ const chromePath =
   (process.platform === "darwin"
     ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     : "google-chrome");
+
+const moreArgs = (process.env.CHROME_ARGS ?? "").split(" ").filter((arg) => arg !== "");
 
 const timeoutMillis = 20_000;
 const delay = (millis) => new Promise((resolve) => setTimeout(resolve, millis));
@@ -37,6 +40,7 @@ export async function startChrome() {
       `--user-data-dir=${profile}`,
       "--window-size=800,700",
       "--force-device-scale-factor=1",
+      ...moreArgs,
       "about:blank",
     ],
     { stdio: "ignore" },
