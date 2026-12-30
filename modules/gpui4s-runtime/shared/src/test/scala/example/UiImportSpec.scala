@@ -17,6 +17,9 @@ object UiImportSpec extends Properties {
     example("a titled window has 900 x 750 pixels", testTitled),
     example("a command and the text of the close question need no other import", testClose),
     example("the import does not bring the packages of gpui4s", testPackages),
+    example("a helper with the type Element.Div has the methods of a div", testDivType),
+    example("a helper with the type Element.Img has the methods of an image", testImgType),
+    example("a helper with the type Element.Svg has the methods of an svg", testSvgType),
   )
 
   private object App extends AppEntry[Id, Int, Int] {
@@ -132,5 +135,46 @@ object UiImportSpec extends Properties {
 
   def testPackages: Result =
     Result.assert(!scala.compiletime.testing.typeChecks("core.Display.Flex")).log("`core` is visible")
+
+  private def box: Element.Div[Int] = div(text("a"))
+
+  private def picture: Element.Img[Int] = img(ImageSource.uri("https://example.com/a.png"))
+
+  private def shape: Element.Svg[Int] = svg(ImageBytes.ofText("<svg/>"))
+
+  def testDivType: Result = {
+    val changed: Element.Div[Int] = box.w(20.px).onFocus(1).tabIndex(0)(text("b"))
+    val mapped: Element[String]   = box.map(_.toString)
+    val keyed: Element[Int]       = box.key(Key("box"))
+    Result.all(
+      List(
+        changed.handlers.focus ==== Some(1),
+        changed.children ==== List(text("a"), text("b")),
+        mapped match {
+          case Element.Mapped(Element.Div(_, _, _, _), _) => Result.success
+          case _ => Result.failure
+        },
+        keyed match {
+          case Element.Keyed(key, Element.Div(_, _, _, _)) => key ==== Key("box")
+          case _ => Result.failure
+        },
+      )
+    )
+  }
+
+  def testImgType: Result = {
+    val changed: Element.Img[Int] = picture.objectFit(ObjectFit.Cover).onBlur(2).w(20.px)
+    Result.all(
+      List(
+        changed.imageStyle.objectFit ==== ObjectFit.Cover,
+        changed.handlers.blur ==== Some(2),
+      )
+    )
+  }
+
+  def testSvgType: Result = {
+    val changed: Element.Svg[Int] = shape.size(16.px).onFocus(3)
+    changed.handlers.focus ==== Some(3)
+  }
 
 }
