@@ -16,7 +16,7 @@ gpui_platform = "=0.3.0"
 gpui_platform_web = "=0.3.0"
 gpui4s-shim-core = { path = "gpui4s-shim-core" }
 # The `wasm-bindgen` tool must have the same version as this crate, so the version is exact.
-wasm-bindgen = "=0.2.130"
-js-sys = "0.3.107"
+wasm-bindgen = "=0.2.131"
+js-sys = "0.3.108"
 # The same version that the `test-support` feature of GPUI 0.3.0 uses.
 proptest = "=1.12.0"
