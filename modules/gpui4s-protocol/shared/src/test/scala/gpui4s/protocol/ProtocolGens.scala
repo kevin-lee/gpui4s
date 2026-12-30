@@ -79,6 +79,15 @@ object ProtocolGens {
       genText.map(ImageSource.uri(_)),
     )
 
+  def genAnimationProperties: Gen[AnimationProperties] =
+    for {
+      from     <- Gen.list(genStyleProperty, Range.linear(0, 5))
+      to       <- Gen.list(genStyleProperty, Range.linear(0, 5))
+      duration <- genMillis
+      easing   <- genOf(Easing.values)
+      repeat   <- genOf(Repeat.values)
+    } yield AnimationProperties(from, to, duration, easing, repeat)
+
   def genCommand: Gen[Command] =
     Gen.choice1(
       for {
@@ -126,6 +135,14 @@ object ProtocolGens {
         id    <- genNodeId
         layer <- genLayer
       } yield Command.SetLayer(id, layer),
+      for {
+        id         <- genNodeId
+        transition <- genTransition.option
+      } yield Command.SetTransition(id, transition),
+      for {
+        id        <- genNodeId
+        animation <- genAnimationProperties.option
+      } yield Command.SetAnimation(id, animation),
       Gen.list(genKeyBinding, Range.linear(0, 5)).map(Command.SetKeyBindings(_)),
       for {
         id           <- genNodeId

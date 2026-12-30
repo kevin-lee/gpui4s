@@ -10,7 +10,6 @@ import gpui4s.core.{
   ImageSource,
   ImageStyle,
   Layer,
-  Presentation,
   StateStyles
 }
 import gpui4s.protocol.*
@@ -32,7 +31,7 @@ object TreeShape {
   /** @param actions      the names of the actions that the node handles
     * @param presentation how the node shows, for example as a popup
     */
-  final case class Node(depth: Int, content: Content, actions: List[Action], presentation: Presentation)
+  final case class Node(depth: Int, content: Content, actions: List[Action], presentation: ReferencePresentation)
 
   enum Content {
     case Div(
@@ -84,10 +83,10 @@ object TreeShape {
       0,
       Content.Div(Map.empty, Set.empty, Focusability.NotFocusable),
       List.empty,
-      Presentation.default,
+      ReferencePresentation.default,
     )
     shape.nodes match {
-      case Node(_, Content.Div(_, _, _), _, Presentation(Layer.InLayout)) :: _ | Nil => shape
+      case Node(_, Content.Div(_, _, _), _, ReferencePresentation(Layer.InLayout, _, _)) :: _ | Nil => shape
       case _ :: _ => TreeShape(root :: shape.nodes.map(node => node.copy(depth = node.depth + 1)))
     }
   }
@@ -100,7 +99,7 @@ object TreeShape {
       case (depth, Element.Keyed(_, inner)) :: rest => go((depth, inner) :: rest, done)
       case (depth, Element.Memo(_, dependency, _, render)) :: rest => go((depth, render(dependency)) :: rest, done)
       case (depth, Element.Text(content)) :: rest =>
-        go(rest, Node(depth, Content.Text(content), List.empty, Presentation.default) :: done)
+        go(rest, Node(depth, Content.Text(content), List.empty, ReferencePresentation.default) :: done)
       case (depth, Element.Img(styles, handlers, focus, source, imageStyle)) :: rest =>
         val content = Content.Img(
           stylesOf(styles),
@@ -109,7 +108,10 @@ object TreeShape {
           source.some,
           imageStyle,
         )
-        go(rest, Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done)
+        go(
+          rest,
+          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+        )
       case (depth, Element.Svg(styles, handlers, focus, data)) :: rest =>
         val content = Content.Svg(
           stylesOf(styles),
@@ -117,7 +119,10 @@ object TreeShape {
           focus.focusability,
           ImageSource.bytes(ImageFormat.Svg, data).some,
         )
-        go(rest, Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done)
+        go(
+          rest,
+          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+        )
       case (depth, Element.TextField(styles, handlers, focus, text, placeholder)) :: rest =>
         val content = Content.TextField(
           stylesOf(styles),
@@ -126,7 +131,10 @@ object TreeShape {
           text,
           placeholder,
         )
-        go(rest, Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done)
+        go(
+          rest,
+          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
+        )
       case (depth, Element.VirtualList(styles, handlers, focus, rowHeight, rows)) :: rest =>
         val indexes = (0 until rows.count).toList
         val content = Content.VirtualList(
@@ -139,13 +147,13 @@ object TreeShape {
         )
         go(
           indexes.map(index => (depth + 1, rows.elementAt(index))) ::: rest,
-          Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done
+          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
         )
       case (depth, Element.Div(styles, handlers, focus, children)) :: rest =>
         val content = Content.Div(stylesOf(styles), RenderedTree.listeners(handlers), focus.focusability)
         go(
           children.map((depth + 1, _)) ::: rest,
-          Node(depth, content, RenderedTree.actions(handlers), styles.presentation) :: done
+          Node(depth, content, RenderedTree.actions(handlers), ReferencePresentation.of(styles.presentation)) :: done
         )
     }
     TreeShape(go(List((0, element)), List.empty))
@@ -158,10 +166,10 @@ object TreeShape {
       case Nil => done.reverse.some
       case (depth, id) :: rest =>
         val actions      = tree.actions.getOrElse(id, List.empty)
-        val presentation = tree.presentations.getOrElse(id, Presentation.default)
+        val presentation = tree.presentations.getOrElse(id, ReferencePresentation.default)
         tree.nodes.get(id) match {
           case Some(ReferenceNode.Text(content)) =>
-            go(rest, Node(depth, Content.Text(content), List.empty, Presentation.default) :: done)
+            go(rest, Node(depth, Content.Text(content), List.empty, ReferencePresentation.default) :: done)
           case Some(ReferenceNode.Img(styles, listeners, focusability, image, imageStyle)) =>
             val source = image.flatMap(tree.images.get)
             go(

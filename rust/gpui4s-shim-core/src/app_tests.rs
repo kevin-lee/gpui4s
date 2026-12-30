@@ -24,6 +24,8 @@ mod image;
 mod layer;
 #[path = "list_tests.rs"]
 mod list;
+#[path = "motion_window_tests.rs"]
+mod motion;
 #[path = "mouse_tests.rs"]
 mod mouse;
 

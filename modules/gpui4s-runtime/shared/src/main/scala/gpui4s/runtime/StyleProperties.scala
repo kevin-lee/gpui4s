@@ -1,7 +1,7 @@
 package gpui4s.runtime
 
 import cats.syntax.all.*
-import gpui4s.core.{Presentation, StateStyles, Style}
+import gpui4s.core.{Animation, Presentation, StateStyles, Style}
 import gpui4s.protocol.*
 
 /** The style of the app as properties of the protocol.
@@ -69,7 +69,20 @@ private[gpui4s] object StyleProperties {
       presentationCommands(id, previous.presentation, next.presentation)
 
   private def presentationCommands(id: NodeId, previous: Presentation, next: Presentation): List[Command] =
-    if (previous === next) List.empty else List(Command.SetLayer(id, next.layer))
+    List(
+      Option.when(previous.layer =!= next.layer)(Command.SetLayer(id, next.layer)),
+      Option.when(previous.transition =!= next.transition)(Command.SetTransition(id, next.transition)),
+      Option.when(previous.animation =!= next.animation)(Command.SetAnimation(id, next.animation.map(ofAnimation))),
+    ).flatten
+
+  def ofAnimation(animation: Animation): AnimationProperties =
+    AnimationProperties(
+      of(animation.from),
+      of(animation.to),
+      animation.duration,
+      animation.easing,
+      animation.repeat,
+    )
 
   private def stateCommands(id: NodeId, state: StyleState, previous: Style, next: Style): List[Command] =
     if (previous === next) {

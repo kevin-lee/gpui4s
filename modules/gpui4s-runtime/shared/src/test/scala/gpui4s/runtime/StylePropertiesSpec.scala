@@ -84,8 +84,10 @@ object StylePropertiesSpec extends Properties {
   def testStates: Property =
     for {
       previous <- CoreGens.genStateStyles.log("previous")
-      next     <- CoreGens.genStateStyles.log("next")
+      changed  <- CoreGens.genStateStyles.log("changed")
     } yield {
+      // A transition and an animation belong to no state.
+      val next = changed.copy(presentation = previous.presentation)
       def of(style: StateStyles => Style, state: StyleState): List[Command] =
         StyleProperties.commands(id, base(style(previous)), base(style(next))).map {
           case Command.SetStyle(id, _, properties) => Command.SetStyle(id, state, properties)

@@ -262,6 +262,24 @@ object FixtureSpec extends Properties {
       Layer.Tooltip,
       Layer.InLayout,
     ).map(Command.SetLayer(node(1), _)),
+    "set-transition"            ->
+      (Easing.values.toList.map(easing => Some(Transition(200.ms, easing))) ::: List(None))
+        .map(Command.SetTransition(node(1), _)),
+    "set-animation"             ->
+      (Repeat
+        .values
+        .toList
+        .map { repeat =>
+          Some(
+            AnimationProperties(
+              List(StyleProperty.Opacity(Opacity(0f))),
+              List(StyleProperty.Opacity(Opacity(1f)), StyleProperty.Width(Length.Auto)),
+              Int.MaxValue.ms,
+              Easing.EaseOut,
+              repeat,
+            )
+          )
+        } ::: List(None)).map(Command.SetAnimation(node(1), _)),
     "set-key-bindings"          -> List(
       Command.SetKeyBindings(
         List(
@@ -449,6 +467,11 @@ object FixtureSpec extends Properties {
     "unknown-placement"           -> ProtocolError.UnknownCode(CodeKind.Placement, 2L, 27),
     "unknown-side"                -> ProtocolError.UnknownCode(CodeKind.Side, 4L, 28),
     "unknown-alignment"           -> ProtocolError.UnknownCode(CodeKind.Alignment, 3L, 29),
+    "unknown-transition"          -> ProtocolError.UnknownCode(CodeKind.Presence, 2L, 26),
+    "unknown-easing"              -> ProtocolError.UnknownCode(CodeKind.Easing, 4L, 31),
+    "millis-out-of-range"         -> ProtocolError.NumberOutOfRange(NumberKind.Millis, 27),
+    "unknown-animation"           -> ProtocolError.UnknownCode(CodeKind.Presence, 2L, 26),
+    "unknown-repeat"              -> ProtocolError.UnknownCode(CodeKind.Repeat, 3L, 40),
     "image-length-too-large"      -> ProtocolError.LengthTooLarge(3L, 2, 28),
   )
 

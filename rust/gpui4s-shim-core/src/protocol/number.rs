@@ -162,3 +162,7 @@ non_negative_int!(
     /// A number of rows of a virtual list.
     RowCount
 );
+non_negative_int!(
+    /// A time in milliseconds.
+    Millis
+);

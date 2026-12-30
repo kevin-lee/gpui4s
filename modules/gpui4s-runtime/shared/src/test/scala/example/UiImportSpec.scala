@@ -98,6 +98,14 @@ object UiImportSpec extends Properties {
         menu(Placement.at(Position(1.px, 2.px))).onDismiss(0)(menuItem("Rename").onClick(model)),
       )
 
+    private val time: Millis = 200.ms
+
+    private def moving(model: Int): Element[Int] =
+      button("Move")
+        .w(model.px)
+        .transition(time, Easing.EaseOut)
+        .animateRepeated(Style.empty.opacity(Opacity(0f)), Style.empty, time, Easing.Linear, Repeat.Loop)
+
     private val icon: ImageBytes = ImageBytes.ofText("<svg/>")
 
     private def images: Element[Int] =
@@ -133,6 +141,7 @@ object UiImportSpec extends Properties {
           keyboard(model),
           images,
           popups(model),
+          moving(model),
           textField("").placeholder("Name").onTextChanged(_.length),
           virtualList(Vector(1, 2, 3), 20.px)(identity)(n => button(n.toString).onClick(n)).h(100.px).onFocus(1),
         )
@@ -142,7 +151,7 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 9
+      case Element.Div(_, _, _, children) => children.length ==== 10
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
            Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
            Element.VirtualList(_, _, _, _, _) =>

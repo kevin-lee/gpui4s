@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use gpui::{App, Bounds, FocusHandle, Pixels, ScrollHandle, Subscription, Window, px};
 
+use crate::motion::Motions;
 use crate::protocol::{EventKind, Focusability, NodeId};
 use crate::tree::{Node, RetainedTree, ScrollAxes};
 
@@ -38,6 +39,7 @@ pub(crate) struct Handles {
     bounds: HashMap<NodeId, Bounds<Pixels>>,
     /// The popups and menus of the last frame. The one on top is the last one.
     layers: Vec<NodeId>,
+    pub motions: Motions,
 }
 
 impl Handles {
@@ -130,6 +132,7 @@ impl Handles {
     pub fn retain(&mut self, tree: &RetainedTree) {
         self.focus.retain(|id, _| tree.is_focusable(*id));
         self.scroll.retain(|id, _| tree.node(*id).is_some());
+        self.motions.retain(tree);
     }
 
     /// Calls `subscribe` for each node that listens to its focus and has no subscriptions yet.

@@ -15,8 +15,9 @@ use proptest::prelude::*;
 use super::*;
 use crate::protocol::property_tests::any_style_property;
 use crate::protocol::{
-    Alignment, Color, Display, EventKind, FlexDirection, ImageColors, Modifiers, ObjectFit, Pixels,
-    Placement, Position, Shortcut, Side, StylePropertyName, encode_commands,
+    Alignment, Color, Display, Easing, EventKind, FlexDirection, ImageColors, Millis, Modifiers,
+    ObjectFit, Opacity, Pixels, Placement, Position, Repeat, Shortcut, Side, StylePropertyName,
+    encode_commands,
 };
 
 fn node(id: u64) -> NodeId {
@@ -265,6 +266,39 @@ fn children(tree: &RetainedTree, id: u64) -> Vec<u64> {
     }
 }
 
+fn set_transition(id: u64, transition: Option<Transition>) -> Command {
+    Command::SetTransition {
+        id: node(id),
+        transition,
+    }
+}
+
+fn set_animation(id: u64, animation: Option<Animation>) -> Command {
+    Command::SetAnimation {
+        id: node(id),
+        animation,
+    }
+}
+
+fn a_transition(millis: u32) -> Option<Transition> {
+    Some(Transition {
+        duration: Millis::new(millis).expect("a valid time"),
+        easing: Easing::EaseOut,
+    })
+}
+
+/// An animation of the opacity. The style of an animation can have any property.
+fn an_animation(millis: u32) -> Option<Animation> {
+    let opacity = |value| StyleProperty::Opacity(Opacity::new(value).expect("a valid opacity"));
+    Some(Animation {
+        from: vec![opacity(0.0), StyleProperty::Display(Display::Flex)],
+        to: vec![opacity(1.0)],
+        duration: Millis::new(millis).expect("a valid time"),
+        easing: Easing::Linear,
+        repeat: Repeat::Alternate,
+    })
+}
+
 fn set_layer(id: u64, layer: Layer) -> Command {
     Command::SetLayer {
         id: node(id),
@@ -406,6 +440,10 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         (set_actions(99, &["a"]), unknown_node),
         (set_actions(3, &["a"]), not_a_div),
         (set_layer(99, Layer::Tooltip), unknown_node),
+        (set_transition(99, None), unknown_node),
+        (set_transition(3, None), not_a_div),
+        (set_animation(99, None), unknown_node),
+        (set_animation(3, None), not_a_div),
         (set_layer(3, Layer::Tooltip), not_a_div),
         (set_layer(9, Layer::Tooltip), wrong(9, NodeKind::Div)),
     ]
@@ -436,6 +474,8 @@ fn commands_to_undo() -> Vec<Command> {
         image_style(6, ObjectFit::Cover),
         add_image(3, ImageSource::Uri { uri: "new".into() }),
         set_layer(5, Layer::Tooltip),
+        set_transition(5, a_transition(200)),
+        set_animation(5, an_animation(200)),
         remove_image(1),
         field_text(8, 3, TextUpdate::Replace, "changed"),
         placeholder(8, "changed"),
@@ -949,6 +989,9 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
         (id(), vec(prop::sample::select(vec!["a", "b"]), 0..3))
             .prop_map(|(id, actions)| set_actions(id, &actions)),
         (id(), any::<Layer>()).prop_map(|(id, layer)| set_layer(id, layer)),
+        (id(), any::<Option<Transition>>())
+            .prop_map(|(id, transition)| set_transition(id, transition)),
+        (id(), any::<Option<Animation>>()).prop_map(|(id, animation)| set_animation(id, animation)),
         vec(prop::sample::select(vec![("a", "a"), ("b", "b")]), 0..3)
             .prop_map(|bindings| bind(&bindings)),
         id().prop_map(focus),
@@ -1274,6 +1317,26 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![set_layer(4, Layer::InLayout), set_layer(6, Layer::Tooltip)],
                 vec![remove_child(1, 5), remove(5)],
                 vec![set_layer(5, Layer::Tooltip)],
+            ]),
+        ),
+        (
+            "motions",
+            encoded(vec![
+                vec![
+                    set_transition(4, a_transition(200)),
+                    set_animation(4, an_animation(300)),
+                    set_transition(6, a_transition(0)),
+                    set_animation(7, an_animation(300)),
+                    set_transition(8, a_transition(200)),
+                    set_animation(9, an_animation(300)),
+                ],
+                vec![
+                    set_transition(4, a_transition(500)),
+                    set_animation(4, an_animation(0)),
+                ],
+                vec![set_transition(4, None), set_animation(7, None)],
+                vec![set_animation(4, None), set_animation(3, an_animation(1))],
+                vec![set_animation(4, None), remove_child(1, 9), remove(9)],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

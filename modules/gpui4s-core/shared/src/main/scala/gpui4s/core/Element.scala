@@ -246,6 +246,41 @@ object Element {
     def focusVisible(style: Style): E[Msg] =
       element.withStyles(styles => styles.copy(focusVisible = styles.focusVisible |+| style))
 
+    /** Moves a changed value of the style to its new value in this time, with no message and no call of `view`:
+      * {{{
+      * div.w(model.width).opacity(model.opacity).transition(200.ms, Easing.EaseOut)
+      * }}}
+      *
+      * It moves colors, the opacity and lengths: sizes, padding, margins, gaps, borders, corners and the size of the
+      * text. The old and the new length need the same unit. All other changes jump, for example from a length in pixels to
+      * `auto`. A background, a border, a padding, a margin, a gap, a corner and an opacity that come or go move too.
+      *
+      * It uses only the style of the element itself, not the ones of `hover`, `active` and the focus. The first frame of an
+      * element has no movement, so use [[animate]] for an element that appears. A change during a movement goes on from the
+      * place where the value is.
+      */
+    def transition(duration: Millis, easing: Easing): E[Msg] =
+      element.withPresentation(_.copy(transition = Transition(duration, easing).some))
+
+    /** Moves the element from one style to another one time, when it shows for the first time:
+      * {{{
+      * card.animate(Style.empty.opacity(Opacity(0f)), Style.empty.opacity(Opacity(1f)), 200.ms, Easing.EaseOut)
+      * }}}
+      *
+      * It moves the same properties as [[transition]]. While it runs, and after it, its values win over the style of the
+      * element. A property that only one of the 2 styles has moves from or to the value of the element. It starts again
+      * when `view` gives a different animation. An element has at most one animation, the last one.
+      */
+    def animate(from: Style, to: Style, duration: Millis, easing: Easing): E[Msg] =
+      element.animateRepeated(from, to, duration, easing, Repeat.Once)
+
+    /** Is [[animate]] with an animation that can repeat until `view` takes it away. The window then draws each frame. */
+    def animateRepeated(from: Style, to: Style, duration: Millis, easing: Easing, repeat: Repeat): E[Msg] =
+      element.withPresentation(_.copy(animation = Animation(from, to, duration, easing, repeat).some))
+
+    private def withPresentation(change: Presentation => Presentation): E[Msg] =
+      element.withStyles(styles => styles.copy(presentation = change(styles.presentation)))
+
     private def withHandlers[B >: Msg](change: Handlers[B] => Handlers[B]): E[B] =
       interactive.withParts(element)(
         interactive.styles(element),
@@ -366,7 +401,7 @@ val tooltip: Element.Div[Nothing] = layered(Layer.Tooltip)
 
 private def layered(layer: Layer): Element.Div[Nothing] =
   new Element.Div(
-    StateStyles.empty.copy(presentation = Presentation(layer)),
+    StateStyles.empty.copy(presentation = Presentation.default.copy(layer = layer)),
     Handlers.none,
     FocusOptions.none,
     List.empty,

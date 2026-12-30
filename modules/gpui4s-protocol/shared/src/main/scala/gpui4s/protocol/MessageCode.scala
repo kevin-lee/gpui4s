@@ -24,6 +24,8 @@ private[protocol] enum CommandCode(val code: Int) {
   case SetRows extends CommandCode(0x001a)
   case SetActions extends CommandCode(0x001b)
   case SetLayer extends CommandCode(0x001c)
+  case SetTransition extends CommandCode(0x001d)
+  case SetAnimation extends CommandCode(0x001e)
   case OpenWindow extends CommandCode(0x0020)
   case CloseWindow extends CommandCode(0x0021)
   case SetWindowTitle extends CommandCode(0x0022)

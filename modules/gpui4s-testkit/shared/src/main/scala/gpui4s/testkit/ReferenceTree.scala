@@ -15,9 +15,11 @@ import gpui4s.core.{
   Layer,
   Pixels,
   Presentation,
+  Transition,
   WindowOptions
 }
 import gpui4s.protocol.*
+import gpui4s.runtime.StyleProperties
 
 import scala.annotation.tailrec
 
@@ -159,6 +161,24 @@ object FieldText {
   val empty: FieldText = FieldText(TextRevision(0L), TextUpdate.Correct, "")
 }
 
+/** How a node shows, in addition to its styles. It is a [[gpui4s.core.Presentation]] with the properties of the styles. */
+final case class ReferencePresentation(
+  layer: Layer,
+  transition: Option[Transition],
+  animation: Option[AnimationProperties],
+) derives Eq,
+      Show
+object ReferencePresentation {
+  val default: ReferencePresentation = ReferencePresentation(Layer.InLayout, none, none)
+
+  def of(presentation: Presentation): ReferencePresentation =
+    ReferencePresentation(
+      presentation.layer,
+      presentation.transition,
+      presentation.animation.map(StyleProperties.ofAnimation),
+    )
+}
+
 final case class ReferenceWindow(title: String, width: Pixels, height: Pixels, root: NodeId) derives Eq, Show
 
 /** The state of an app. */
@@ -179,7 +199,7 @@ final case class ReferenceTree(
   nodes: Map[NodeId, ReferenceNode],
   parents: Map[NodeId, NodeId],
   actions: Map[NodeId, List[Action]],
-  presentations: Map[NodeId, Presentation],
+  presentations: Map[NodeId, ReferencePresentation],
   windows: Map[WindowId, ReferenceWindow],
   images: Map[ImageId, ImageSource],
   closeQuestion: Option[CloseQuestion],
@@ -316,6 +336,12 @@ object ReferenceTree {
                ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Div).asLeft
         }
+
+      case Command.SetTransition(id, transition) =>
+        tree.frameOf(id).map(_ => tree.changePresentation(id)(_.copy(transition = transition)))
+
+      case Command.SetAnimation(id, animation) =>
+        tree.frameOf(id).map(_ => tree.changePresentation(id)(_.copy(animation = animation)))
 
       case Command.SetKeyBindings(bindings) => tree.copy(keyBindings = bindings).asRight
 
@@ -463,14 +489,21 @@ object ReferenceTree {
         .get(id)
         .toList
         .flatMap {
-          case Presentation(layer) =>
-            if (layer === Layer.InLayout) List.empty else List(Command.SetLayer(id, layer))
+          case ReferencePresentation(layer, transition, animation) =>
+            List(
+              Option.when(layer =!= Layer.InLayout)(Command.SetLayer(id, layer)),
+              transition.map(value => Command.SetTransition(id, value.some)),
+              animation.map(value => Command.SetAnimation(id, value.some)),
+            ).flatten
         }
 
-    private def changePresentation(id: NodeId)(change: Presentation => Presentation): ReferenceTree = {
-      val changed = change(tree.presentations.getOrElse(id, Presentation.default))
+    private def changePresentation(id: NodeId)(
+      change: ReferencePresentation => ReferencePresentation
+    ): ReferenceTree = {
+      val changed = change(tree.presentations.getOrElse(id, ReferencePresentation.default))
       tree.copy(presentations =
-        if (changed === Presentation.default) tree.presentations - id else tree.presentations.updated(id, changed)
+        if (changed === ReferencePresentation.default) tree.presentations - id
+        else tree.presentations.updated(id, changed)
       )
     }
 

@@ -1,6 +1,7 @@
 package gpui4s.core
 
 import cats.derived.*
+import cats.syntax.all.*
 import cats.{Eq, Show}
 
 /** The side of an element where its popup shows. */
@@ -84,8 +85,13 @@ enum Layer derives Eq, Show {
   case Tooltip
 }
 
-/** How the backend shows an element, in addition to its styles. */
-final case class Presentation(layer: Layer) derives Eq, Show
+/** How the backend shows an element, in addition to its styles.
+  *
+  * @param transition how a changed value of the base style moves to its new value. With `None`, it jumps
+  */
+final case class Presentation(layer: Layer, transition: Option[Transition], animation: Option[Animation])
+    derives Eq,
+      Show
 object Presentation {
-  val default: Presentation = Presentation(Layer.InLayout)
+  val default: Presentation = Presentation(Layer.InLayout, none, none)
 }

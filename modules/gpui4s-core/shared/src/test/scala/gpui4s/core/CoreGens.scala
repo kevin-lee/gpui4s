@@ -293,7 +293,9 @@ object CoreGens {
       in     <- genOther
       focus  <- genOther
       seen   <- genOther
-    } yield StateStyles(base, hover, active, in, focus, seen, Presentation.default)
+      change <- Gen.frequency1(3 -> Gen.constant(none[Transition]), 1 -> genTransition.map(_.some))
+      moves  <- Gen.frequency1(3 -> Gen.constant(none[Animation]), 1 -> genAnimation.map(_.some))
+    } yield StateStyles(base, hover, active, in, focus, seen, Presentation(Layer.InLayout, change, moves))
   }
 
   def genPlacement: Gen[Placement] =
@@ -308,6 +310,23 @@ object CoreGens {
         y <- genPixels
       } yield Placement.at(Position(x, y)),
     )
+
+  def genMillis: Gen[Millis] = Gen.int(Range.linear(0, Int.MaxValue)).map(Millis.unsafeFrom)
+
+  def genTransition: Gen[Transition] =
+    for {
+      duration <- genMillis
+      easing   <- genOf(Easing.values)
+    } yield Transition(duration, easing)
+
+  def genAnimation: Gen[Animation] =
+    for {
+      from     <- genStyle
+      to       <- genStyle
+      duration <- genMillis
+      easing   <- genOf(Easing.values)
+      repeat   <- genOf(Repeat.values)
+    } yield Animation(from, to, duration, easing, repeat)
 
   def genLayer: Gen[Layer] =
     Gen.choice1(
@@ -535,7 +554,7 @@ object CoreGens {
           (used + key, element.key(key))
         case (used, (element, _)) => (used, element)
       }
-      Element.Div(styles.copy(presentation = Presentation(layer)), handlers, focus, children)
+      Element.Div(styles.copy(presentation = styles.presentation.copy(layer = layer)), handlers, focus, children)
     }
 
 }

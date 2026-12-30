@@ -22,6 +22,7 @@ mod handles;
 mod images;
 mod layers;
 mod list;
+mod motion;
 pub mod protocol;
 pub mod question;
 mod text_field;

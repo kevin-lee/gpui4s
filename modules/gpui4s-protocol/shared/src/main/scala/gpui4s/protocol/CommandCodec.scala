@@ -241,6 +241,16 @@ object CommandCodec {
         payload.u64(id.value)
         LayerCodec.write(payload, layer)
       }
+    case Command.SetTransition(id, transition) =>
+      writer.message(CommandCode.SetTransition.code) { payload =>
+        payload.u64(id.value)
+        MotionCodec.writeTransition(payload, transition)
+      }
+    case Command.SetAnimation(id, animation) =>
+      writer.message(CommandCode.SetAnimation.code) { payload =>
+        payload.u64(id.value)
+        MotionCodec.writeAnimation(payload, animation)
+      }
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -384,6 +394,16 @@ object CommandCodec {
         id    <- nodeId
         layer <- LayerCodec.decoder
       } yield Command.SetLayer(id, layer)
+    case CommandCode.SetTransition =>
+      for {
+        id         <- nodeId
+        transition <- MotionCodec.transition
+      } yield Command.SetTransition(id, transition)
+    case CommandCode.SetAnimation =>
+      for {
+        id        <- nodeId
+        animation <- MotionCodec.animation
+      } yield Command.SetAnimation(id, animation)
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId

@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context,
@@ -754,6 +755,7 @@ impl Shim {
                     let shim = shim.clone();
                     move |window, cx| shim.should_close(window, cx)
                 });
+                let start = cx.background_executor().now();
                 cx.new(|_cx| RootView {
                     shim,
                     window: id,
@@ -765,6 +767,7 @@ impl Shim {
                     focus_after_question: None,
                     open_layers: Vec::new(),
                     checks_layers: false,
+                    clock: Box::new(move |cx| cx.background_executor().now() - start),
                 })
             }
         });
@@ -1013,6 +1016,8 @@ struct RootView {
     open_layers: Vec<OpenLayer>,
     /// [`RootView::check_layers`] runs after this frame.
     checks_layers: bool,
+    /// The time since the window opened. In a test, it is the clock of the test.
+    clock: Box<dyn Fn(&App) -> Duration>,
 }
 
 struct OpenLayer {
@@ -1107,6 +1112,14 @@ impl RootView {
         }
     }
 
+    /// Draws the window again in the next frame when a value of a style moves.
+    fn continue_motions(&mut self, window: &Window, cx: &Context<Self>) {
+        if self.handles.motions.take_moving() {
+            let view = cx.entity_id();
+            window.on_next_frame(move |_window, cx| cx.notify(view));
+        }
+    }
+
     fn warn_about_layers(&self) {
         crate::warn(&format!(
             "The window {} has more than {MAX_LAYERS} popups inside each other. The inner ones do not show.",
@@ -1147,6 +1160,7 @@ impl RootView {
             self.subscribe(&state.tree, window, cx);
             built
         };
+        self.continue_motions(window, cx);
         if drawn.too_deep && !self.has_deep_rows {
             self.has_deep_rows = true;
             self.warn_about_levels();
@@ -1218,6 +1232,7 @@ impl Render for RootView {
         let (root, drawn) = {
             let state = shim.state.borrow();
             self.drawn_revision = state.revision;
+            (self.handles.motions).start_frame((self.clock)(cx), cx.reduce_motion());
             if has_changed {
                 self.handles.retain(&state.tree);
                 (shim.fields.borrow_mut()).retain(|id, _| state.tree.is_text_field(*id));
@@ -1231,6 +1246,7 @@ impl Render for RootView {
             }
             built.unwrap_or_default()
         };
+        self.continue_motions(window, cx);
         if drawn.too_deep && !self.too_deep {
             self.warn_about_levels();
         }
@@ -1395,7 +1411,9 @@ impl EventSink for Rc<Shim> {
         let view = window.root::<RootView>()??;
         let (content, _drawn) = view.update(cx, |view, cx| {
             let state = self.state.borrow();
-            build_tooltip(&state.tree, id, level, self, &mut view.handles, cx)
+            let built = build_tooltip(&state.tree, id, level, self, &mut view.handles, cx);
+            view.continue_motions(window, cx);
+            built
         });
         #[cfg(any(test, feature = "drawn-texts"))]
         self.state.borrow_mut().drawn_texts.extend(_drawn.texts);

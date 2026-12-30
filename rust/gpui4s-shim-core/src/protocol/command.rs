@@ -2,6 +2,7 @@ use super::error::{CodeKind, ProtocolError};
 use super::event::Modifiers;
 use super::image::{ImageSource, ImageStyle};
 use super::layer::Layer;
+use super::motion::{Animation, Transition};
 use super::number::{
     ChildIndex, ImageId, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision, WindowId,
 };
@@ -312,6 +313,16 @@ pub enum Command {
         id: NodeId,
         layer: Layer,
     },
+    /// Says how a changed value of the base style moves to its new value. `None` means that it jumps.
+    SetTransition {
+        id: NodeId,
+        transition: Option<Transition>,
+    },
+    /// Starts an animation, or takes it away. The same animation again changes nothing.
+    SetAnimation {
+        id: NodeId,
+        animation: Option<Animation>,
+    },
     OpenWindow {
         id: WindowId,
         options: WindowOptions,
@@ -376,6 +387,8 @@ pub(super) mod code {
     pub const SET_ROWS: u16 = 0x001a;
     pub const SET_ACTIONS: u16 = 0x001b;
     pub const SET_LAYER: u16 = 0x001c;
+    pub const SET_TRANSITION: u16 = 0x001d;
+    pub const SET_ANIMATION: u16 = 0x001e;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -473,6 +486,14 @@ impl Command {
             code::SET_LAYER => Command::SetLayer {
                 id: NodeId::read(reader)?,
                 layer: Layer::read(reader)?,
+            },
+            code::SET_TRANSITION => Command::SetTransition {
+                id: NodeId::read(reader)?,
+                transition: Read::read(reader)?,
+            },
+            code::SET_ANIMATION => Command::SetAnimation {
+                id: NodeId::read(reader)?,
+                animation: Read::read(reader)?,
             },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,

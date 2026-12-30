@@ -32,7 +32,7 @@ object PopupSpec extends Properties {
 
     /** The nodes with a layer, in the order of their IDs. */
     def layers: List[(NodeId, Layer)] =
-      backend.tree.presentations.toList.map { case (id, Presentation(layer)) => (id, layer) }.sortBy {
+      backend.tree.presentations.toList.map { case (id, presentation) => (id, presentation.layer) }.sortBy {
         case (id, _) => id.value
       }
 
@@ -178,7 +178,7 @@ object PopupSpec extends Properties {
     List(
       menuItem("Rename").focusOptions ==== FocusOptions(Focusability.Focusable, none),
       menuItem("Rename").children ==== List(text("Rename")),
-      tooltip.bg(Color.rgb(0)).styles.presentation ==== Presentation(Layer.Tooltip),
+      tooltip.bg(Color.rgb(0)).styles.presentation.layer ==== Layer.Tooltip,
     )
   )
 

@@ -246,6 +246,18 @@ fn write_command(command: &Command, writer: &mut Writer) {
             id.write(payload);
             layer.write(payload);
         }),
+        Command::SetTransition { id, transition } => {
+            writer.message(command_code::SET_TRANSITION, |payload| {
+                id.write(payload);
+                transition.write(payload);
+            });
+        }
+        Command::SetAnimation { id, animation } => {
+            writer.message(command_code::SET_ANIMATION, |payload| {
+                id.write(payload);
+                animation.write(payload);
+            });
+        }
         Command::OpenWindow {
             id,
             options,

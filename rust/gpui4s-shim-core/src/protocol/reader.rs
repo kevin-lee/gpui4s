@@ -13,6 +13,27 @@ impl Read for String {
     }
 }
 
+/// The first byte of a value that can be missing.
+pub(super) mod presence {
+    pub const NONE: u8 = 0;
+    pub const SOME: u8 = 1;
+}
+
+impl<A: Read> Read for Option<A> {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        let position = reader.position();
+        match reader.u8()? {
+            presence::NONE => Ok(None),
+            presence::SOME => A::read(reader).map(Some),
+            code => Err(ProtocolError::UnknownCode {
+                kind: CodeKind::Presence,
+                code: u32::from(code),
+                position,
+            }),
+        }
+    }
+}
+
 /// Reads values from `bytes[position..limit]`. It checks each length before it uses it, so it
 /// never panics, and a wrong length never allocates memory.
 pub(super) struct Reader<'a> {
