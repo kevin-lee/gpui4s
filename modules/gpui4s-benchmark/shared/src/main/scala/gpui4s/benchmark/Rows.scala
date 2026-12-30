@@ -70,6 +70,9 @@ object Rows {
         }*
       )
 
+  /** The same rows in a virtual list. */
+  def virtual(rows: Vector[Row]): Element[Long] = virtualList(rows, 32.px)(_.id)(row => memo(row)(rowView))
+
   /** One parent with many children, for the cost of the moves. */
   def flat(keys: List[Int]): Element[Long] = div(keys.map(key => text("a").key(key))*)
 

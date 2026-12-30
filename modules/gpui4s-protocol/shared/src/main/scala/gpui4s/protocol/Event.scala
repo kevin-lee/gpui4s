@@ -60,6 +60,9 @@ enum Event derives Eq, Show {
     * @param keep the other children that must stay, because a person used them
     */
   case RowsNeeded(node: NodeId, first: RowIndex, count: RowCount, keep: List[NodeId])
+
+  /** A person pressed the keys of an action, and this node handles it. */
+  case ActionCalled(node: NodeId, action: Action)
   case WindowOpened(id: WindowId)
   case WindowClosed(id: WindowId)
 

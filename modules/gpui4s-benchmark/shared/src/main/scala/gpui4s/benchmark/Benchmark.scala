@@ -2,7 +2,7 @@ package gpui4s.benchmark
 
 import cats.syntax.all.*
 import gpui4s.protocol.{CommandCodec, NodeId}
-import gpui4s.runtime.RenderedTree
+import gpui4s.runtime.{Lists, RenderedTree}
 
 /** Measures `view`, the diff and the encoder, and prints a Markdown table. Section 5.5 of the design has the results.
   *
@@ -32,6 +32,7 @@ object Benchmark {
     } rows(nodes, rowMemo, change)
     flatChildren()
     search()
+    longList()
   }
 
   private def rows(nodes: Int, rowMemo: RowMemo, change: Change): Unit = {
@@ -65,6 +66,52 @@ object Benchmark {
           Measure.run(() => RenderedTree.update(tree, element)),
         )
     }
+  }
+
+  /** A long list with all its rows, and as a virtual list with the rows that a window needs. It measures the part of Scala
+    * only. GPUI also draws all rows of the first one in each frame.
+    */
+  private def longList(): Unit = List(1000, 100000).foreach { count =>
+    val rows   = Rows.ofNodes(count * Rows.NodesOfRow)
+    val items  = rows.toVector
+    val middle = count / 2
+    val near   = Lists.RowRange(middle - 20, middle + 20)
+    val next   = Lists.RowRange(middle - 10, middle + 30)
+
+    val changed      = Rows.change(rows, Change.OneText)
+    val changedItems = changed.toVector
+    val tree         = RenderedTree.create(Rows.view(rows, RowMemo.With)).tree
+    val virtual      = withRows(items, near)
+
+    def print(kind: String, name: String)(timing: Timing): Unit =
+      show(count * Rows.NodesOfRow, kind, s"${count.show} rows, $name")("Scala", timing)
+
+    print("all rows", "first view")(
+      Measure.runSlow(() => CommandCodec.encode(RenderedTree.create(Rows.view(rows, RowMemo.With)).commands))
+    )
+    print("virtual", "first view")(Measure.run { () =>
+      val created = RenderedTree.create(Rows.virtual(items))
+      CommandCodec.encode(created.commands ::: rowsOf(created.tree, near).toList.flatMap(_.commands))
+    })
+    print("all rows", "1 text")(
+      Measure.runSlow(() => CommandCodec.encode(RenderedTree.update(tree, Rows.view(changed, RowMemo.With)).commands))
+    )
+    print("virtual", "1 text")(
+      Measure.run(() => CommandCodec.encode(RenderedTree.update(virtual, Rows.virtual(changedItems)).commands))
+    )
+    // A list with all rows needs no work of Scala for a scroll.
+    print("virtual", "scroll by 10 rows")(
+      Measure.run(() => CommandCodec.encode(rowsOf(virtual, next).toList.flatMap(_.commands)))
+    )
+  }
+
+  private def rowsOf(tree: RenderedTree[Long], range: Lists.RowRange): Option[RenderedTree.Rendering[Long]] =
+    tree.lists.entries.keys.headOption.flatMap(RenderedTree.showRows(tree, _, range, Set.empty))
+
+  /** The tree after the shim asked for these rows. */
+  private[benchmark] def withRows(items: Vector[Row], range: Lists.RowRange): RenderedTree[Long] = {
+    val tree = RenderedTree.create(Rows.virtual(items)).tree
+    rowsOf(tree, range).fold(tree)(_.tree)
   }
 
   /** The search for the handler of a click. An unknown node is the worst case, because it visits each node. */

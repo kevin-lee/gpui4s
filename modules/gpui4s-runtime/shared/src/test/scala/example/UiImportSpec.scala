@@ -35,6 +35,15 @@ object UiImportSpec extends Properties {
         subscriptions = _ => Sub.none,
       )
 
+    private val Save: Action = Action("save")
+
+    override def keyBindings(model: Int): List[KeyBinding] =
+      List(
+        KeyBinding(Shortcut.secondary(KeyName("s")), Save),
+        KeyBinding(Shortcut(KeyName("s"), Set(ShortcutKey.Control, ShortcutKey.Alt)), Save),
+        KeyBinding(Shortcut.key(KeyName.Enter).shift, Action(model.toString)),
+      )
+
     private def mouse(model: Int): Element[Int] =
       div
         .overflowScroll
@@ -78,6 +87,7 @@ object UiImportSpec extends Properties {
         }
         .onKeyUpWith((up: KeyUpEvent) => up.keystroke.char.map(_.length))
         .onKeyUp(KeyName.Enter, model)
+        .onAction(Save, 1)
 
     private val icon: ImageBytes = ImageBytes.ofText("<svg/>")
 
@@ -141,6 +151,7 @@ object UiImportSpec extends Properties {
         App.focusField.actions.length ==== 1L,
         (App.paste.actions.length, App.copy.actions.length) ==== ((1L, 1L)),
         App.closeQuestion.message ==== "Saving",
+        App.keyBindings(3).map(_.action.value) ==== List("save", "save", "3"),
         App.closeQuestion.waitLabel ==== CloseQuestion.default.waitLabel,
       )
     )

@@ -49,6 +49,7 @@ final private[gpui4s] case class LoopState[Model, Msg](
   tree: RenderedTree[Msg],
   work: MarkedWork,
   requests: Requests[Msg],
+  keyBindings: List[KeyBinding],
 )
 
 /** The Model-View-Update (MVU) loop as pure functions. [[Runtime]] does the side effects that they describe.
@@ -85,24 +86,41 @@ private[gpui4s] object Loop {
   def start[F[*], Model, Msg](
     program: Program[F, Model, Msg],
     window: WindowOptions,
+    keyBindings: Model => List[KeyBinding],
   ): Either[Throwable, Started[Model, Msg]] = {
     val (model, _) = program.init
     // The functions of the memos are a part of `view`, and `create` calls them.
     Either.catchNonFatal(RenderedTree.create(program.view(model))).map { rendering =>
+      val bound = bind(List.empty, keyBindings, model)
       Started(
-        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty, Requests.empty),
-        rendering.commands ::: List(Command.OpenWindow(MainWindow, window, rendering.tree.root)),
-        rendering.errors,
+        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty, Requests.empty, bound.bindings),
+        rendering.commands ::: Command.OpenWindow(MainWindow, window, rendering.tree.root) :: bound.commands,
+        rendering.errors ::: bound.errors,
       )
     }
   }
 
-  /** Handles everything that waits: `update` runs for each message, and then `view` runs one time.
+  final private case class Bound(bindings: List[KeyBinding], commands: List[Command], errors: List[RuntimeError])
+
+  /** The key bindings for the model. When the function of the app throws, the earlier ones stay. */
+  private def bind[Model](
+    before: List[KeyBinding],
+    keyBindings: Model => List[KeyBinding],
+    model: Model,
+  ): Bound = Either.catchNonFatal(keyBindings(model)) match {
+    case Right(bindings) if bindings === before => Bound(before, List.empty, List.empty)
+    case Right(bindings) => Bound(bindings, List(Command.SetKeyBindings(bindings)), List.empty)
+    case Left(cause) => Bound(before, List.empty, List(RuntimeError.AppFailed(AppFunction.KeyBindings, cause)))
+  }
+
+  /** Handles everything that waits: `update` runs for each message, and then `view` and `keyBindings` run one
+    * time.
     *
     * All events of a pass use the handlers of the tree that the user saw.
     */
   def pass[F[*], Model, Msg](
     program: Program[F, Model, Msg],
+    keyBindings: Model => List[KeyBinding],
     state: LoopState[Model, Msg],
     inbound: List[Inbound[Msg]],
   ): Step[F, Model, Msg] = {
@@ -120,18 +138,20 @@ private[gpui4s] object Loop {
     val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree))
     // The window shows what a person typed, also when `view` fails.
     val tree     = state.tree.copy(fields = progress.fields)
-    val next     = LoopState(progress.phase, progress.model, tree, progress.work, progress.requests)
+    val next     = LoopState(progress.phase, progress.model, tree, progress.work, progress.requests, state.keyBindings)
     (progress.phase, progress.rendered) match {
       case (Phase.Ended(_), _) | (_, Rendered.Same) =>
         Step(next, List.empty, progress.cmd, progress.errors.toList)
       case (Phase.Starting | Phase.Running, Rendered.Old) =>
+        val bound = bind(state.keyBindings, keyBindings, progress.model)
+        val ready = next.copy(keyBindings = bound.bindings)
         Either.catchNonFatal(RenderedTree.update(tree, program.view(progress.model))) match {
           case Right(rendering) =>
-            val errors = progress.errors.toList ::: rendering.errors
-            Step(next.copy(tree = rendering.tree), rendering.commands, progress.cmd, errors)
+            val errors = progress.errors.toList ::: rendering.errors ::: bound.errors
+            Step(ready.copy(tree = rendering.tree), rendering.commands ::: bound.commands, progress.cmd, errors)
           case Left(cause) =>
             val error = RuntimeError.AppFailed(AppFunction.View, cause)
-            Step(next, List.empty, progress.cmd, progress.errors.append(error).toList)
+            Step(ready, bound.commands, progress.cmd, progress.errors.append(error).toList ::: bound.errors)
         }
     }
   }
@@ -296,6 +316,8 @@ private[gpui4s] object Loop {
       } else {
         fail(progress, RuntimeError.HandlerNotFound(node))
       }
+    case Event.ActionCalled(node, action) =>
+      handleNodeEvent(program, tree, progress, node, ())(_.actions.get(action).map(msg => _ => msg.some))
     // It is a request, and `answer` handles it.
     case Event.RowsNeeded(node, _, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.ClipboardRead(request, result) =>

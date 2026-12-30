@@ -65,6 +65,7 @@ object TextFieldSpec extends Properties {
       Program[Id, Model, Msg]((first, Cmd.none), update, view, _ => Sub.none),
       WindowOptions("test", 300.px, 200.px),
       CloseQuestion.default,
+      _ => List.empty,
       backend,
     ) { error =>
       val _ = errors.updateAndGet(error :: _)

@@ -1,8 +1,10 @@
 package gpui4s.ui
 
 import cats.syntax.all.*
-import gpui4s.core.{CloseQuestion, Program, WindowOptions}
+import gpui4s.core.{CloseQuestion, KeyBinding, Program, WindowOptions}
 import gpui4s.runtime.*
+
+import scala.annotation.unused
 
 /** What an app gives to gpui4s. `Gpui4sApp` adds the `main` of the platform.
   *
@@ -20,6 +22,18 @@ trait AppEntry[F[*], Model, Msg] {
     * Override it to change or translate the text. An app that marks no work never shows it.
     */
   def closeQuestion: CloseQuestion = CloseQuestion.default
+
+  /** The keys of the actions of the app. The default has none.
+    * {{{
+    * override def keyBindings(model: Model): List[KeyBinding] =
+    *   List(KeyBinding(Shortcut.secondary(KeyName("s")), Save))
+    * }}}
+    *
+    * It runs after each change of the model, so an app can let a person change the keys. Several bindings can have the
+    * same action. When several ones have the same keys, the element nearest to the focus that handles one of their
+    * actions decides, and for one element the first binding in the list.
+    */
+  def keyBindings(@unused model: Model): List[KeyBinding] = List.empty
 
   /** Gets each problem that occurs after the start, on the User Interface (UI) thread. Most of them do not end the app.
     * It prints one line to the standard error stream, which is the console of a browser. Override it to do something
@@ -46,7 +60,7 @@ trait AppEntry[F[*], Model, Msg] {
   )(using UnsafeRun[F]): Either[StartError, Unit] =
     loaded
       .leftMap(StartError.BackendFailed(_))
-      .flatMap(Runtime.start(program, window, closeQuestion, _)(onError))
+      .flatMap(Runtime.start(program, window, closeQuestion, keyBindings, _)(onError))
       .leftMap { error =>
         val _ = Either.catchNonFatal(onStartError(error))
         error

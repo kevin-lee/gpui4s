@@ -29,6 +29,7 @@ object Runtime {
     * before the app ends. After the answer "wait", the app ends when no such effect is left.
     *
     * @param closeQuestion the text of that question
+    * @param keyBindings   the keys of the actions for the model
     * @param onError gets each problem that occurs after the start, on the User Interface (UI) thread. It gets the
     *                duplicate keys of the first view before the backend starts. A failed start that
     *                the backend reports with an event goes to `onError` too, because on the web this function can
@@ -38,6 +39,7 @@ object Runtime {
     program: Program[F, Model, Msg],
     window: WindowOptions,
     closeQuestion: CloseQuestion,
+    keyBindings: Model => List[KeyBinding],
     backend: Backend,
   )(onError: RuntimeError => Unit): Either[StartError, Unit] =
     for {
@@ -46,9 +48,9 @@ object Runtime {
                   (),
                   StartError.WrongProtocolVersion(ProtocolVersion.Current, backend.protocolVersion),
                 )
-      first  <- Loop.start(program, window).leftMap(StartError.ViewFailed(_))
+      first  <- Loop.start(program, window, keyBindings).leftMap(StartError.ViewFailed(_))
       result <- {
-        val runner  = new Runner(program, closeQuestion, backend, onError, new AtomicReference(first.state))
+        val runner = new Runner(program, closeQuestion, keyBindings, backend, onError, new AtomicReference(first.state))
         // On the desktop, `backend.start` returns when the app ends.
         runner.report(first.errors)
         val started =
@@ -79,6 +81,7 @@ object Runtime {
   final private class Runner[F[*]: UnsafeRun, Model, Msg](
     program: Program[F, Model, Msg],
     closeQuestion: CloseQuestion,
+    keyBindings: Model => List[KeyBinding],
     backend: Backend,
     onError: RuntimeError => Unit,
     state: AtomicReference[LoopState[Model, Msg]],
@@ -147,7 +150,7 @@ object Runtime {
 
     private def pass(): Unit = {
       val inbound         = inbox.getAndSet(Queue.empty)
-      val step            = Loop.pass(program, state.get, inbound.toList)
+      val step            = Loop.pass(program, keyBindings, state.get, inbound.toList)
       val (work, actions) = step.state.work.register(step.cmd)
       state.set(step.state.copy(work = work))
       report(step.errors)

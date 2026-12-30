@@ -465,6 +465,7 @@ private[gpui4s] object RenderedTree {
               .add(StyleProperties.commands(id, oldStyles, styles))
               .add(listening)
               .add(setFocusability(id, oldFocus, focus))
+              .add(setActions(id, oldHandlers, handlers))
             open(
               visit,
               styles,
@@ -484,6 +485,7 @@ private[gpui4s] object RenderedTree {
               .add(StyleProperties.commands(id, StateStyles.empty, styles))
               .add(listening)
               .add(setFocusability(id, FocusOptions.none, focus))
+              .add(setActions(id, Handlers.none, handlers))
               .add(insert(id, visit.place))
             open(
               visit,
@@ -516,6 +518,7 @@ private[gpui4s] object RenderedTree {
           .add(StyleProperties.commands(id, oldStyles, core.styles))
           .add(listening)
           .add(setFocusability(id, oldFocus, core.focus))
+          .add(setActions(id, oldHandlers, core.handlers))
       case Some(
              Rendered.Div(_, _, _, _, _, _) | Rendered.Text(_, _) | Rendered.Memo(_, _, _, _, _) |
              Rendered.Image(_, _, _, _, _) | Rendered.Field(_, _, _, _, _, _)
@@ -526,6 +529,7 @@ private[gpui4s] object RenderedTree {
           .add(StyleProperties.commands(id, StateStyles.empty, core.styles))
           .add(listening)
           .add(setFocusability(id, FocusOptions.none, core.focus))
+          .add(setActions(id, Handlers.none, core.handlers))
           .add(insert(id, visit.place))
     }
     val before    = out.lists.get(id)
@@ -620,6 +624,7 @@ private[gpui4s] object RenderedTree {
           .add(StyleProperties.commands(id, oldStyles, core.styles))
           .add(listening)
           .add(setFocusability(id, oldFocus, core.focus))
+          .add(setActions(id, oldHandlers, core.handlers))
         val shown     =
           if (oldPicture.source === core.picture.source) {
             changed
@@ -639,6 +644,7 @@ private[gpui4s] object RenderedTree {
           .add(StyleProperties.commands(id, StateStyles.empty, core.styles))
           .add(listening)
           .add(setFocusability(id, FocusOptions.none, core.focus))
+          .add(setActions(id, Handlers.none, core.handlers))
         showImage(id, core.picture.source, created)
           .add(setImageStyle(id, ImageStyle.default, core.picture.imageStyle))
           .add(insert(id, place))
@@ -662,6 +668,7 @@ private[gpui4s] object RenderedTree {
           .add(StyleProperties.commands(id, oldStyles, core.styles))
           .add(listening)
           .add(setFocusability(id, oldFocus, core.focus))
+          .add(setActions(id, oldHandlers, core.handlers))
           .add(placeholder)
         showText(id, core.content, changed)
       case Some(
@@ -675,6 +682,7 @@ private[gpui4s] object RenderedTree {
           .add(StyleProperties.commands(id, StateStyles.empty, core.styles))
           .add(listening)
           .add(setFocusability(id, FocusOptions.none, core.focus))
+          .add(setActions(id, Handlers.none, core.handlers))
           .add(placeholder)
         showText(id, core.content, created).add(insert(id, place))
     }
@@ -747,6 +755,12 @@ private[gpui4s] object RenderedTree {
       a.keyUp.isDefined === b.keyUp.isDefined &&
       a.focus.isDefined === b.focus.isDefined &&
       a.blur.isDefined === b.blur.isDefined
+
+  private def setActions(id: NodeId, old: Handlers[Any], next: Handlers[Any]): List[Command] =
+    if (old.actions.keySet === next.actions.keySet) List.empty else List(Command.SetActions(id, actions(next)))
+
+  /** The names of the actions that have a handler, in one fixed order. */
+  def actions[Msg](handlers: Handlers[Msg]): List[Action] = handlers.actions.keys.toList.sortBy(_.value)
 
   /** The kinds of events that have a handler. */
   def listeners[Msg](handlers: Handlers[Msg]): Set[EventKind] =

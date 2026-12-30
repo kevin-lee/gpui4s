@@ -39,6 +39,7 @@ object WebTestMain {
       case "?mouse" => MouseTestApp.main(args)
       case "?keys" => KeyTestApp.main(args)
       case "?text" | "?text-slow" => TextTestApp.main(args)
+      case "?actions" => ActionTestApp.main(args)
       case "?list" => ListTestApp.main(args)
       case "?images" => ImageTestApp.main(args)
       case _ => WebTestApp.main(args)

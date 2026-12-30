@@ -15,8 +15,8 @@ use proptest::prelude::*;
 use super::*;
 use crate::protocol::property_tests::any_style_property;
 use crate::protocol::{
-    Color, Display, EventKind, FlexDirection, ImageColors, ObjectFit, Pixels, StylePropertyName,
-    encode_commands,
+    Color, Display, EventKind, FlexDirection, ImageColors, Modifiers, ObjectFit, Pixels, Shortcut,
+    StylePropertyName, encode_commands,
 };
 
 fn node(id: u64) -> NodeId {
@@ -165,6 +165,29 @@ fn set_rows(id: u64, count: u32, indexes: &[u32]) -> Command {
         indexes: indexes
             .iter()
             .map(|index| RowIndex::new(*index).expect("a valid index"))
+            .collect(),
+    }
+}
+
+fn set_actions(id: u64, actions: &[&str]) -> Command {
+    Command::SetActions {
+        id: node(id),
+        actions: actions.iter().map(|&action| action.to_owned()).collect(),
+    }
+}
+
+/// Each binding is a key with the secondary modifier, and the name of its action.
+fn bind(bindings: &[(&str, &str)]) -> Command {
+    Command::SetKeyBindings {
+        bindings: (bindings.iter())
+            .map(|&(key, action)| KeyBinding {
+                shortcut: Shortcut {
+                    key: key.to_owned(),
+                    modifiers: Modifiers::default(),
+                    secondary: true,
+                },
+                action: action.to_owned(),
+            })
             .collect(),
     }
 }
@@ -365,6 +388,8 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         (text(9, "a"), wrong(9, NodeKind::Text)),
         (show(9, 1), wrong(9, NodeKind::Img)),
         (placeholder(9, "a"), wrong(9, NodeKind::TextField)),
+        (set_actions(99, &["a"]), unknown_node),
+        (set_actions(3, &["a"]), not_a_div),
     ]
 }
 
@@ -398,6 +423,8 @@ fn commands_to_undo() -> Vec<Command> {
         create(51, NodeKind::Text),
         insert(9, 0, 51),
         set_rows(9, 5, &[4]),
+        set_actions(1, &["undo"]),
+        bind(&[("z", "undo")]),
         Command::WriteClipboard {
             text: "copied".to_owned(),
         },
@@ -439,6 +466,24 @@ fn the_close_question_is_the_last_one_and_an_error_gives_the_earlier_one_back() 
         tree.apply_all(vec![Command::AskBeforeQuit]),
         Err(TreeError::NoCloseQuestion)
     );
+}
+
+#[test]
+fn the_key_bindings_are_the_last_ones_and_an_error_gives_the_earlier_ones_back() {
+    let mut tree = tree_after(vec![bind(&[("a", "old")]), bind(&[("b", "new")])]);
+    let keys = |tree: &RetainedTree| -> Vec<String> {
+        (tree.key_bindings().iter())
+            .map(|binding| binding.shortcut.key.clone())
+            .collect()
+    };
+    assert_eq!(keys(&tree), ["b"]);
+    let failed = tree.apply_all(vec![bind(&[]), bind(&[("c", "c")]), remove(99)]);
+    assert!(failed.is_err());
+    assert_eq!(keys(&tree), ["b"]);
+    // Nothing looks different.
+    let changes = tree.apply_all(vec![bind(&[]), set_actions(2, &["a"])]);
+    assert_eq!(changes, Ok(Changes::default()));
+    assert!(tree.key_bindings().is_empty());
 }
 
 #[test]
@@ -882,6 +927,10 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
             events
         }),
         (id(), any::<Focusability>()).prop_map(|(id, value)| focusability(id, value)),
+        (id(), vec(prop::sample::select(vec!["a", "b"]), 0..3))
+            .prop_map(|(id, actions)| set_actions(id, &actions)),
+        vec(prop::sample::select(vec![("a", "a"), ("b", "b")]), 0..3)
+            .prop_map(|bindings| bind(&bindings)),
         id().prop_map(focus),
         (1_u64..3, id()).prop_map(|(window, root)| open(window, root)),
         (1_u64..3).prop_map(close),
@@ -1164,6 +1213,22 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![insert(4, 0, 1)],
                 vec![remove_child(9, 10), remove(10)],
                 vec![remove_child(1, 9), remove(9)],
+            ]),
+        ),
+        (
+            "actions",
+            encoded(vec![
+                vec![
+                    set_actions(1, &["save", "검색"]),
+                    set_actions(4, &["save"]),
+                    set_actions(8, &["save"]),
+                    set_actions(9, &["save"]),
+                    bind(&[("s", "save"), ("f", "검색")]),
+                ],
+                vec![set_actions(1, &["save"]), bind(&[("s", "save")])],
+                vec![set_actions(4, &["other"]), bind(&[]), remove(99)],
+                vec![set_actions(1, &[]), bind(&[]), Command::Quit],
+                vec![bind(&[("s", "save")])],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

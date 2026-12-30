@@ -1,7 +1,19 @@
 package gpui4s.protocol
 
 import cats.syntax.all.*
-import gpui4s.core.{CloseQuestion, Focusability, ImageBytes, ImageSource, ImageStyle, WindowOptions}
+import gpui4s.core.{
+  Action,
+  CloseQuestion,
+  Focusability,
+  ImageBytes,
+  ImageSource,
+  ImageStyle,
+  KeyBinding,
+  KeyName,
+  Shortcut,
+  ShortcutKey,
+  WindowOptions
+}
 
 /** The codec of a batch of commands. In an app, Scala encodes and the Rust shim decodes.
   * Both functions are pure, and `decode` does not throw.
@@ -100,6 +112,40 @@ object CommandCodec {
                 }
     } yield result
 
+  /** The keys that an event has too have the same bits as there. */
+  private def shortcutBit(key: ShortcutKey): Int = key match {
+    case ShortcutKey.Control => 1
+    case ShortcutKey.Alt => 2
+    case ShortcutKey.Shift => 4
+    case ShortcutKey.Platform => 8
+    case ShortcutKey.Function => 16
+    case ShortcutKey.Secondary => 32
+  }
+
+  private val shortcutKeys: Decoder[Set[ShortcutKey]] = {
+    val all = ShortcutKey.values.toList
+    Decoder.mask(CodeKind.Modifiers, Decoder.u8.map(_.toLong), all.map(shortcutBit).sum.toLong).map { mask =>
+      all.filter(key => (mask & shortcutBit(key).toLong) =!= 0L).toSet
+    }
+  }
+
+  /** The empty key, the byte of the modifiers and the empty name. */
+  private val MinKeyBindingSize: Int = 9
+
+  private def writeKeyBinding(writer: ByteWriter, binding: KeyBinding): Unit = binding match {
+    case KeyBinding(Shortcut(key, modifiers), action) =>
+      writer.string(key.value)
+      writer.u8(modifiers.toList.map(shortcutBit).sum)
+      writer.string(action.value)
+  }
+
+  private val keyBinding: Decoder[KeyBinding] =
+    for {
+      key       <- Decoder.string
+      modifiers <- shortcutKeys
+      action    <- Decoder.string
+    } yield KeyBinding(Shortcut(KeyName(key), modifiers), Action(action))
+
   private def write(writer: ByteWriter, command: Command): Unit = command match {
     case Command.CreateNode(id, kind) =>
       writer.message(CommandCode.CreateNode.code) { payload =>
@@ -184,6 +230,11 @@ object CommandCodec {
         StyleCodec.writeAbsoluteLength(payload, height)
         payload.list(indexes)(index => payload.u32(index.value))
       }
+    case Command.SetActions(id, actions) =>
+      writer.message(CommandCode.SetActions.code) { payload =>
+        payload.u64(id.value)
+        payload.list(actions)(action => payload.string(action.value))
+      }
     case Command.OpenWindow(id, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
@@ -223,6 +274,8 @@ object CommandCodec {
       writer.message(CommandCode.WriteClipboard.code)(_.string(text))
     case Command.ReadClipboard(request) =>
       writer.message(CommandCode.ReadClipboard.code)(_.u64(request.value))
+    case Command.SetKeyBindings(bindings) =>
+      writer.message(CommandCode.SetKeyBindings.code)(payload => payload.list(bindings)(writeKeyBinding(payload, _)))
   }
 
   private val nodeId: Decoder[NodeId]     = Decoder.u64.map(NodeId(_))
@@ -315,6 +368,11 @@ object CommandCodec {
         height  <- StyleCodec.absoluteLength
         indexes <- Decoder.list(4)(rowIndex)
       } yield Command.SetRows(id, count, height, indexes)
+    case CommandCode.SetActions =>
+      for {
+        id      <- nodeId
+        actions <- Decoder.list(4)(Decoder.string.map(Action(_)))
+      } yield Command.SetActions(id, actions)
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId
@@ -347,6 +405,8 @@ object CommandCodec {
     case CommandCode.RemoveImage => imageId.map(Command.RemoveImage(_))
     case CommandCode.WriteClipboard => Decoder.string.map(Command.WriteClipboard(_))
     case CommandCode.ReadClipboard => Decoder.u64.map(request => Command.ReadClipboard(RequestId(request)))
+    case CommandCode.SetKeyBindings =>
+      Decoder.list(MinKeyBindingSize)(keyBinding).map(Command.SetKeyBindings(_))
   }
 
 }

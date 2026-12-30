@@ -11,9 +11,9 @@ use std::fmt;
 
 use crate::protocol::{
     AbsoluteLength, ChildIndex, CloseQuestion, Command, EventKind, Focusability, ImageFormat,
-    ImageId, ImageSource, ImageStyle, Listeners, NodeId, NodeKind, Overflow, Pixels, ProtocolError,
-    RequestId, RowCount, RowIndex, StyleProperty, StyleState, TextRevision, TextUpdate, WindowId,
-    WindowOptions, decode_commands,
+    ImageId, ImageSource, ImageStyle, KeyBinding, Listeners, NodeId, NodeKind, Overflow, Pixels,
+    ProtocolError, RequestId, RowCount, RowIndex, StyleProperty, StyleState, TextRevision,
+    TextUpdate, WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -248,6 +248,8 @@ pub struct Frame {
     pub styles: StateStyles,
     pub listeners: Listeners,
     pub focusability: Focusability,
+    /// The names of the actions that the node handles.
+    pub actions: Vec<String>,
     /// The node has a click listener, or had one before. It stays `true`, because GPUI ends a press
     /// only on an element that tracks clicks.
     pub tracks_clicks: bool,
@@ -499,6 +501,7 @@ pub struct RetainedTree {
     windows: HashMap<WindowId, WindowNode>,
     images: HashMap<ImageId, ImageSource>,
     close_question: Option<CloseQuestion>,
+    key_bindings: Vec<KeyBinding>,
     quit: bool,
 }
 
@@ -575,6 +578,10 @@ impl RetainedTree {
         self.close_question.as_ref()
     }
 
+    pub fn key_bindings(&self) -> &[KeyBinding] {
+        &self.key_bindings
+    }
+
     /// The app got the command `Quit`.
     pub fn has_quit(&self) -> bool {
         self.quit
@@ -594,6 +601,10 @@ impl RetainedTree {
         let mut saved = Saved::default();
         let had_quit = self.quit;
         let old_question = self.close_question.clone();
+        let old_bindings = commands
+            .iter()
+            .any(|command| matches!(command, Command::SetKeyBindings { .. }))
+            .then(|| self.key_bindings.clone());
         let mut changes = Changes::default();
         for command in commands {
             if let Err(error) = self.apply(command, &mut saved, &mut changes) {
@@ -603,6 +614,9 @@ impl RetainedTree {
                 restore(&mut self.images, saved.images);
                 self.quit = had_quit;
                 self.close_question = old_question;
+                if let Some(bindings) = old_bindings {
+                    self.key_bindings = bindings;
+                }
                 return Err(error);
             }
         }
@@ -848,6 +862,10 @@ impl RetainedTree {
                 }
                 changes.redraw = true;
             }
+            Command::SetActions { id, actions } => {
+                self.frame_mut(id, saved)?.actions = actions;
+            }
+            Command::SetKeyBindings { bindings } => self.key_bindings = bindings,
             Command::WriteClipboard { text } => {
                 changes.tasks.push(WindowTask::WriteClipboard { text });
             }
@@ -1049,7 +1067,8 @@ impl RetainedTree {
     /// They do not show [`Frame::tracks_clicks`] and [`Frame::has_state`], and an image of a node
     /// that is gone. A node has a command for the style of a state, except for the base, only when
     /// that style has a property. It has a command for the focusability only when it can have the
-    /// focus, and one for the style of its image only when that is not the default.
+    /// focus, one for its actions only when it handles some, and one for the style of its image only when
+    /// that is not the default.
     #[cfg(any(test, feature = "test-support"))]
     pub fn to_commands(&self) -> Vec<Command> {
         let mut ids: Vec<NodeId> = self.nodes.keys().copied().collect();
@@ -1108,6 +1127,11 @@ impl RetainedTree {
                 self.close_question
                     .clone()
                     .map(|question| Command::SetCloseQuestion { question }),
+            )
+            .chain(
+                (!self.key_bindings.is_empty()).then(|| Command::SetKeyBindings {
+                    bindings: self.key_bindings.clone(),
+                }),
             )
             .chain(self.quit.then_some(Command::Quit))
             .collect()
@@ -1175,6 +1199,10 @@ impl RetainedTree {
                 .chain(frame.is_focusable().then_some(Command::SetFocusability {
                     id,
                     focusability: frame.focusability,
+                }))
+                .chain((!frame.actions.is_empty()).then(|| Command::SetActions {
+                    id,
+                    actions: frame.actions.clone(),
                 }))
         });
         std::iter::once(Command::CreateNode { id, kind })

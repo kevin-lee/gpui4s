@@ -34,7 +34,7 @@ final class EffectApp[F[*]] private (
       .shape(EffectApp.main)
       .toList
       .flatMap(_.nodes)
-      .collectFirst { case TreeShape.Node(_, TreeShape.Content.Text(content)) => content }
+      .collectFirst { case TreeShape.Node(_, TreeShape.Content.Text(content), _) => content }
       .getOrElse("no text")
 
   /** Handles each wake until the app has `count` results. It waits for the wakes, and it does not poll. */
@@ -68,9 +68,14 @@ object EffectApp {
   def open[F[*]: UnsafeRun](cmd: => Cmd[F, Int]): EffectApp[F] = {
     val backend = ReferenceBackend.create()
     val errors  = new AtomicReference(List.empty[RuntimeError])
-    val _       = Runtime.start(program(cmd), WindowOptions("test", 300.px, 200.px), CloseQuestion.default, backend) {
-      error =>
-        val _ = errors.updateAndGet(error :: _)
+    val _       = Runtime.start(
+      program(cmd),
+      WindowOptions("test", 300.px, 200.px),
+      CloseQuestion.default,
+      _ => List.empty,
+      backend
+    ) { error =>
+      val _ = errors.updateAndGet(error :: _)
     }
     backend.send(List(Event.WindowOpened(main)))
     new EffectApp(backend, errors)

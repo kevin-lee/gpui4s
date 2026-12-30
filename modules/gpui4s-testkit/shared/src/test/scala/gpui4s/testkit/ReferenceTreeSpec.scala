@@ -22,6 +22,7 @@ object ReferenceTreeSpec extends Properties {
     example("images can have styles, listeners and the focus, and many nodes show 1 image", testImages),
     example("a text field keeps the last text and its placeholder", testTextField),
     example("the rows of a list need one index for each child, in order", testRows),
+    example("SetActions and SetKeyBindings replace the earlier values, and a removed node has no actions", testActions),
     example("the window commands and Quit change the state", testWindows),
     example("a batch that does not decode, or has an unknown message, gives an error", testBatch),
     property("random commands give a tree or an error, and no exception", testRandom),
@@ -143,6 +144,8 @@ object ReferenceTreeSpec extends Properties {
       Command.SetText(id(9L), "a")              -> ReferenceError.WrongKind(id(9L), NodeKind.Text),
       Command.SetImage(id(9L), ImageId(1L))     -> ReferenceError.WrongKind(id(9L), NodeKind.Img),
       Command.SetPlaceholder(id(9L), "a")       -> ReferenceError.WrongKind(id(9L), NodeKind.TextField),
+      Command.SetActions(id(3L), List.empty)    -> ReferenceError.WrongKind(id(3L), NodeKind.Div),
+      Command.SetActions(unknown, List.empty)   -> ReferenceError.UnknownNode(unknown),
       Command.CloseWindow(WindowId(2L))         -> ReferenceError.UnknownWindow(WindowId(2L)),
       Command.SetWindowTitle(WindowId(2L), "a") -> ReferenceError.UnknownWindow(WindowId(2L)),
     )
@@ -328,6 +331,24 @@ object ReferenceTreeSpec extends Properties {
     )
   }
 
+  def testActions: Result = {
+    val save     = Action("save")
+    val open     = Action("open")
+    val bindings = List(KeyBinding(Shortcut.key(KeyName.Up), save))
+    def actions(commands: Command*): ReferenceTree.Applied[Map[NodeId, List[Action]]] = after(commands*).map(_.actions)
+    Result.all(
+      List(
+        actions(Command.SetActions(id(5L), List(save, open)), Command.SetActions(id(5L), List(open))) ====
+          Right(Map(id(5L) -> List(open))),
+        actions(Command.SetActions(id(5L), List(save)), Command.SetActions(id(5L), List.empty)) ==== Right(Map.empty),
+        actions(Command.SetActions(id(5L), List(save)), Command.RemoveNode(id(5L))) ==== Right(Map.empty),
+        after(Command.SetKeyBindings(bindings)).map(_.keyBindings) ==== Right(bindings),
+        after(Command.SetKeyBindings(bindings), Command.SetKeyBindings(List.empty)).map(_.keyBindings) ====
+          Right(List.empty),
+      )
+    )
+  }
+
   def testWindows: Result =
     Result.all(
       List(
@@ -382,6 +403,19 @@ object ReferenceTreeSpec extends Properties {
         id           <- genId
         focusability <- CoreGens.genFocusability
       } yield Command.SetFocusability(id, focusability),
+      for {
+        id      <- genId
+        actions <- Gen.list(Gen.elementUnsafe(CoreGens.Actions), Range.linear(0, 3))
+      } yield Command.SetActions(id, actions),
+      Gen.list(CoreGens.genKeyBinding, Range.linear(0, 2)).map(Command.SetKeyBindings(_)),
+      // Most lists of the random trees have few children, so many of these commands are valid.
+      for {
+        id      <- genId
+        count   <- Gen.int(Range.constant(0, 6))
+        height  <- CoreGens.genAbsoluteLength
+        indexes <- Gen.list(Gen.int(Range.constant(0, 6)), Range.linear(0, 3))
+      } yield Command
+        .SetRows(id, RowCount.unsafeFrom(count), height, indexes.distinct.sorted.map(RowIndex.unsafeFrom)),
       genId.map(Command.FocusNode(_)),
       for {
         id    <- genId

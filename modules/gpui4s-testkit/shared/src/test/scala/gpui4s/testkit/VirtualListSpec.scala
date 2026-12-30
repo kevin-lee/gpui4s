@@ -25,6 +25,7 @@ object VirtualListSpec extends Properties {
     example("a used row keeps its node when it moves in the list, also far away", testUsedMoves),
     example("a used row goes with its item", testUsedRemoved),
     example("a row in the view keeps its node when rows come before it", testInsertBefore),
+    example("the backend knows the new length of a list whose rows in the view stay the same", testLonger),
     example("a shorter list has no row after its end", testShorter),
     example("the handlers of the rows work, also in a list in a row and through map", testHandlers),
     example("Cmd.focus finds an element of a row that the backend has", testFocus),
@@ -86,6 +87,7 @@ object VirtualListSpec extends Properties {
       ),
       WindowOptions("test", 300.px, 200.px),
       CloseQuestion.default,
+      _ => List.empty,
       backend,
     ) { error =>
       val _ = errors.updateAndGet(error :: _)
@@ -243,6 +245,17 @@ object VirtualListSpec extends Properties {
         app.indexes ==== (0 until 10).toList,
       )
     )
+  }
+
+  def testLonger: Result = {
+    val app    = openRows(100)(_ ++ (100 until 200))
+    app.backend.needRows(app.list, 0, 10, List.empty)
+    val before = app.backend.rows(app.list)
+    afterClick(app)
+    val count  = app.backend.tree.nodes.get(app.list).collect {
+      case ReferenceNode.VirtualList(_, _, _, _, rows) => rows.count.value
+    }
+    Result.all(List(count ==== Some(200), app.backend.rows(app.list) ==== before))
   }
 
   def testShorter: Result = {

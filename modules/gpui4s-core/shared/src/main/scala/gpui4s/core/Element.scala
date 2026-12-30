@@ -189,6 +189,15 @@ object Element {
     def onBlur[B >: Msg](msg: B): E[B] =
       element.withHandlers(_.copy(blur = msg.some))
 
+    /** Sends `msg` when a person calls `action` with its keys, while the element or an element inside it has the focus. An
+      * element inside this one that handles the same action comes first. On the first element of a window, it also works
+      * when nothing has the focus. The app connects the keys to the action, see [[KeyBinding]].
+      *
+      * An element can handle many actions. A second call for the same action replaces the message.
+      */
+    def onAction[B >: Msg](action: Action, msg: B): E[B] =
+      element.withHandlers(handlers => handlers.copy(actions = handlers.actions.updated(action, msg)))
+
     /** A click can give the focus to the element. */
     def focusable: E[Msg] = element.withFocus(_.focusable)
 

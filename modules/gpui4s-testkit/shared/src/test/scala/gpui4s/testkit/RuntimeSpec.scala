@@ -9,7 +9,6 @@ import hedgehog.*
 import hedgehog.runner.*
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
-import scala.annotation.tailrec
 
 /** Runs whole apps with the reference backend.
   *
@@ -97,7 +96,11 @@ object RuntimeSpec extends Properties {
   )(backendOf: ReferenceBackend => Backend): App = {
     val reference = ReferenceBackend.create()
     val errors    = new Errors
-    App(reference, errors, Runtime.start(program, options, CloseQuestion.default, backendOf(reference))(errors.add))
+    App(
+      reference,
+      errors,
+      Runtime.start(program, options, CloseQuestion.default, _ => List.empty, backendOf(reference))(errors.add)
+    )
   }
 
   /** Starts an app and opens its window. */
@@ -129,22 +132,8 @@ object RuntimeSpec extends Properties {
 
   private def texts(backend: ReferenceBackend): List[String] =
     backend.shape(main).toList.flatMap(_.nodes).collect {
-      case TreeShape.Node(_, TreeShape.Content.Text(content)) => content
+      case TreeShape.Node(_, TreeShape.Content.Text(content), _) => content
     }
-
-  /** Asks for all rows of each virtual list, as a backend with a large window does. A row can have a list too. */
-  @tailrec
-  private def showAllRows(backend: ReferenceBackend): Unit = {
-    val short = backend.tree.nodes.collectFirst {
-      case (id, ReferenceNode.VirtualList(_, _, _, children, rows)) if children.length =!= rows.count.value => id
-    }
-    short match {
-      case Some(list) =>
-        backend.needRows(list, 0, Int.MaxValue, List.empty)
-        showAllRows(backend)
-      case None => ()
-    }
-  }
 
   /** The window shows the element, and the backend has no other node. */
   private def shows[Msg](backend: ReferenceBackend, element: Element[Msg]): Result = {
@@ -214,7 +203,7 @@ object RuntimeSpec extends Properties {
         div(button("next").onClick(-1), elements.lift(index.toLong.toInt).getOrElse(text("end")))
       val app     = open(simple[Int, Int](0)((msg, model) => (if (msg < 0) model + 1 else model, Cmd.none))(view))
       val results = (0 to elements.length).toList.map { index =>
-        showAllRows(app.backend)
+        app.backend.needAllRows()
         val result = shows(app.backend, view(index)).log(s"element ${index.show}")
         app.backend.send(buttons(app.backend, "next").sortBy(_.value).take(1).map(click))
         result
@@ -666,7 +655,9 @@ object RuntimeSpec extends Properties {
   def testOnErrorFails: Result = {
     val backend = ReferenceBackend.create()
     val started =
-      Runtime.start(Counter.program, options, CloseQuestion.default, backend)(error => sys.error(error.message))
+      Runtime.start(Counter.program, options, CloseQuestion.default, _ => List.empty, backend)(error =>
+        sys.error(error.message)
+      )
     backend.sendBytes(Array.empty)
     clickButton(backend, "+")
     Result.all(List(started ==== Right(()), texts(backend).take(1) ==== List("Count: 1")))

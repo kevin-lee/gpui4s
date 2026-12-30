@@ -18,6 +18,7 @@ object RenderedTreeSpec extends Properties {
     example("a changed text sends 1 command and keeps the ID", testChangedText),
     example("a new handler for the same event sends no command", testChangedHandler),
     example("a handler that comes or goes changes the listeners", testListeners),
+    example("an action that comes or goes changes the actions, and a new message does not", testActions),
     example("the focusability changes with 1 command, and the handle needs none", testFocusability),
     example("a focus handle finds the first node that has it, also in a memo", testFocusTarget),
     example("a focus handle finds an img and an svg", testFocusTargetOfImage),
@@ -181,6 +182,40 @@ object RenderedTreeSpec extends Properties {
         tree.focusTarget(second) ==== Some(id(4L)),
         tree.focusTarget(FocusHandle.of(3)) ==== None,
       )
+    )
+  }
+
+  def testActions: Result = {
+    val save                                   = Action("save")
+    val open                                   = Action("open")
+    def set(names: Action*): List[Command]     = List(Command.SetActions(id(1L), names.toList))
+    def creates(element: Element[Int]): Result =
+      RenderedTree.create(element).commands.contains(Command.SetActions(id(1L), List(open, save))) ==== true
+    val both                                   = update(div, div.onAction(save, 1).onAction(open, 2))
+    Result.all(
+      List(
+        // The order does not depend on the order of the calls.
+        both.commands ==== set(open, save),
+        both.tree.handlers(id(1L)).map(_.actions) ==== Some(Map(save -> 1, open -> 2)),
+        update(div.onAction(save, 1), div.onAction(save, 2)).commands ==== List.empty,
+        update(div.onAction(save, 1), div.onAction(open, 1)).commands ==== set(open),
+        update(div.onAction(save, 1), div).commands ==== set(),
+        creates(div.onAction(save, 1).onAction(open, 2)),
+      ) ::: List[(Element[Int], Element[Int])](
+        textField("")                                    -> textField("").onAction(save, 1),
+        img(ImageSource.uri("a"))                        -> img(ImageSource.uri("a")).onAction(save, 1),
+        virtualList(Vector(1), 9.px)(identity)(_ => div) ->
+          virtualList(Vector(1), 9.px)(identity)(_ => div).onAction(save, 1),
+      ).map {
+        // They are the child of the root.
+        case (before, after) =>
+          Result.all(
+            List(
+              update(div(before), div(after)).commands ==== List(Command.SetActions(id(2L), List(save))),
+              Result.assert(RenderedTree.create(div(after)).commands.contains(Command.SetActions(id(2L), List(save)))),
+            )
+          )
+      }
     )
   }
 

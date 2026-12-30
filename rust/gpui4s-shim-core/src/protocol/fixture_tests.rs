@@ -464,6 +464,33 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
             ],
         ),
         (
+            "set-actions",
+            vec![
+                Command::SetActions {
+                    id: node(1),
+                    actions: vec!["save".to_owned(), "검색".to_owned()],
+                },
+                Command::SetActions {
+                    id: node(1),
+                    actions: Vec::new(),
+                },
+            ],
+        ),
+        (
+            "set-key-bindings",
+            vec![
+                Command::SetKeyBindings {
+                    bindings: vec![
+                        binding("s", Modifiers::default(), true, "save"),
+                        binding("up", all_modifiers(), false, "검색"),
+                    ],
+                },
+                Command::SetKeyBindings {
+                    bindings: Vec::new(),
+                },
+            ],
+        ),
+        (
             "write-clipboard",
             vec![Command::WriteClipboard {
                 text: "é\n한글".to_owned(),
@@ -784,6 +811,13 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             ],
         ),
         (
+            "action-called",
+            vec![Event::ActionCalled {
+                node: node(1),
+                action: "검색".to_owned(),
+            }],
+        ),
+        (
             "clipboard-read",
             [
                 ClipboardResult::NoText,
@@ -841,6 +875,27 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             ],
         ),
     ]
+}
+
+fn all_modifiers() -> Modifiers {
+    Modifiers {
+        control: true,
+        alt: true,
+        shift: true,
+        platform: true,
+        function: true,
+    }
+}
+
+fn binding(key: &str, modifiers: Modifiers, secondary: bool, action: &str) -> KeyBinding {
+    KeyBinding {
+        shortcut: Shortcut {
+            key: key.to_owned(),
+            modifiers,
+            secondary,
+        },
+        action: action.to_owned(),
+    }
 }
 
 const COMMANDS: &[u8; 4] = b"G4SC";
@@ -1091,6 +1146,20 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "unknown-listener",
             one(COMMANDS, 0x13, &[&ID, &0x8000_0001_u32.to_le_bytes()]),
             unknown_code(CodeKind::Listeners, 0x8000_0000, 26),
+        ),
+        (
+            "unknown-shortcut-modifier",
+            one(
+                COMMANDS,
+                0x60,
+                &[&[1, 0, 0, 0], &[1, 0, 0, 0], b"s", &[0x61], &[0, 0, 0, 0]],
+            ),
+            unknown_code(CodeKind::Modifiers, 0x40, 27),
+        ),
+        (
+            "key-binding-count-too-large",
+            one(COMMANDS, 0x60, &[&[2, 0, 0, 0], &[0; 17]]),
+            too_large(2, 17, 18),
         ),
         (
             "unknown-focusability",

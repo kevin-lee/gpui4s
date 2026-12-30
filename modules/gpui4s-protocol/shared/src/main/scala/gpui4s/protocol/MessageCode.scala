@@ -22,6 +22,7 @@ private[protocol] enum CommandCode(val code: Int) {
   case SetFieldText extends CommandCode(0x0018)
   case SetPlaceholder extends CommandCode(0x0019)
   case SetRows extends CommandCode(0x001a)
+  case SetActions extends CommandCode(0x001b)
   case OpenWindow extends CommandCode(0x0020)
   case CloseWindow extends CommandCode(0x0021)
   case SetWindowTitle extends CommandCode(0x0022)
@@ -33,6 +34,7 @@ private[protocol] enum CommandCode(val code: Int) {
   case RemoveImage extends CommandCode(0x0041)
   case WriteClipboard extends CommandCode(0x0050)
   case ReadClipboard extends CommandCode(0x0051)
+  case SetKeyBindings extends CommandCode(0x0060)
 }
 
 /** The operation codes of the events, in the order of the cases of [[Event]]. */
@@ -49,6 +51,7 @@ private[protocol] enum EventCode(val code: Int) {
   case Blur extends EventCode(0x000a)
   case TextChanged extends EventCode(0x000b)
   case RowsNeeded extends EventCode(0x000c)
+  case ActionCalled extends EventCode(0x000d)
   case WindowOpened extends EventCode(0x0020)
   case WindowClosed extends EventCode(0x0021)
   case StartFailed extends EventCode(0x0030)

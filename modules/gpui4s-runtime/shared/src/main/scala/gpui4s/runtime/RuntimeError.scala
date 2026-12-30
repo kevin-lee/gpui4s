@@ -12,6 +12,9 @@ enum AppFunction derives Eq, Show {
   case Update
   case View
 
+  /** The function that gives the key bindings. */
+  case KeyBindings
+
   /** The function that `Cmd.attempt` gets. */
   case AttemptToMsg
 
