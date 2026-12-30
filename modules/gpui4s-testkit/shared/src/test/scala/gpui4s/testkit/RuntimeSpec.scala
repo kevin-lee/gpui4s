@@ -9,6 +9,7 @@ import hedgehog.*
 import hedgehog.runner.*
 
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import scala.annotation.tailrec
 
 /** Runs whole apps with the reference backend.
   *
@@ -131,6 +132,20 @@ object RuntimeSpec extends Properties {
       case TreeShape.Node(_, TreeShape.Content.Text(content)) => content
     }
 
+  /** Asks for all rows of each virtual list, as a backend with a large window does. A row can have a list too. */
+  @tailrec
+  private def showAllRows(backend: ReferenceBackend): Unit = {
+    val short = backend.tree.nodes.collectFirst {
+      case (id, ReferenceNode.VirtualList(_, _, _, children, rows)) if children.length =!= rows.count.value => id
+    }
+    short match {
+      case Some(list) =>
+        backend.needRows(list, 0, Int.MaxValue, List.empty)
+        showAllRows(backend)
+      case None => ()
+    }
+  }
+
   /** The window shows the element, and the backend has no other node. */
   private def shows[Msg](backend: ReferenceBackend, element: Element[Msg]): Result = {
     val expected = TreeShape.ofView(element)
@@ -199,6 +214,7 @@ object RuntimeSpec extends Properties {
         div(button("next").onClick(-1), elements.lift(index.toLong.toInt).getOrElse(text("end")))
       val app     = open(simple[Int, Int](0)((msg, model) => (if (msg < 0) model + 1 else model, Cmd.none))(view))
       val results = (0 to elements.length).toList.map { index =>
+        showAllRows(app.backend)
         val result = shows(app.backend, view(index)).log(s"element ${index.show}")
         app.backend.send(buttons(app.backend, "next").sortBy(_.value).take(1).map(click))
         result

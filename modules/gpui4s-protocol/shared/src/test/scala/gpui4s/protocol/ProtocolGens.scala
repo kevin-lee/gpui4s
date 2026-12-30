@@ -20,6 +20,9 @@ object ProtocolGens {
   def genRequestId: Gen[RequestId]   = genId.map(RequestId(_))
   def genIndex: Gen[ChildIndex]      = Gen.int(Range.linear(0, Int.MaxValue)).map(ChildIndex.unsafeFrom)
 
+  def genRowIndex: Gen[RowIndex] = Gen.int(Range.linear(0, Int.MaxValue)).map(RowIndex.unsafeFrom)
+  def genRowCount: Gen[RowCount] = Gen.int(Range.linear(0, Int.MaxValue)).map(RowCount.unsafeFrom)
+
   /** The match has no wildcard, so a new property without a generator does not compile. */
   def genStyleProperty: Gen[StyleProperty] =
     genOf(StylePropertyName.values).flatMap {
@@ -138,6 +141,12 @@ object ProtocolGens {
         id   <- genNodeId
         text <- genText
       } yield Command.SetPlaceholder(id, text),
+      for {
+        id      <- genNodeId
+        count   <- genRowCount
+        height  <- genAbsoluteLength
+        indexes <- Gen.list(genRowIndex, Range.linear(0, 20))
+      } yield Command.SetRows(id, count, height, indexes),
       genText.map(Command.WriteClipboard(_)),
       genRequestId.map(Command.ReadClipboard(_)),
       for {
@@ -218,6 +227,12 @@ object ProtocolGens {
         revision <- genRevision
         text     <- genText
       } yield Event.TextChanged(node, revision, text),
+      for {
+        node  <- genNodeId
+        first <- genRowIndex
+        count <- genRowCount
+        keep  <- Gen.list(genNodeId, Range.linear(0, 5))
+      } yield Event.RowsNeeded(node, first, count, keep),
       for {
         request <- genRequestId
         result  <- genClipboardResult

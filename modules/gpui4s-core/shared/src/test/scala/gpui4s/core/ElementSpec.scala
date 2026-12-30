@@ -26,6 +26,7 @@ object ElementSpec extends Properties {
     example("memo keeps the dependency and does not call render", testMemo),
     example("2 calls of memo have 2 places, and 1 call has 1 place", testMemoSite),
     example("a generic function with memo needs a MemoSite", testGenericMemo),
+    example("a virtual list calls its functions only for the rows that the runtime wants", testVirtualList),
   )
 
   /** What the runtime can see of an element. Functions cannot be compared, so this has their results for some events. */
@@ -52,6 +53,14 @@ object ElementSpec extends Properties {
       content: String,
       placeholder: String,
     )
+    case VirtualList(
+      styles: StateStyles,
+      results: List[List[Option[Option[Int]]]],
+      focus: FocusOptions,
+      rowHeight: AbsoluteLength,
+      keys: List[Key],
+      rows: List[Observed],
+    )
   }
 
   @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
@@ -73,6 +82,17 @@ object ElementSpec extends Properties {
       case Element.TextField(styles, handlers, focus, content, placeholder) =>
         val results = events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg))))
         Observed.Field(styles, results, focus, content, placeholder)
+      case Element.VirtualList(styles, handlers, focus, rowHeight, rows) =>
+        val results = events.map(_.resultsOf(handlers).map(_.map(_.map(toMsg))))
+        val indexes = (0 until rows.count).toList
+        Observed.VirtualList(
+          styles,
+          results,
+          focus,
+          rowHeight,
+          indexes.map(rows.keyAt),
+          indexes.map(index => go(rows.elementAt(index), toMsg)),
+        )
       case Element.Mapped(inner, f) => go(inner, f.andThen(toMsg))
       case Element.Keyed(_, inner) => go(inner, toMsg)
       case Element.Memo(_, dependency, _, render) => go(render(dependency), toMsg)
@@ -98,6 +118,32 @@ object ElementSpec extends Properties {
         field.handlers.textChanged.map(_("abc")) ==== Some(Some(3)),
         Result.assert(!Handlers.none.copy(textChanged = field.handlers.textChanged).isEmpty),
         none.handlers.textChanged.map(_("abc")) ==== Some(None),
+      )
+    )
+  }
+
+  def testVirtualList: Result = {
+    val calls  = new java.util.concurrent.atomic.AtomicInteger(0)
+    val people = Vector.tabulate(1000)(n => RowId(n.toLong * 2L))
+    val list   = virtualList(people, 1.rems)(identity) { person =>
+      val _ = calls.incrementAndGet()
+      button(person.value.show).onClick(person.value.toInt)
+    }.h(100.px).onBlur(1)
+    val before = calls.get
+    val row    = observe(list.rows.elementAt(7), List.empty)
+    val mapped = list.rows.map(_ + 1).elementAt(3)
+    Result.all(
+      List(
+        before ==== 0,
+        list.rows.count ==== 1000,
+        list.rowHeight ==== AbsoluteLength.InRems(1.rems),
+        list.rows.keyAt(7) ==== Key.Number(14L),
+        row ==== observe(button("14").onClick(14), List.empty),
+        observe(mapped, List.empty) ==== observe(button("6"), List.empty),
+        // The first look at the row 7 and at the row 3.
+        calls.get ==== 2,
+        list.styles.base.height ==== Style.empty.h(100.px).height,
+        list.handlers.blur ==== Some(1),
       )
     )
   }
@@ -166,7 +212,8 @@ object ElementSpec extends Properties {
               )
             )
           case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
-               Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
+               Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
+               Element.VirtualList(_, _, _, _, _) =>
             Result.failure
         }
       val isLeftDown = events.mouseDown.button === MouseButton.Left
@@ -211,7 +258,8 @@ object ElementSpec extends Properties {
       def changed(change: Element.Div[Int] => Element.Div[Int]): Option[FocusOptions] = element match {
         case before @ Element.Div(_, _, _, _) => change(before).focusOptions.some
         case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
-             Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
+             Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
+             Element.VirtualList(_, _, _, _, _) =>
           none
       }
       val before                                                                      = changed(identity)
@@ -306,7 +354,8 @@ object ElementSpec extends Properties {
   private def keyOf(element: Element[Int]): Option[Key] = element match {
     case Element.Keyed(key, _) => key.some
     case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Memo(_, _, _, _) |
-         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
+         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
+         Element.VirtualList(_, _, _, _, _) =>
       none
   }
 
@@ -329,7 +378,8 @@ object ElementSpec extends Properties {
   private def siteOf(element: Element[Int]): Option[MemoSite[?]] = element match {
     case Element.Memo(site, _, _, _) => site.some
     case Element.Div(_, _, _, _) | Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) |
-         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) =>
+         Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
+         Element.VirtualList(_, _, _, _, _) =>
       none
   }
 

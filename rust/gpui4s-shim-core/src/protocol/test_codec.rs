@@ -11,7 +11,8 @@ use super::event::{
 };
 use super::image::{ImageSource, ImageStyle, image_source};
 use super::number::{
-    ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, TextRevision, WindowId,
+    ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision,
+    WindowId,
 };
 use super::reader::{Read, Reader, Result};
 use super::style::{AbsoluteLength, Color, DefiniteLength, Length};
@@ -105,13 +106,6 @@ impl Write for ImageSource {
     }
 }
 
-fn write_list<A: Write>(writer: &mut Writer, items: &[A]) {
-    writer.length(items.len());
-    for item in items {
-        item.write(writer);
-    }
-}
-
 fn write_command(command: &Command, writer: &mut Writer) {
     match command {
         Command::CreateNode { id, kind } => writer.message(command_code::CREATE_NODE, |payload| {
@@ -154,7 +148,7 @@ fn write_command(command: &Command, writer: &mut Writer) {
         } => writer.message(command_code::SET_STYLE, |payload| {
             id.write(payload);
             state.write(payload);
-            write_list(payload, properties);
+            payload.list(properties);
         }),
         Command::ClearStyle {
             id,
@@ -163,7 +157,7 @@ fn write_command(command: &Command, writer: &mut Writer) {
         } => writer.message(command_code::CLEAR_STYLE, |payload| {
             id.write(payload);
             state.write(payload);
-            write_list(payload, properties);
+            payload.list(properties);
         }),
         Command::SetListeners { id, events } => {
             writer.message(command_code::SET_LISTENERS, |payload| {
@@ -209,6 +203,17 @@ fn write_command(command: &Command, writer: &mut Writer) {
                 payload.string(text);
             });
         }
+        Command::SetRows {
+            id,
+            count,
+            height,
+            indexes,
+        } => writer.message(command_code::SET_ROWS, |payload| {
+            id.write(payload);
+            count.write(payload);
+            height.write(payload);
+            payload.list(indexes);
+        }),
         Command::OpenWindow {
             id,
             options,
@@ -434,6 +439,12 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
             node: NodeId::read(reader)?,
             revision: TextRevision::read(reader)?,
             text: reader.string()?,
+        },
+        event_code::ROWS_NEEDED => Event::RowsNeeded {
+            node: NodeId::read(reader)?,
+            first: RowIndex::read(reader)?,
+            count: RowCount::read(reader)?,
+            keep: reader.list(8)?,
         },
         event_code::WINDOW_OPENED => Event::WindowOpened {
             id: WindowId::read(reader)?,

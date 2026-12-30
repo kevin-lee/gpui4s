@@ -75,10 +75,18 @@ pub type OnEvent = unsafe extern "C" fn(batch: *const u8, len: usize);
 /// shim, because the process then ends.
 pub type OnWake = unsafe extern "C" fn();
 
+/// The callback for a request that needs its answer in the frame that GPUI draws now. The shim calls it
+/// on the UI thread, with a batch of events as for [`OnEvent`].
+///
+/// Scala answers with `g4s_apply` before it returns. The callback must not throw an exception into the
+/// shim, because the process then ends.
+pub type OnRequest = unsafe extern "C" fn(request: *const u8, len: usize);
+
 #[derive(Clone, Copy)]
 struct Callbacks {
     on_event: OnEvent,
     on_wake: OnWake,
+    on_request: OnRequest,
 }
 
 /// The wake signal of each running app. An app process has one app. Several apps run only in tests,
@@ -188,7 +196,11 @@ fn new_shim(
     on_app_end: OnAppEnd,
     on_terminate_reply: OnTerminateReply,
 ) -> Result<Rc<Shim>, Status> {
-    let Callbacks { on_event, on_wake } = CALLBACKS.get().ok_or(Status::CallbacksNotSet)?;
+    let Callbacks {
+        on_event,
+        on_wake,
+        on_request,
+    } = CALLBACKS.get().ok_or(Status::CallbacksNotSet)?;
     let shim = Shim::new(
         Rc::new(move |batch: &[u8]| {
             // SAFETY: Scala gave this function pointer to `g4s_set_callbacks` on this thread. It is
@@ -199,6 +211,10 @@ fn new_shim(
         Rc::new(move || {
             // SAFETY: as for `on_event`. The function has no argument.
             unsafe { on_wake() };
+        }),
+        Rc::new(move |request: &[u8]| {
+            // SAFETY: as for `on_event`.
+            unsafe { on_request(request.as_ptr(), request.len()) };
         }),
         on_app_end,
         on_terminate_reply,
@@ -252,11 +268,20 @@ pub extern "C" fn g4s_protocol_version() -> u32 {
 ///
 /// Returns `G4S_ERR_INVALID_ARGUMENT` when a callback is null.
 #[unsafe(no_mangle)]
-pub extern "C" fn g4s_set_callbacks(on_event: Option<OnEvent>, on_wake: Option<OnWake>) -> i32 {
+pub extern "C" fn g4s_set_callbacks(
+    on_event: Option<OnEvent>,
+    on_wake: Option<OnWake>,
+    on_request: Option<OnRequest>,
+) -> i32 {
     guard(|| {
         let on_event = on_event.ok_or(Status::InvalidArgument)?;
         let on_wake = on_wake.ok_or(Status::InvalidArgument)?;
-        CALLBACKS.set(Some(Callbacks { on_event, on_wake }));
+        let on_request = on_request.ok_or(Status::InvalidArgument)?;
+        CALLBACKS.set(Some(Callbacks {
+            on_event,
+            on_wake,
+            on_request,
+        }));
         Ok(())
     })
 }

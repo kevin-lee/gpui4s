@@ -54,6 +54,13 @@ impl Writer {
         self.section(value.as_bytes());
     }
 
+    pub fn list<A: Write>(&mut self, items: &[A]) {
+        self.length(items.len());
+        for item in items {
+            item.write(self);
+        }
+    }
+
     /// Writes the operation code, the length of the payload, and the payload.
     pub fn message(&mut self, code: u16, write_payload: impl FnOnce(&mut Writer)) {
         let mut payload = Writer::default();

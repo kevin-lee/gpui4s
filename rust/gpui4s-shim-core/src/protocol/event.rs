@@ -1,6 +1,7 @@
 use super::command::EventKind;
 use super::number::{
-    ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, TextRevision, WindowId,
+    ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision,
+    WindowId,
 };
 use super::style::coded_enum;
 use super::writer::{Write, Writer};
@@ -201,6 +202,15 @@ pub enum Event {
         revision: TextRevision,
         text: String,
     },
+    /// A virtual list needs these rows for the frame that GPUI draws now. Scala answers with a batch
+    /// before it returns. The front end gives it to Scala with an own callback.
+    RowsNeeded {
+        node: NodeId,
+        first: RowIndex,
+        count: RowCount,
+        /// The other children that must stay, because a person used them.
+        keep: Vec<NodeId>,
+    },
     WindowOpened {
         id: WindowId,
     },
@@ -238,6 +248,7 @@ pub(super) mod code {
     pub const FOCUS: u16 = 0x0009;
     pub const BLUR: u16 = 0x000a;
     pub const TEXT_CHANGED: u16 = 0x000b;
+    pub const ROWS_NEEDED: u16 = 0x000c;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
     pub const START_FAILED: u16 = 0x0030;
@@ -323,6 +334,7 @@ impl Event {
             Event::Focus { node } => Some((*node, EventKind::Focus)),
             Event::Blur { node } => Some((*node, EventKind::Blur)),
             Event::TextChanged { .. }
+            | Event::RowsNeeded { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
             | Event::StartFailed { .. }
@@ -422,6 +434,17 @@ impl Event {
                 node.write(payload);
                 revision.write(payload);
                 payload.string(text);
+            }),
+            Event::RowsNeeded {
+                node,
+                first,
+                count,
+                keep,
+            } => writer.message(code::ROWS_NEEDED, |payload| {
+                node.write(payload);
+                first.write(payload);
+                count.write(payload);
+                payload.list(keep);
             }),
             Event::WindowOpened { id } => {
                 writer.message(code::WINDOW_OPENED, |payload| id.write(payload));

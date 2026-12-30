@@ -156,6 +156,19 @@ fn placeholder(id: u64, text: &str) -> Command {
     }
 }
 
+/// Says that the children of a list with `count` rows of 20 pixels are these rows.
+fn set_rows(id: u64, count: u32, indexes: &[u32]) -> Command {
+    Command::SetRows {
+        id: node(id),
+        count: RowCount::new(count).expect("a valid count"),
+        height: AbsoluteLength::InPixels(Pixels::new(20.0).expect("valid pixels")),
+        indexes: indexes
+            .iter()
+            .map(|index| RowIndex::new(*index).expect("a valid index"))
+            .collect(),
+    }
+}
+
 fn image_style(id: u64, object_fit: ObjectFit) -> Command {
     Command::SetImageStyle {
         id: node(id),
@@ -193,7 +206,8 @@ fn title(window: u64, title: &str) -> Command {
 
 /// 1 is a `Div` with the children 2 (`Div`) and 3 (`Text`). 2 has the child 4 (`Div`). 5 (`Div`)
 /// has no parent. The window 1 shows 1. 6 (`Img`) and 7 (`Svg`) have no parent and no image. The image
-/// 1 is a PNG, and the image 2 is an SVG. 8 (`TextField`) has no parent and no text. `ReferenceTreeSpec` has the same tree.
+/// 1 is a PNG, and the image 2 is an SVG. 8 (`TextField`) has no parent and no text.
+/// 9 (`VirtualList`) has no parent and no rows. `ReferenceTreeSpec` has the same tree.
 fn setup() -> Vec<Command> {
     vec![
         create(1, NodeKind::Div),
@@ -204,6 +218,7 @@ fn setup() -> Vec<Command> {
         create(6, NodeKind::Img),
         create(7, NodeKind::Svg),
         create(8, NodeKind::TextField),
+        create(9, NodeKind::VirtualList),
         add_image(1, bytes(ImageFormat::Png, &[1, 2])),
         add_image(2, bytes(ImageFormat::Svg, b"<svg/>")),
         insert(1, 0, 2),
@@ -343,6 +358,13 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         ),
         (placeholder(99, "a"), unknown_node),
         (placeholder(6, "a"), wrong(6, NodeKind::TextField)),
+        (set_rows(99, 1, &[]), unknown_node),
+        (set_rows(1, 1, &[]), wrong(1, NodeKind::VirtualList)),
+        (set_rows(3, 1, &[]), wrong(3, NodeKind::VirtualList)),
+        (set_rows(9, 1, &[0]), TreeError::WrongRows { id: node(9) }),
+        (text(9, "a"), wrong(9, NodeKind::Text)),
+        (show(9, 1), wrong(9, NodeKind::Img)),
+        (placeholder(9, "a"), wrong(9, NodeKind::TextField)),
     ]
 }
 
@@ -373,6 +395,9 @@ fn commands_to_undo() -> Vec<Command> {
         remove_image(1),
         field_text(8, 3, TextUpdate::Replace, "changed"),
         placeholder(8, "changed"),
+        create(51, NodeKind::Text),
+        insert(9, 0, 51),
+        set_rows(9, 5, &[4]),
         Command::WriteClipboard {
             text: "copied".to_owned(),
         },
@@ -494,6 +519,10 @@ fn a_node_knows_the_nodes_around_it_and_its_window() {
     let tree = tree_after(vec![]);
     let around: Vec<NodeId> = tree.ancestors(node(4)).collect();
     assert_eq!(around, [node(2), node(1)]);
+    assert_eq!(tree.child_with(node(1), node(4)), Some(node(2)));
+    assert_eq!(tree.child_with(node(1), node(2)), Some(node(2)));
+    assert_eq!(tree.child_with(node(1), node(1)), None);
+    assert_eq!(tree.child_with(node(2), node(3)), None);
     assert_eq!(tree.window_of(node(4)), Some(WindowId(1)));
     assert_eq!(tree.window_of(node(1)), Some(WindowId(1)));
     assert_eq!(tree.window_of(node(5)), None);
@@ -534,17 +563,17 @@ fn an_img_always_has_an_id_because_gpui_keeps_its_place_in_an_animation() {
 #[test]
 fn many_nodes_show_one_image_and_a_removed_image_is_a_task() {
     let mut tree = tree_after(vec![
-        create(9, NodeKind::Img),
+        create(12, NodeKind::Img),
         show(6, 1),
         show(7, 2),
-        show(9, 1),
+        show(12, 1),
     ]);
     let image_of = |tree: &RetainedTree, id| match tree.node(node(id)) {
         Some(Node::Img(img)) => img.image,
         Some(Node::Svg(svg)) => svg.image,
         other => panic!("not an image: {other:?}"),
     };
-    assert_eq!(image_of(&tree, 6), image_of(&tree, 9));
+    assert_eq!(image_of(&tree, 6), image_of(&tree, 12));
     assert_eq!(image_of(&tree, 7), Some(ImageId(2)));
 
     let png = bytes(ImageFormat::Png, &[1, 2]);
@@ -604,6 +633,61 @@ fn a_batch_says_what_it_did_with_the_text_fields_and_the_clipboard() {
 }
 
 #[test]
+fn the_rows_of_a_list_need_one_index_for_each_child_in_order() {
+    let rows = |tree: &RetainedTree| match tree.node(node(9)) {
+        Some(Node::VirtualList(list)) => list
+            .rows
+            .indexes
+            .iter()
+            .map(|index| index.value())
+            .collect::<Vec<_>>(),
+        other => panic!("not a list: {other:?}"),
+    };
+    let setup = vec![
+        create(10, NodeKind::Div),
+        create(11, NodeKind::Div),
+        insert(9, 0, 10),
+        insert(9, 1, 11),
+        set_rows(9, 100, &[3, 99]),
+    ];
+    let mut tree = tree_after(setup);
+    assert_eq!(rows(&tree), [3, 99]);
+
+    for wrong in [&[3][..], &[3, 3], &[4, 3], &[3, 100], &[1, 2, 3]] {
+        assert_eq!(
+            tree.apply_all(vec![set_rows(9, 100, wrong)]),
+            Err(TreeError::WrongRows { id: node(9) }),
+            "{wrong:?}"
+        );
+        assert_eq!(rows(&tree), [3, 99]);
+    }
+
+    // After a change of the children, the indexes do not fit any more.
+    for change in [move_child(9, 0, 1), remove_child(9, 10), insert(9, 0, 10)] {
+        let changes = tree.apply_all(vec![change]).expect("the change is valid");
+        assert!(changes.redraw);
+        assert!(rows(&tree).is_empty());
+        let size = children(&tree, 9).len() as u32;
+        let all: Vec<u32> = (0..size).collect();
+        assert_eq!(
+            tree.apply_all(vec![set_rows(9, 100, &all)])
+                .map(|all| all.redraw),
+            Ok(true)
+        );
+        assert_eq!(rows(&tree), all);
+    }
+}
+
+#[test]
+fn a_list_always_scrolls_up_and_down_and_has_an_id() {
+    let tree = tree_after(vec![]);
+    let list = tree.node(node(9)).and_then(Node::frame);
+    let list = list.expect("the list has a frame");
+    assert!(list.has_state);
+    assert_eq!(list.scroll_axes(), ScrollAxes { x: false, y: true });
+}
+
+#[test]
 fn a_node_listens_only_to_its_events() {
     let tree = tree_after(vec![listen(2, &[EventKind::MouseMove])]);
     assert!(tree.listens(node(2), EventKind::MouseMove));
@@ -657,7 +741,7 @@ fn remove_child_keeps_the_node_and_remove_node_removes_all_below_it() {
     let tree = tree_after(vec![remove_child(1, 2), remove(2)]);
     assert_eq!(tree.node(node(2)), None);
     assert_eq!(tree.node(node(4)), None);
-    assert_eq!(tree.nodes.len(), 6);
+    assert_eq!(tree.nodes.len(), 7);
     assert_eq!(tree.parents.len(), 1);
 }
 
@@ -783,6 +867,8 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
             request: RequestId(1)
         }),
         image().prop_map(remove_image),
+        (id(), 0_u32..5, vec(0_u32..5, 0..4))
+            .prop_map(|(id, count, indexes)| set_rows(id, count, &indexes)),
         id().prop_map(remove),
         (id(), at(), id()).prop_map(|(parent, at, child)| insert(parent, at, child)),
         (id(), at(), at()).prop_map(|(parent, from, to)| move_child(parent, from, to)),
@@ -820,12 +906,10 @@ proptest! {
 
         let mut below = 0;
         for (id, node) in &tree.nodes {
-            if let Node::Div(div) = node {
-                for child in &div.children {
-                    prop_assert_eq!(tree.parents.get(child), Some(id));
-                    prop_assert!(tree.nodes.contains_key(child));
-                    below += 1;
-                }
+            for child in node.children() {
+                prop_assert_eq!(tree.parents.get(child), Some(id));
+                prop_assert!(tree.nodes.contains_key(child));
+                below += 1;
             }
         }
         prop_assert_eq!(below, tree.parents.len());
@@ -1051,6 +1135,35 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 ],
                 vec![remove_child(1, 8), remove(8)],
                 vec![field_text(8, 1, TextUpdate::Correct, "gone")],
+            ]),
+        ),
+        (
+            "virtual-lists",
+            encoded(vec![
+                vec![
+                    insert(1, 0, 9),
+                    style(9, vec![StyleProperty::Background(color(1))]),
+                    listen(9, &[EventKind::Scroll]),
+                    focusability(9, Focusability::TabStop { index: 0 }),
+                    set_rows(9, 100_000, &[]),
+                ],
+                vec![
+                    create(10, NodeKind::Text),
+                    text(10, "row 0"),
+                    insert(9, 0, 10),
+                    create(11, NodeKind::Div),
+                    insert(9, 1, 11),
+                    set_rows(9, 100_000, &[0, 99_999]),
+                ],
+                // The children have no index until the next `SetRows`.
+                vec![move_child(9, 0, 1)],
+                vec![set_rows(9, 3, &[1, 2])],
+                vec![set_rows(9, 3, &[2, 1])],
+                vec![set_rows(9, 2, &[1, 2])],
+                vec![set_rows(9, 3, &[1])],
+                vec![insert(4, 0, 1)],
+                vec![remove_child(9, 10), remove(10)],
+                vec![remove_child(1, 9), remove(9)],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

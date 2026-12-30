@@ -25,7 +25,7 @@ object TreeComparisonSpec extends Properties {
   /** Compares the result and the tree after each batch. Each batch starts from the tree of the batch before. */
   private def compare(batches: List[Array[Byte]]): Result = {
     val backend = HeadlessBackend.create()
-    val started = backend.start(CommandCodec.encode(List.empty), Backend.Callbacks(_ => (), () => ()))
+    val started = backend.start(CommandCodec.encode(List.empty), Backend.Callbacks(_ => (), () => (), _ => ()))
     try {
       val (_, results) = batches.foldLeft((ReferenceTree.empty, List(started ==== Right(())))) {
         case ((tree, results), batch) =>
@@ -51,7 +51,9 @@ object TreeComparisonSpec extends Properties {
 
   private val nodes: List[Command] =
     Command.CreateNode(NodeId(5L), NodeKind.Text) :: Command.CreateNode(NodeId(6L), NodeKind.TextField) ::
-      List(1L, 2L, 3L, 4L).map(id => Command.CreateNode(NodeId(id), NodeKind.Div))
+      Command.CreateNode(NodeId(4L), NodeKind.VirtualList) :: List(1L, 2L, 3L).map(id =>
+        Command.CreateNode(NodeId(id), NodeKind.Div)
+      )
 
   /** The first batch makes nodes. Without it, most commands of the next batches are for a node that does not exist. */
   def testBatches: Property =

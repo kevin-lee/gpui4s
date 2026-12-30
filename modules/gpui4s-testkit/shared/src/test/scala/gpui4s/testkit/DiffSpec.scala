@@ -63,7 +63,27 @@ object DiffSpec extends Properties {
   ) {
     def update(element: Element[Int]): Both = {
       val rendering = RenderedTree.update(rendered, element)
-      Both(rendering.tree, reference.flatMap(_.applyAll(rendering.commands)), rendering.commands, rendering.errors)
+      Both(rendering.tree, reference.flatMap(_.applyAll(rendering.commands)), rendering.commands, rendering.errors).fill
+    }
+
+    /** Gives each virtual list all its rows, as a backend with a large window does. A row can have a list too. */
+    @tailrec
+    def fill: Both = {
+      val short = rendered.lists.entries.collectFirst {
+        case (id, entry) if entry.rows.length =!= entry.source.count => (id, entry.source.count)
+      }
+      short.flatMap {
+        case (id, count) => RenderedTree.showRows(rendered, id, Lists.RowRange(0, count), Set.empty)
+      } match {
+        case Some(rendering) =>
+          Both(
+            rendering.tree,
+            reference.flatMap(_.applyAll(rendering.commands)),
+            commands ::: rendering.commands,
+            errors ::: rendering.errors,
+          ).fill
+        case None => this
+      }
     }
 
     /** The IDs of the nodes, from the root down and from the first child to the last. */
@@ -75,6 +95,7 @@ object DiffSpec extends Properties {
         case id :: rest =>
           nodes.get(id) match {
             case Some(ReferenceNode.Div(_, _, _, children)) => go(children.toList ::: rest, id :: done)
+            case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => go(children.toList ::: rest, id :: done)
             case Some(
                    ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
                    ReferenceNode.TextField(_, _, _, _, _)
@@ -87,6 +108,7 @@ object DiffSpec extends Properties {
 
     def childIds(id: NodeId): List[NodeId] = reference.toOption.flatMap(_.nodes.get(id)) match {
       case Some(ReferenceNode.Div(_, _, _, children)) => children.toList
+      case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => children.toList
       case Some(
              ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
              ReferenceNode.TextField(_, _, _, _, _)
@@ -113,7 +135,7 @@ object DiffSpec extends Properties {
 
   private def both(element: Element[Int]): Both = {
     val rendering = RenderedTree.create(element)
-    Both(rendering.tree, ReferenceTree.empty.applyAll(rendering.commands), rendering.commands, rendering.errors)
+    Both(rendering.tree, ReferenceTree.empty.applyAll(rendering.commands), rendering.commands, rendering.errors).fill
   }
 
   /** What each event on each node of the element must send, in the order of [[Both.ids]]. */
@@ -138,6 +160,12 @@ object DiffSpec extends Properties {
         go(rest, CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg))).some :: done)
       case Waiting.Of(Element.TextField(_, handlers, _, _, _), toMsg) :: rest =>
         go(rest, CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg))).some :: done)
+      case Waiting.Of(Element.VirtualList(_, handlers, _, _, rows), toMsg) :: rest =>
+        val results = CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg)))
+        go(
+          (0 until rows.count).toList.map(index => Waiting.Of(rows.elementAt(index), toMsg)) ::: rest,
+          results.some :: done,
+        )
       case Waiting.Of(Element.Div(_, handlers, _, children), toMsg) :: rest =>
         val results = CoreGens.NodeEvents.simple.resultsOf(handlers).map(_.map(_.map(toMsg)))
         go(children.map(Waiting.Of(_, toMsg)) ::: rest, results.some :: done)

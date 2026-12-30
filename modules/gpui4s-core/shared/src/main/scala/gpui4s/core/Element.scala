@@ -5,7 +5,8 @@ import cats.syntax.all.*
 
 /** A description of a part of the User Interface (UI). It is immutable data.
   *
-  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]], [[textField]] and [[memo]].
+  * Build it with [[div]], [[text]], [[button]], [[img]], [[svg]], [[textField]], [[virtualList]] and
+  * [[memo]].
   *
   * A deep tree can overflow the stack in `==`, `hashCode` and `toString`, because Scala makes them recursive.
   * No code of gpui4s calls them for an element. There is no `Eq` for it, because functions cannot be compared.
@@ -50,6 +51,15 @@ enum Element[+Msg] {
     focusOptions: FocusOptions,
     content: String,
     placeholderText: String,
+  ) extends Element[Msg], HasStyle
+
+  /** A container that scrolls and has only the rows near its view. */
+  case VirtualList[+Msg](
+    styles: StateStyles,
+    handlers: Handlers[Msg],
+    focusOptions: FocusOptions,
+    rowHeight: AbsoluteLength,
+    rows: VirtualRows[Msg],
   ) extends Element[Msg], HasStyle
 
   /** The result of `map`. The runtime applies `f` when it reads a handler, so `map` does not visit the children. */
@@ -325,6 +335,41 @@ def svg(data: ImageBytes): Element.Svg[Nothing] =
   */
 def textField(content: String): Element.TextField[Nothing] =
   new Element.TextField(StateStyles.empty, Handlers.none, FocusOptions.none.tabStop(0), content, "")
+
+/** A list that scrolls, for many rows. The app gives all items, and the runtime calls `row` only for the ones near the
+  * view:
+  * {{{
+  * virtualList(model.people, 32.px)(_.id)(personRow).h(400.px)
+  * }}}
+  *
+  * The list needs a limit for its height, for example `h`, or `flexGrow` in a column with a limit. Without one, it is as
+  * high as all rows, and then all rows are near the view.
+  *
+  * All rows have the height `rowHeight`. A row that is higher is cut off, and a height below 1 pixel counts as 1 pixel.
+  * Each row has the full width. `size(Fraction(1f))` makes an element fill its row.
+  *
+  * `key` names each row, as the method `key` of an element does. So a row keeps its nodes when it moves in the list.
+  *
+  * A row that leaves the view loses its nodes, and with them for example the scroll offset of an element in it. When it
+  * comes back, `row` makes it again from the item. A row stays while it has the focus, and after a person used a text field
+  * in it, until the app removes its item. So the text field keeps its cursor and undo, and a person can type while the row
+  * is outside the view. `Cmd.focus` finds only an element of a row that is near the view, or that stays.
+  *
+  * `row` runs while the window draws, so a slow one makes the scroll slow. `items` needs a fast access by index, as a
+  * `Vector` has.
+  */
+@SuppressWarnings(Array("org.wartremover.warts.SeqApply")) // The runtime uses only the indexes of the items.
+def virtualList[A, H, K, Msg](items: IndexedSeq[A], rowHeight: H)(key: A => K)(row: A => Element[Msg])(
+  using toAbsoluteLength: ToAbsoluteLength[H],
+  toKey: ToKey[K],
+): Element.VirtualList[Msg] =
+  new Element.VirtualList(
+    StateStyles.empty,
+    Handlers.none,
+    FocusOptions.none,
+    rowHeight.toAbsoluteLength,
+    VirtualRows(items.length, index => toKey.toKey(key(items(index))), index => row(items(index))),
+  )
 
 def text(content: String): Element[Nothing] = Element.Text(content)
 

@@ -35,7 +35,7 @@ pub use event::{
 pub use image::{ImageColors, ImageFormat, ImageSource, ImageStyle, ObjectFit};
 pub use number::{
     ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, NodeId, Opacity, Pixels, Rems,
-    RequestId, TextRevision, WindowId,
+    RequestId, RowCount, RowIndex, TextRevision, WindowId,
 };
 pub use style::{
     AbsoluteLength, AlignContent, AlignItems, Color, CursorStyle, DefiniteLength, Display,

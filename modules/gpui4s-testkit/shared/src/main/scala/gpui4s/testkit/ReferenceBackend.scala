@@ -140,6 +140,31 @@ final class ReferenceBackend private (
     send(requests.clipboard.requests.map(Event.ClipboardRead(_, result)))
   }
 
+  /** Asks for the rows of a virtual list, as the shim does while it draws. The runtime answers before this function
+    * returns.
+    *
+    * @param used the nodes of the rows that a person used, which are children of the list
+    */
+  def needRows(list: NodeId, first: Int, count: Int, used: List[NodeId]): Unit = {
+    val request = Event.RowsNeeded(list, RowIndex.unsafeFrom(first), RowCount.unsafeFrom(count), used)
+    state.get.callbacks.foreach(_.onRequest(EventCodec.encode(List(request))))
+  }
+
+  /** The virtual lists of the tree. */
+  def lists: List[NodeId] = tree
+    .nodes
+    .collect { case (id, ReferenceNode.VirtualList(_, _, _, _, _)) => id }
+    .toList
+    .sortBy(_.value)
+
+  /** The rows of a virtual list that the tree has: the index and the node of each one. */
+  def rows(list: NodeId): List[(Int, NodeId)] = tree.nodes.get(list).toList.flatMap {
+    case ReferenceNode.VirtualList(_, _, _, children, rows) => rows.indexes.map(_.value).zip(children)
+    case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
+         ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+      List.empty
+  }
+
   /** Sends events to the runtime as bytes. The runtime handles them before this function returns.
     * It does nothing before the start.
     */

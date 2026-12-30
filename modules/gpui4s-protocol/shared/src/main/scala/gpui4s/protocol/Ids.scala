@@ -36,3 +36,15 @@ type ChildIndex = ChildIndex.Type
 object ChildIndex extends InlinedNumericMin[Int], CatsEqShow[Int] {
   override inline def minValue: Int = 0
 }
+
+/** The place of a row in a virtual list. The first row has 0. */
+type RowIndex = RowIndex.Type
+object RowIndex extends InlinedNumericMin[Int], CatsEqShow[Int] {
+  override inline def minValue: Int = 0
+}
+
+/** A number of rows of a virtual list. */
+type RowCount = RowCount.Type
+object RowCount extends InlinedNumericMin[Int], CatsEqShow[Int] {
+  override inline def minValue: Int = 0
+}

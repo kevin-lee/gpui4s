@@ -45,6 +45,8 @@ pub enum NumberKind {
     Lines,
     ChildIndex,
     ClickCount,
+    RowIndex,
+    RowCount,
 }
 
 /// Why a decoder could not read a batch. A `position` is the number of bytes before the wrong

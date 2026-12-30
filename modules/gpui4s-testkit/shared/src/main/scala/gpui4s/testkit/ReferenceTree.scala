@@ -3,7 +3,16 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{CloseQuestion, Focusability, ImageFormat, ImageSource, ImageStyle, Pixels, WindowOptions}
+import gpui4s.core.{
+  AbsoluteLength,
+  CloseQuestion,
+  Focusability,
+  ImageFormat,
+  ImageSource,
+  ImageStyle,
+  Pixels,
+  WindowOptions
+}
 import gpui4s.protocol.*
 
 import scala.annotation.tailrec
@@ -44,6 +53,11 @@ enum ReferenceError derives Eq, Show {
 
   /** A node of the kind `Svg` needs the bytes of an SVG image. */
   case NotSvg(id: ImageId)
+
+  /** `SetRows` needs no index, or one for each child. Each one must be larger than the one before it and smaller than
+    * the number of rows.
+    */
+  case WrongRows(id: NodeId)
 }
 object ReferenceError {
 
@@ -72,6 +86,8 @@ object ReferenceError {
       case ReferenceError.UnknownImage(id) => s"The image ${id.value.show} does not exist"
       case ReferenceError.DuplicateImage(id) => s"The image ${id.value.show} exists already"
       case ReferenceError.NotSvg(id) => s"The image ${id.value.show} does not have the bytes of an SVG"
+      case ReferenceError.WrongRows(id) =>
+        s"The indexes of the rows are not valid for the children of the node ${id.value.show}"
     }
   }
 }
@@ -113,6 +129,24 @@ enum ReferenceNode {
     text: FieldText,
     placeholder: String,
   )
+
+  case VirtualList(
+    styles: Map[StyleState, Map[StylePropertyName, StyleProperty]],
+    listeners: Set[EventKind],
+    focusability: Focusability,
+    children: Vector[NodeId],
+    rows: ReferenceRows,
+  )
+}
+
+/** Which rows of a virtual list its children are.
+  *
+  * @param count   the number of rows of the whole list
+  * @param indexes one index for each child. It is empty when the children changed after the last `SetRows`
+  */
+final case class ReferenceRows(count: RowCount, height: AbsoluteLength, indexes: List[RowIndex]) derives Eq, Show
+object ReferenceRows {
+  val empty: ReferenceRows = ReferenceRows(RowCount(0), AbsoluteLength.InPixels(Pixels(0f)), List.empty)
 }
 
 /** The text of a `SetFieldText`. */
@@ -157,6 +191,8 @@ object ReferenceTree {
     focusability: Focusability,
   )
 
+  final private case class Container(children: Vector[NodeId], withChildren: Vector[NodeId] => ReferenceNode)
+
   extension (tree: ReferenceTree) {
 
     /** Decodes a batch and applies it. An unknown message is an error here, because the batch comes from the same
@@ -181,6 +217,9 @@ object ReferenceTree {
           case NodeKind.Svg => ReferenceNode.Svg(Map.empty, Set.empty, Focusability.NotFocusable, none[ImageId])
           case NodeKind.TextField =>
             ReferenceNode.TextField(Map.empty, Set.empty, Focusability.NotFocusable, FieldText.empty, "")
+          case NodeKind.VirtualList =>
+            ReferenceNode
+              .VirtualList(Map.empty, Set.empty, Focusability.NotFocusable, Vector.empty, ReferenceRows.empty)
         }
         Either.cond(!tree.nodes.contains(id), tree.put(id, node), ReferenceError.DuplicateNode(id))
 
@@ -192,7 +231,7 @@ object ReferenceTree {
 
       case Command.InsertChild(parent, index, child) =>
         for {
-          target <- tree.divNode(parent)
+          target <- tree.containerNode(parent)
           _      <- tree.node(child)
           _      <- Either.cond(!tree.isInside(child, parent), (), ReferenceError.Cycle(parent, child))
           _      <- tree.free(child)
@@ -203,7 +242,7 @@ object ReferenceTree {
 
       case Command.MoveChild(parent, from, to) =>
         for {
-          target <- tree.divNode(parent)
+          target <- tree.containerNode(parent)
           _      <- checkIndex(parent, from, target.children.length, target.children.length)
           _      <- checkIndex(parent, to, target.children.length, target.children.length)
         } yield {
@@ -214,7 +253,7 @@ object ReferenceTree {
 
       case Command.RemoveChild(parent, child) =>
         for {
-          target <- tree.divNode(parent)
+          target <- tree.containerNode(parent)
           _      <- tree.node(child)
           _      <- Either.cond(target.children.contains(child), (), ReferenceError.NotAChild(parent, child))
         } yield tree
@@ -225,7 +264,7 @@ object ReferenceTree {
         tree.node(id).flatMap {
           case ReferenceNode.Text(_) => tree.put(id, ReferenceNode.Text(text)).asRight
           case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
-               ReferenceNode.TextField(_, _, _, _, _) =>
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Text).asLeft
         }
 
@@ -258,7 +297,8 @@ object ReferenceTree {
                 tree.put(id, ReferenceNode.Svg(styles, listeners, focusability, image.some)).asRight
               case ImageSource.Bytes(_, _) | ImageSource.Uri(_) => ReferenceError.NotSvg(image).asLeft
             }
-          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.TextField(_, _, _, _, _) =>
+          case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.TextField(_, _, _, _, _) |
+               ReferenceNode.VirtualList(_, _, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Img).asLeft
         }
 
@@ -267,7 +307,7 @@ object ReferenceTree {
           case ReferenceNode.Img(styles, listeners, focusability, image, _) =>
             tree.put(id, ReferenceNode.Img(styles, listeners, focusability, image, style)).asRight
           case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Svg(_, _, _, _) |
-               ReferenceNode.TextField(_, _, _, _, _) =>
+               ReferenceNode.TextField(_, _, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
             ReferenceError.WrongKind(id, NodeKind.Img).asLeft
         }
 
@@ -278,6 +318,18 @@ object ReferenceTree {
 
       case Command.SetPlaceholder(id, text) =>
         tree.fieldNode(id).map(field => tree.put(id, field.copy(placeholder = text)))
+
+      case Command.SetRows(id, count, height, indexes) =>
+        tree.listNode(id).flatMap { list =>
+          val fits     = indexes.isEmpty || indexes.length === list.children.length
+          val ascends  = indexes.zip(indexes.drop(1)).forall { case (a, b) => a.value < b.value }
+          val isInList = indexes.lastOption.forall(_.value < count.value)
+          Either.cond(
+            fits && ascends && isInList,
+            tree.put(id, list.copy(rows = ReferenceRows(count, height, indexes))),
+            ReferenceError.WrongRows(id),
+          )
+        }
 
       // The clipboard is not a part of the tree.
       case Command.WriteClipboard(_) | Command.ReadClipboard(_) => tree.asRight
@@ -325,6 +377,8 @@ object ReferenceTree {
         case (id, ReferenceNode.Text(text)) => List(Command.CreateNode(id, NodeKind.Text), Command.SetText(id, text))
         case (id, ReferenceNode.Div(styles, listeners, focusability, _)) =>
           Command.CreateNode(id, NodeKind.Div) :: Frame(styles, listeners, focusability).commandsOf(id)
+        case (id, ReferenceNode.VirtualList(styles, listeners, focusability, _, _)) =>
+          Command.CreateNode(id, NodeKind.VirtualList) :: Frame(styles, listeners, focusability).commandsOf(id)
         case (id, ReferenceNode.Img(styles, listeners, focusability, image, imageStyle)) =>
           val style = if (imageStyle === ImageStyle.default) List.empty else List(Command.SetImageStyle(id, imageStyle))
           Command.CreateNode(id, NodeKind.Img) ::
@@ -345,6 +399,10 @@ object ReferenceTree {
             case (child, index) => Command.InsertChild(parent, ChildIndex.unsafeFrom(index), child)
           }
       }
+      val rows     = nodes.collect {
+        case (id, ReferenceNode.VirtualList(_, _, _, _, ReferenceRows(count, height, indexes))) =>
+          Command.SetRows(id, count, height, indexes)
+      }
       val windows  = tree.windows.toList.sortBy { case (id, _) => id.value }.map {
         case (id, ReferenceWindow(title, width, height, root)) =>
           Command.OpenWindow(id, WindowOptions(title, width, height), root)
@@ -354,7 +412,7 @@ object ReferenceTree {
         case AppState.Open => List.empty
         case AppState.Quit => List(Command.Quit)
       }
-      images ::: content ::: children ::: windows ::: question ::: quit
+      images ::: content ::: children ::: rows ::: windows ::: question ::: quit
     }
 
     private def put(id: NodeId, node: ReferenceNode): ReferenceTree = tree.copy(nodes = tree.nodes.updated(id, node))
@@ -362,17 +420,29 @@ object ReferenceTree {
     private def node(id: NodeId): Applied[ReferenceNode] =
       tree.nodes.get(id).toRight(ReferenceError.UnknownNode(id))
 
-    private def divNode(id: NodeId): Applied[ReferenceNode.Div] = tree.node(id).flatMap {
-      case div @ ReferenceNode.Div(_, _, _, _) => div.asRight
+    /** A node that can have children. */
+    private def containerNode(id: NodeId): Applied[Container] = tree.node(id).flatMap {
+      case div @ ReferenceNode.Div(_, _, _, children) =>
+        Container(children, next => ReferenceNode.Div(div.styles, div.listeners, div.focusability, next)).asRight
+      case list @ ReferenceNode.VirtualList(_, _, _, children, _) =>
+        // The rows have no index after a change of the children.
+        Container(children, next => list.copy(children = next, rows = list.rows.copy(indexes = List.empty))).asRight
       case ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
            ReferenceNode.TextField(_, _, _, _, _) =>
         ReferenceError.WrongKind(id, NodeKind.Div).asLeft
     }
 
+    private def listNode(id: NodeId): Applied[ReferenceNode.VirtualList] = tree.node(id).flatMap {
+      case list @ ReferenceNode.VirtualList(_, _, _, _, _) => list.asRight
+      case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
+           ReferenceNode.Svg(_, _, _, _) | ReferenceNode.TextField(_, _, _, _, _) =>
+        ReferenceError.WrongKind(id, NodeKind.VirtualList).asLeft
+    }
+
     private def fieldNode(id: NodeId): Applied[ReferenceNode.TextField] = tree.node(id).flatMap {
       case field @ ReferenceNode.TextField(_, _, _, _, _) => field.asRight
       case ReferenceNode.Div(_, _, _, _) | ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) |
-           ReferenceNode.Svg(_, _, _, _) =>
+           ReferenceNode.Svg(_, _, _, _) | ReferenceNode.VirtualList(_, _, _, _, _) =>
         ReferenceError.WrongKind(id, NodeKind.TextField).asLeft
     }
 
@@ -381,6 +451,8 @@ object ReferenceTree {
       case ReferenceNode.Img(styles, listeners, focusability, _, _) => Frame(styles, listeners, focusability).asRight
       case ReferenceNode.Svg(styles, listeners, focusability, _) => Frame(styles, listeners, focusability).asRight
       case ReferenceNode.TextField(styles, listeners, focusability, _, _) =>
+        Frame(styles, listeners, focusability).asRight
+      case ReferenceNode.VirtualList(styles, listeners, focusability, _, _) =>
         Frame(styles, listeners, focusability).asRight
       case ReferenceNode.Text(_) => ReferenceError.WrongKind(id, NodeKind.Div).asLeft
     }
@@ -400,6 +472,8 @@ object ReferenceTree {
             ReferenceNode.Svg(frame.styles, frame.listeners, frame.focusability, image)
           case ReferenceNode.TextField(_, _, _, text, placeholder) =>
             ReferenceNode.TextField(frame.styles, frame.listeners, frame.focusability, text, placeholder)
+          case ReferenceNode.VirtualList(_, _, _, children, rows) =>
+            ReferenceNode.VirtualList(frame.styles, frame.listeners, frame.focusability, children, rows)
           case ReferenceNode.Text(_) => node
         },
       )
@@ -435,6 +509,7 @@ object ReferenceTree {
 
     private def childrenOf(id: NodeId): Vector[NodeId] = tree.nodes.get(id) match {
       case Some(ReferenceNode.Div(_, _, _, children)) => children
+      case Some(ReferenceNode.VirtualList(_, _, _, children, _)) => children
       case Some(
              ReferenceNode.Text(_) | ReferenceNode.Img(_, _, _, _, _) | ReferenceNode.Svg(_, _, _, _) |
              ReferenceNode.TextField(_, _, _, _, _)
@@ -448,11 +523,6 @@ object ReferenceTree {
       case Nil => found
       case id :: rest => tree.descendants(tree.childrenOf(id).toList ::: rest, id :: found)
     }
-  }
-
-  extension (div: ReferenceNode.Div) {
-    private def withChildren(children: Vector[NodeId]): ReferenceNode =
-      ReferenceNode.Div(div.styles, div.listeners, div.focusability, children)
   }
 
   extension (frame: Frame) {

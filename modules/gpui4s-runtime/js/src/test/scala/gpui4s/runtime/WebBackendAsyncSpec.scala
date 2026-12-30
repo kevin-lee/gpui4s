@@ -23,7 +23,7 @@ class WebBackendAsyncSpec extends munit.FunSuite {
 
   private def started(onWake: () => Unit): WebBackend = {
     val backend = new WebBackend(new FakeShim(0))
-    assertEquals(backend.start(Array[Byte](1), Backend.Callbacks(_ => (), onWake)), Right(()))
+    assertEquals(backend.start(Array[Byte](1), Backend.Callbacks(_ => (), onWake, _ => ())), Right(()))
     backend
   }
 
@@ -59,7 +59,8 @@ class WebBackendAsyncSpec extends munit.FunSuite {
     val calls   = new AtomicInteger(0)
     val backend = new WebBackend(new FakeShim(0))
     backend.wake()
-    val _       = backend.start(Array[Byte](1), Backend.Callbacks(_ => (), () => { val _ = calls.incrementAndGet() }))
+    val _       =
+      backend.start(Array[Byte](1), Backend.Callbacks(_ => (), () => { val _ = calls.incrementAndGet() }, _ => ()))
     nextTask.flatMap { _ =>
       assertEquals(calls.get, 0)
       backend.wake()
@@ -70,7 +71,8 @@ class WebBackendAsyncSpec extends munit.FunSuite {
   test("a start with an error gets no wake") {
     val calls   = new AtomicInteger(0)
     val backend = new WebBackend(new FakeShim(6))
-    val _       = backend.start(Array[Byte](1), Backend.Callbacks(_ => (), () => { val _ = calls.incrementAndGet() }))
+    val _       =
+      backend.start(Array[Byte](1), Backend.Callbacks(_ => (), () => { val _ = calls.incrementAndGet() }, _ => ()))
     backend.wake()
     nextTask.map(_ => assertEquals(calls.get, 0))
   }

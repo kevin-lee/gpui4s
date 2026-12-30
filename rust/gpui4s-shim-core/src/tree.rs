@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use crate::protocol::{
-    ChildIndex, CloseQuestion, Command, EventKind, Focusability, ImageFormat, ImageId, ImageSource,
-    ImageStyle, Listeners, NodeId, NodeKind, Overflow, ProtocolError, RequestId, StyleProperty,
-    StyleState, TextRevision, TextUpdate, WindowId, WindowOptions, decode_commands,
+    AbsoluteLength, ChildIndex, CloseQuestion, Command, EventKind, Focusability, ImageFormat,
+    ImageId, ImageSource, ImageStyle, Listeners, NodeId, NodeKind, Overflow, Pixels, ProtocolError,
+    RequestId, RowCount, RowIndex, StyleProperty, StyleState, TextRevision, TextUpdate, WindowId,
+    WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -70,6 +71,11 @@ pub enum TreeError {
     /// A node of the kind `Svg` needs the bytes of an SVG image.
     NotSvg {
         id: ImageId,
+    },
+    /// `SetRows` needs no index, or one for each child. Each one must be larger than the one before it
+    /// and smaller than the number of rows.
+    WrongRows {
+        id: NodeId,
     },
 }
 
@@ -148,6 +154,11 @@ impl fmt::Display for TreeError {
                 "The image {} does not have the bytes of an SVG",
                 signed(id.0)
             ),
+            TreeError::WrongRows { id } => write!(
+                formatter,
+                "The indexes of the rows are not valid for the children of the node {}",
+                signed(id.0)
+            ),
         }
     }
 }
@@ -213,12 +224,7 @@ impl StateStyles {
         }
     }
 
-    /// A person can scroll the content.
-    pub fn scrolls(&self) -> bool {
-        self.scroll_axes() != ScrollAxes::default()
-    }
-
-    pub fn scroll_axes(&self) -> ScrollAxes {
+    fn scroll_axes(&self) -> ScrollAxes {
         self.base
             .values()
             .fold(ScrollAxes::default(), |axes, property| match property {
@@ -248,9 +254,24 @@ pub struct Frame {
     /// GPUI keeps state for the node, or did so before: a press, the mouse over it, a scroll offset,
     /// or the focus. It stays `true`, so the state is still there when the node needs it again.
     pub has_state: bool,
+    /// The node scrolls up and down with every style. Only a virtual list does.
+    pub always_scrolls: bool,
 }
 
 impl Frame {
+    /// A person can scroll the content.
+    pub fn scrolls(&self) -> bool {
+        self.scroll_axes() != ScrollAxes::default()
+    }
+
+    pub fn scroll_axes(&self) -> ScrollAxes {
+        let axes = self.styles.scroll_axes();
+        ScrollAxes {
+            y: axes.y || self.always_scrolls,
+            ..axes
+        }
+    }
+
     pub fn is_focusable(&self) -> bool {
         self.focusability != Focusability::NotFocusable
     }
@@ -262,7 +283,7 @@ impl Frame {
             || self.listeners.contains(EventKind::Hover)
             || !self.styles.hover.is_empty()
             || !self.styles.active.is_empty()
-            || self.styles.scrolls()
+            || self.scrolls()
             || self.is_focusable();
     }
 }
@@ -317,6 +338,35 @@ pub struct TextFieldNode {
     pub placeholder: String,
 }
 
+/// Which rows of a virtual list its children are.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rows {
+    /// The number of rows of the whole list.
+    pub count: RowCount,
+    pub height: AbsoluteLength,
+    /// One index for each child, in the same order. It is empty when the children changed after the
+    /// last `SetRows`, and then no row shows.
+    pub indexes: Vec<RowIndex>,
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self {
+            count: RowCount::default(),
+            height: AbsoluteLength::InPixels(Pixels::ZERO),
+            indexes: Vec::new(),
+        }
+    }
+}
+
+/// A container that scrolls and has only the rows near its view.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ListNode {
+    pub frame: Frame,
+    pub children: Vec<NodeId>,
+    pub rows: Rows,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Div(DivNode),
@@ -324,6 +374,7 @@ pub enum Node {
     Img(ImgNode),
     Svg(SvgNode),
     TextField(TextFieldNode),
+    VirtualList(ListNode),
 }
 
 impl Node {
@@ -341,6 +392,14 @@ impl Node {
             }),
             NodeKind::Svg => Node::Svg(SvgNode::default()),
             NodeKind::TextField => Node::TextField(TextFieldNode::default()),
+            NodeKind::VirtualList => Node::VirtualList(ListNode {
+                frame: Frame {
+                    has_state: true,
+                    always_scrolls: true,
+                    ..Frame::default()
+                },
+                ..ListNode::default()
+            }),
         }
     }
 
@@ -351,6 +410,7 @@ impl Node {
             Node::Img(img) => Some(&img.frame),
             Node::Svg(svg) => Some(&svg.frame),
             Node::TextField(field) => Some(&field.frame),
+            Node::VirtualList(list) => Some(&list.frame),
             Node::Text(_) => None,
         }
     }
@@ -361,6 +421,7 @@ impl Node {
             Node::Img(img) => Some(&mut img.frame),
             Node::Svg(svg) => Some(&mut svg.frame),
             Node::TextField(field) => Some(&mut field.frame),
+            Node::VirtualList(list) => Some(&mut list.frame),
             Node::Text(_) => None,
         }
     }
@@ -368,6 +429,7 @@ impl Node {
     fn children(&self) -> &[NodeId] {
         match self {
             Node::Div(div) => &div.children,
+            Node::VirtualList(list) => &list.children,
             Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => &[],
         }
     }
@@ -487,6 +549,13 @@ impl RetainedTree {
         matches!(self.node(id), Some(Node::TextField(_)))
     }
 
+    /// The child of `parent` that is this node or has it inside.
+    pub fn child_with(&self, parent: NodeId, id: NodeId) -> Option<NodeId> {
+        std::iter::once(id)
+            .chain(self.ancestors(id))
+            .find(|id| self.parents.get(id) == Some(&parent))
+    }
+
     /// The nodes around a node, from its parent to the root.
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
         std::iter::successors(self.parents.get(&id), |id| self.parents.get(id)).copied()
@@ -571,7 +640,7 @@ impl RetainedTree {
                 index,
                 child,
             } => {
-                let size = self.div(parent)?.children.len();
+                let size = self.container(parent)?.len();
                 self.existing(child)?;
                 if self.is_inside(child, parent) {
                     return Err(TreeError::Cycle { parent, child });
@@ -579,35 +648,39 @@ impl RetainedTree {
                 self.free(child)?;
                 let at = check_index(parent, index, size, size + 1)?;
                 self.save_parent(child, saved);
-                self.div_mut(parent, saved)?.children.insert(at, child);
+                self.children_mut(parent, saved)?.insert(at, child);
                 self.parents.insert(child, parent);
                 changes.redraw = true;
             }
             Command::MoveChild { parent, from, to } => {
-                let size = self.div(parent)?.children.len();
+                let size = self.container(parent)?.len();
                 let from = check_index(parent, from, size, size)?;
                 let to = check_index(parent, to, size, size)?;
-                let children = &mut self.div_mut(parent, saved)?.children;
+                let children = self.children_mut(parent, saved)?;
                 let child = children.remove(from);
                 children.insert(to, child);
                 changes.redraw = true;
             }
             Command::RemoveChild { parent, child } => {
-                let children = &self.div(parent)?.children;
+                let children = self.container(parent)?;
                 self.existing(child)?;
                 let at = children
                     .iter()
                     .position(|id| *id == child)
                     .ok_or(TreeError::NotAChild { parent, child })?;
                 self.save_parent(child, saved);
-                self.div_mut(parent, saved)?.children.remove(at);
+                self.children_mut(parent, saved)?.remove(at);
                 self.parents.remove(&child);
                 changes.redraw = true;
             }
             Command::SetText { id, text } => {
                 match self.existing(id)? {
                     Node::Text(_) => (),
-                    Node::Div(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => {
+                    Node::Div(_)
+                    | Node::Img(_)
+                    | Node::Svg(_)
+                    | Node::TextField(_)
+                    | Node::VirtualList(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Text,
@@ -664,7 +737,7 @@ impl RetainedTree {
                 let needs_svg = match self.existing(id)? {
                     Node::Img(_) => false,
                     Node::Svg(_) => true,
-                    Node::Div(_) | Node::Text(_) | Node::TextField(_) => {
+                    Node::Div(_) | Node::Text(_) | Node::TextField(_) | Node::VirtualList(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Img,
@@ -686,14 +759,21 @@ impl RetainedTree {
                 match self.nodes.get_mut(&id) {
                     Some(Node::Img(img)) => img.image = Some(image),
                     Some(Node::Svg(svg)) => svg.image = Some(image),
-                    Some(Node::Div(_) | Node::Text(_) | Node::TextField(_)) | None => (),
+                    Some(
+                        Node::Div(_) | Node::Text(_) | Node::TextField(_) | Node::VirtualList(_),
+                    )
+                    | None => (),
                 }
                 changes.redraw = true;
             }
             Command::SetImageStyle { id, style } => {
                 match self.existing(id)? {
                     Node::Img(_) => (),
-                    Node::Div(_) | Node::Text(_) | Node::Svg(_) | Node::TextField(_) => {
+                    Node::Div(_)
+                    | Node::Text(_)
+                    | Node::Svg(_)
+                    | Node::TextField(_)
+                    | Node::VirtualList(_) => {
                         return Err(TreeError::WrongKind {
                             id,
                             expected: NodeKind::Img,
@@ -739,6 +819,33 @@ impl RetainedTree {
             }
             Command::SetPlaceholder { id, text } => {
                 self.field_mut(id, saved)?.placeholder = text;
+                changes.redraw = true;
+            }
+            Command::SetRows {
+                id,
+                count,
+                height,
+                indexes,
+            } => {
+                let size = self.list(id)?.children.len();
+                let fits = indexes.is_empty() || indexes.len() == size;
+                let ascends = indexes
+                    .windows(2)
+                    .all(|pair| pair[0].value() < pair[1].value());
+                let is_in_list = indexes
+                    .last()
+                    .is_none_or(|last| last.value() < count.value());
+                if !(fits && ascends && is_in_list) {
+                    return Err(TreeError::WrongRows { id });
+                }
+                self.save_node(id, saved);
+                if let Some(Node::VirtualList(list)) = self.nodes.get_mut(&id) {
+                    list.rows = Rows {
+                        count,
+                        height,
+                        indexes,
+                    };
+                }
                 changes.redraw = true;
             }
             Command::WriteClipboard { text } => {
@@ -855,9 +962,11 @@ impl RetainedTree {
         self.windows.get(&id).ok_or(TreeError::UnknownWindow { id })
     }
 
-    fn div(&self, id: NodeId) -> Result<&DivNode> {
+    /// The children of a node that can have some.
+    fn container(&self, id: NodeId) -> Result<&[NodeId]> {
         match self.existing(id)? {
-            Node::Div(div) => Ok(div),
+            Node::Div(div) => Ok(&div.children),
+            Node::VirtualList(list) => Ok(&list.children),
             Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => {
                 Err(TreeError::WrongKind {
                     id,
@@ -867,14 +976,31 @@ impl RetainedTree {
         }
     }
 
-    /// Gives a `Div` to change, and saves it first.
-    fn div_mut(&mut self, id: NodeId, saved: &mut Saved) -> Result<&mut DivNode> {
-        self.div(id)?;
+    /// Gives the children to change, and saves their parent first. The rows of a virtual list have no
+    /// index after that, until the next `SetRows`.
+    fn children_mut(&mut self, id: NodeId, saved: &mut Saved) -> Result<&mut Vec<NodeId>> {
+        self.container(id)?;
         self.save_node(id, saved);
         match self.nodes.get_mut(&id) {
-            Some(Node::Div(div)) => Ok(div),
+            Some(Node::Div(div)) => Ok(&mut div.children),
+            Some(Node::VirtualList(list)) => {
+                list.rows.indexes.clear();
+                Ok(&mut list.children)
+            }
             Some(Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_)) | None => {
                 Err(TreeError::UnknownNode { id })
+            }
+        }
+    }
+
+    fn list(&self, id: NodeId) -> Result<&ListNode> {
+        match self.existing(id)? {
+            Node::VirtualList(list) => Ok(list),
+            Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => {
+                Err(TreeError::WrongKind {
+                    id,
+                    expected: NodeKind::VirtualList,
+                })
             }
         }
     }
@@ -891,9 +1017,10 @@ impl RetainedTree {
         }
         match self.nodes.get_mut(&id) {
             Some(Node::TextField(field)) => Ok(field),
-            Some(Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_)) | None => {
-                Err(wrong_kind)
-            }
+            Some(
+                Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::VirtualList(_),
+            )
+            | None => Err(wrong_kind),
         }
     }
 
@@ -949,6 +1076,22 @@ impl RetainedTree {
                 })
             })
         });
+        let rows = ids.iter().filter_map(|&id| match &self.nodes[&id] {
+            Node::VirtualList(list) => {
+                let Rows {
+                    count,
+                    height,
+                    indexes,
+                } = list.rows.clone();
+                Some(Command::SetRows {
+                    id,
+                    count,
+                    height,
+                    indexes,
+                })
+            }
+            Node::Div(_) | Node::Text(_) | Node::Img(_) | Node::Svg(_) | Node::TextField(_) => None,
+        });
         let windows = windows
             .into_iter()
             .map(|(&id, window)| Command::OpenWindow {
@@ -959,6 +1102,7 @@ impl RetainedTree {
         images
             .chain(content)
             .chain(children)
+            .chain(rows)
             .chain(windows)
             .chain(
                 self.close_question
@@ -979,6 +1123,7 @@ impl RetainedTree {
         };
         let (kind, content) = match node {
             Node::Div(_) => (NodeKind::Div, Vec::new()),
+            Node::VirtualList(_) => (NodeKind::VirtualList, Vec::new()),
             Node::Text(text) => {
                 let text = text.clone();
                 (NodeKind::Text, vec![Command::SetText { id, text }])

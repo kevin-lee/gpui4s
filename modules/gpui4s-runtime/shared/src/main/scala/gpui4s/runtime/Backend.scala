@@ -39,10 +39,12 @@ trait Backend {
 }
 object Backend {
 
-  /** @param onEvent gets a batch of events. It does not throw
-    * @param onWake  handles the results of finished effects. It does not throw
+  /** @param onEvent   gets a batch of events. It does not throw
+    * @param onWake    handles the results of finished effects. It does not throw
+    * @param onRequest gets a batch with a request that needs its answer now, for example the rows of a virtual list for
+    *                  the frame that the backend draws. It calls `apply` before it returns. It does not throw
     */
-  final case class Callbacks(onEvent: Array[Byte] => Unit, onWake: () => Unit)
+  final case class Callbacks(onEvent: Array[Byte] => Unit, onWake: () => Unit, onRequest: Array[Byte] => Unit)
 }
 
 /** Why a function of a [[Backend]] did not complete. */

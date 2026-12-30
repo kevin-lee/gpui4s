@@ -31,9 +31,16 @@ object TestPage {
   /** @param finishSaves ends the work of each "Save" that runs now, as a success for `true`
     * @param countSaves  gives the number of them
     * @param countViews  gives the number of calls of `view` of [[MouseTestApp]]
+    * @param countRows   gives the number of rows that [[ListTestApp]] made
     * @param ask         shows the question of [[MouseTestApp]] or of [[KeyTestApp]]
     */
-  def install(finishSaves: Boolean => Unit, countSaves: () => Int, countViews: () => Int, ask: () => Unit): Unit =
+  def install(
+    finishSaves: Boolean => Unit,
+    countSaves: () => Int,
+    countViews: () => Int,
+    countRows: () => Int,
+    ask: () => Unit,
+  ): Unit =
     js.Dynamic.global.globalThis.gpui4sTest = js
       .Dynamic
       .literal(
@@ -43,6 +50,7 @@ object TestPage {
         countSaves = countSaves: js.Function0[Int],
         events = events,
         countViews = countViews: js.Function0[Int],
+        countRows = countRows: js.Function0[Int],
         ask = ask: js.Function0[Unit],
       )
 

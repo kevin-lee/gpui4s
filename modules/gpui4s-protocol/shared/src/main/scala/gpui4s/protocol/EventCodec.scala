@@ -170,6 +170,13 @@ object EventCodec {
         payload.u64(revision.value)
         payload.string(text)
       }
+    case Event.RowsNeeded(node, first, count, keep) =>
+      writer.message(EventCode.RowsNeeded.code) { payload =>
+        payload.u64(node.value)
+        payload.u32(first.value)
+        payload.u32(count.value)
+        payload.list(keep)(id => payload.u64(id.value))
+      }
     case Event.WindowOpened(id) =>
       writer.message(EventCode.WindowOpened.code)(_.u64(id.value))
     case Event.WindowClosed(id) =>
@@ -343,6 +350,13 @@ object EventCodec {
         revision <- Decoder.u64.map(TextRevision(_))
         text     <- Decoder.string
       } yield Event.TextChanged(node, revision, text)
+    case EventCode.RowsNeeded =>
+      for {
+        node  <- nodeId
+        first <- Decoder.nonNegativeInt(NumberKind.RowIndex)(RowIndex.from)
+        count <- Decoder.nonNegativeInt(NumberKind.RowCount)(RowCount.from)
+        keep  <- Decoder.list(8)(nodeId)
+      } yield Event.RowsNeeded(node, first, count, keep)
     case EventCode.WindowOpened => windowId.map(Event.WindowOpened(_))
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))

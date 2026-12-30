@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::handles::{Handles, Scroller, scroll_into_view};
 use crate::images::{ImageLoader, ImageRequest, paint_svg};
+use crate::list::{RowsElement, is_drawn};
 use crate::protocol::{
     AbsoluteLength, AlignContent, AlignItems, ClickCount, ClickSource, Color, CursorStyle,
     DefiniteLength, Display, Event, EventKind, FlexDirection, FlexWrap, HoverEvent, ImageColors,
@@ -17,7 +18,10 @@ use crate::protocol::{
     NodeId, ObjectFit, Overflow, Pixels, Position, ScrollDelta, StyleProperty,
 };
 use crate::text_field::{self, FieldHost, FieldLine};
-use crate::tree::{Frame, ImgNode, Node, RetainedTree, StyleTable, SvgNode, TextFieldNode};
+use crate::tree::{
+    Frame, ImgNode, ListNode, Node, RetainedTree, StyleTable, SvgNode, TextFieldNode,
+};
+use std::ops::Range;
 
 /// The number of levels that the shim draws. The root of a window is level 1.
 ///
@@ -42,6 +46,17 @@ pub(crate) trait EventSink: FieldHost {
 
     /// GPUI drew the image, or it cannot do so. It comes for each frame.
     fn image_drawn(&self, id: ImageId, result: Result<(), &str>, cx: &mut App);
+
+    /// The elements of the rows of a virtual list that GPUI must draw, with their indexes. It asks Scala
+    /// for the rows that are missing. GPUI calls it during the draw.
+    fn rows(
+        &self,
+        list: NodeId,
+        visible: &Range<usize>,
+        level: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(usize, AnyElement)>;
 }
 
 /// A transparent layer over all elements of a window. The mouse does not reach what is below it.
@@ -77,10 +92,10 @@ pub(crate) fn build_root(
     handles: &mut Handles,
     cx: &App,
 ) -> (Option<AnyElement>, Drawn) {
+    handles.start_frame(tree);
     let mut builder = Builder {
         tree,
         sink,
-        reveal: handles.take_reveal(tree),
         handles,
         cx,
         drawn: Drawn::default(),
@@ -89,13 +104,68 @@ pub(crate) fn build_root(
     (built.map(|built| built.element), builder.drawn)
 }
 
+/// The part of a virtual list that a frame draws.
+pub(crate) struct ListView<'a> {
+    pub list: NodeId,
+    pub visible: &'a Range<usize>,
+    /// The rows with these nodes are drawn also outside the view.
+    pub busy: &'a [NodeId],
+    /// The level of the rows in the tree.
+    pub level: usize,
+}
+
+/// Builds the rows of a virtual list that the tree has now: the ones near the view, and the busy ones.
+/// A row outside the view gives no text to [`Drawn::texts`].
+pub(crate) fn build_rows(
+    tree: &RetainedTree,
+    view: &ListView,
+    sink: &impl EventSink,
+    handles: &mut Handles,
+    cx: &App,
+) -> (Vec<(usize, AnyElement)>, Drawn) {
+    let mut builder = Builder {
+        tree,
+        sink,
+        handles,
+        cx,
+        drawn: Drawn::default(),
+    };
+    let &ListView {
+        list,
+        visible,
+        level,
+        ..
+    } = view;
+    let Some(Node::VirtualList(node)) = tree.node(list) else {
+        return (Vec::new(), builder.drawn);
+    };
+    let count = node.rows.count.value() as usize;
+    let busy: Vec<NodeId> = (view.busy.iter())
+        .filter_map(|&id| tree.child_with(list, id))
+        .collect();
+    let mut rows = Vec::new();
+    for (index, &child) in node.rows.indexes.iter().zip(&node.children) {
+        let index = index.value() as usize;
+        if is_drawn(index, visible, count) || busy.contains(&child) {
+            #[cfg(any(test, feature = "drawn-texts"))]
+            let texts = builder.drawn.texts.len();
+            if let Some(row) = builder.build(child, level, None) {
+                rows.push((index, row.element));
+            }
+            #[cfg(any(test, feature = "drawn-texts"))]
+            if !visible.contains(&index) {
+                builder.drawn.texts.truncate(texts);
+            }
+        }
+    }
+    (rows, builder.drawn)
+}
+
 /// What each call of [`Builder::build`] for one frame needs.
 struct Builder<'a, S> {
     tree: &'a RetainedTree,
     sink: &'a S,
     handles: &'a mut Handles,
-    /// The node that this frame scrolls into view, with the containers around it that scroll.
-    reveal: Option<(NodeId, Vec<Scroller>)>,
     cx: &'a App,
     drawn: Drawn,
 }
@@ -135,6 +205,7 @@ impl<S: EventSink> Builder<'_, S> {
             Node::Img(node) => Some(self.img(id, node)),
             Node::Svg(node) => Some(self.svg(id, node)),
             Node::TextField(node) => Some(self.text_field(id, node)),
+            Node::VirtualList(node) => Some(self.virtual_list(id, node, level)),
             Node::Div(node) => {
                 let frame = &node.frame;
                 let mut element = div();
@@ -204,7 +275,7 @@ impl<S: EventSink> Builder<'_, S> {
         refine(element.style(), &node.frame.styles.base);
         let mut built = self.finish(element, id, &node.frame, node.frame.has_state);
         // An image has no children, so the invisible element goes around it.
-        if let Some((_, scrollers)) = self.reveal.take_if(|(node, _)| *node == id) {
+        if let Some(scrollers) = self.handles.take_reveal(id) {
             let element = built.element;
             built.element = Revealed { element, scrollers }.into_any_element();
         }
@@ -284,10 +355,27 @@ impl<S: EventSink> Builder<'_, S> {
         self.finish(element, id, frame, frame.has_state)
     }
 
+    /// The rows come during the draw, because only GPUI knows the view.
+    fn virtual_list(&mut self, id: NodeId, node: &ListNode, level: usize) -> Built {
+        let mut element = div();
+        refine(element.style(), &node.frame.styles.base);
+        element.style().overflow.y = Some(gpui::Overflow::Scroll);
+        let element = element
+            .child(RowsElement {
+                sink: self.sink.clone(),
+                list: id,
+                count: node.rows.count,
+                height: node.rows.height,
+                level: level + 1,
+            })
+            .children(self.reveal_element(id, &node.frame));
+        self.finish(element, id, &node.frame, node.frame.has_state)
+    }
+
     /// An invisible child with the size of the node. GPUI tells it where it is, and it then scrolls
     /// the node into view. The next frame shows the result.
     fn reveal_element(&mut self, id: NodeId, frame: &Frame) -> Option<AnyElement> {
-        let (_, scrollers) = self.reveal.take_if(|(node, _)| *node == id)?;
+        let scrollers = self.handles.take_reveal(id)?;
         let border = focused_border(frame);
         let element = canvas(
             move |bounds, window, cx| {
@@ -341,7 +429,7 @@ impl<S: EventSink> Builder<'_, S> {
                 sink.emit(Event::Hover { node: id, event }, window, cx);
             });
         }
-        if styles.scrolls() {
+        if node.scrolls() {
             element = element.track_scroll(&self.handles.scroll(id));
         }
         // GPUI uses the styles for the focus only for an element that can have the focus.
@@ -711,7 +799,7 @@ fn apply_style(style: &mut StyleRefinement, property: StyleProperty) {
     }
 }
 
-fn absolute(value: AbsoluteLength) -> gpui::AbsoluteLength {
+pub(crate) fn absolute(value: AbsoluteLength) -> gpui::AbsoluteLength {
     match value {
         AbsoluteLength::InPixels(pixels) => gpui::px(pixels.value()).into(),
         AbsoluteLength::InRems(rems) => gpui::rems(rems.value()).into(),

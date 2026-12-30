@@ -61,6 +61,8 @@ arbitrary! {
     Fraction => any_finite().prop_map(|value| valid(Fraction::new(value)));
     FlexFactor => any_finite().prop_map(|value| valid(FlexFactor::new(value.abs())));
     ChildIndex => (0..=ChildIndex::MAX).prop_map(|value| valid(ChildIndex::new(value)));
+    RowIndex => (0..=RowIndex::MAX).prop_map(|value| valid(RowIndex::new(value)));
+    RowCount => (0..=RowCount::MAX).prop_map(|value| valid(RowCount::new(value)));
     ClickCount => (0..=ClickCount::MAX).prop_map(|value| valid(ClickCount::new(value)));
     Opacity => any_finite().prop_map(|value| valid(Opacity::new(value.abs().min(1.0))));
     Lines => any_finite().prop_map(|value| valid(Lines::new(value)));
@@ -129,6 +131,9 @@ arbitrary! {
             |((id, revision, text), update)| Command::SetFieldText { id, revision, update, text }
         ),
         any::<(NodeId, String)>().prop_map(|(id, text)| Command::SetPlaceholder { id, text }),
+        (any::<(NodeId, RowCount, AbsoluteLength)>(), vec(any::<RowIndex>(), 0..20)).prop_map(
+            |((id, count, height), indexes)| Command::SetRows { id, count, height, indexes }
+        ),
         any::<String>().prop_map(|text| Command::WriteClipboard { text }),
         any::<RequestId>().prop_map(|request| Command::ReadClipboard { request }),
         any::<(ImageId, ImageSource)>()
@@ -206,6 +211,9 @@ arbitrary! {
         any::<NodeId>().prop_map(|node| Event::Blur { node }),
         any::<(NodeId, TextRevision, String)>()
             .prop_map(|(node, revision, text)| Event::TextChanged { node, revision, text }),
+        (any::<(NodeId, RowIndex, RowCount)>(), vec(any::<NodeId>(), 0..5)).prop_map(
+            |((node, first, count), keep)| Event::RowsNeeded { node, first, count, keep }
+        ),
         any::<(RequestId, ClipboardResult)>()
             .prop_map(|(request, result)| Event::ClipboardRead { request, result }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),

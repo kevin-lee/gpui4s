@@ -19,6 +19,7 @@ object WebTestMain {
       WebTestApp.finishSaves,
       () => WebTestApp.countSaves,
       () => MouseTestApp.countViews,
+      () => ListTestApp.countRows,
       () => {
         // Only one of the 2 runs.
         MouseTestApp.ask()
@@ -38,6 +39,7 @@ object WebTestMain {
       case "?mouse" => MouseTestApp.main(args)
       case "?keys" => KeyTestApp.main(args)
       case "?text" | "?text-slow" => TextTestApp.main(args)
+      case "?list" => ListTestApp.main(args)
       case "?images" => ImageTestApp.main(args)
       case _ => WebTestApp.main(args)
     }
@@ -45,7 +47,7 @@ object WebTestMain {
 
   /** Uses the backend in wrong ways, and writes the typed results. */
   private def runChecks(backend: Backend): Unit = {
-    val callbacks                            = Backend.Callbacks(_ => (), () => ())
+    val callbacks                            = Backend.Callbacks(_ => (), () => (), _ => ())
     val config                               = CommandCodec.encode(
       List(
         Command.CreateNode(NodeId(1L), NodeKind.Div),

@@ -53,6 +53,13 @@ enum Event derives Eq, Show {
     * `text` is the whole text. A text field always sends it.
     */
   case TextChanged(node: NodeId, revision: TextRevision, text: String)
+
+  /** A virtual list needs these rows for the frame that the backend draws now. It comes through
+    * `Backend.Callbacks.onRequest`, and the runtime answers with a batch before it returns.
+    *
+    * @param keep the other children that must stay, because a person used them
+    */
+  case RowsNeeded(node: NodeId, first: RowIndex, count: RowCount, keep: List[NodeId])
   case WindowOpened(id: WindowId)
   case WindowClosed(id: WindowId)
 

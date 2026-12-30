@@ -22,7 +22,7 @@ private[protocol] object StyleCodec {
     val Auto: Int = 3
   }
 
-  private def writeAbsoluteLength(writer: ByteWriter, length: AbsoluteLength): Unit = length match {
+  def writeAbsoluteLength(writer: ByteWriter, length: AbsoluteLength): Unit = length match {
     case AbsoluteLength.InPixels(pixels) =>
       writer.u8(LengthUnit.Pixels)
       writer.f32(pixels.value)
@@ -217,7 +217,7 @@ private[protocol] object StyleCodec {
       length <- decoder(unit, at)
     } yield length
 
-  private val absoluteLength: Decoder[AbsoluteLength] = withUnit(absoluteWithUnit)
+  val absoluteLength: Decoder[AbsoluteLength]         = withUnit(absoluteWithUnit)
   private val definiteLength: Decoder[DefiniteLength] = withUnit(definiteWithUnit)
   private val length: Decoder[Length]                 = withUnit(lengthWithUnit)
 

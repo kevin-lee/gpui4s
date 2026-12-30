@@ -18,6 +18,8 @@ mod field;
 mod focus;
 #[path = "image_tests.rs"]
 mod image;
+#[path = "list_tests.rs"]
+mod list;
 #[path = "mouse_tests.rs"]
 mod mouse;
 
@@ -131,6 +133,8 @@ type Reaction = fn(&Event) -> Vec<Command>;
 /// the callback.
 struct Scala {
     shim: Rc<Shim>,
+    /// The requests that came while GPUI drew.
+    requests: Rc<RefCell<Vec<Event>>>,
     events: Rc<RefCell<Vec<Event>>>,
     /// The number of events in each batch.
     batches: Rc<RefCell<Vec<usize>>>,
@@ -141,6 +145,16 @@ struct Scala {
 
 impl Scala {
     fn new(config: &[Command], react: Reaction) -> Self {
+        Self::with_rows(config, react, |_request| Vec::new())
+    }
+
+    /// `answer` gives the commands for each request of a virtual list.
+    fn with_rows(
+        config: &[Command],
+        react: Reaction,
+        answer: impl Fn(&Event) -> Vec<Command> + 'static,
+    ) -> Self {
+        let requests: Rc<RefCell<Vec<Event>>> = Rc::default();
         let events: Rc<RefCell<Vec<Event>>> = Rc::default();
         let ends: Rc<Cell<usize>> = Rc::default();
         let replies: Rc<RefCell<Vec<bool>>> = Rc::default();
@@ -149,6 +163,7 @@ impl Scala {
             let (weak, events, ends) = (weak.clone(), events.clone(), ends.clone());
             let batches = batches.clone();
             let replies = replies.clone();
+            let (asked, app) = (requests.clone(), weak.clone());
             Shim {
                 state: RefCell::default(),
                 fields: RefCell::default(),
@@ -167,6 +182,16 @@ impl Scala {
                     }
                 }),
                 on_wake: Rc::new(|| {}),
+                on_request: Rc::new(move |bytes| {
+                    let batch = decode_events(bytes).expect("the request is valid");
+                    for request in batch.messages {
+                        let commands = answer(&request);
+                        asked.borrow_mut().push(request);
+                        let shim = app.upgrade().expect("the app runs");
+                        shim.apply(&encode_commands(&commands))
+                            .expect("the rows are valid");
+                    }
+                }),
                 on_app_end: Rc::new(move |_cx| ends.set(ends.get() + 1)),
                 on_terminate_reply: Rc::new(move |ends| replies.borrow_mut().push(ends)),
                 wake_signal: Arc::default(),
@@ -176,6 +201,7 @@ impl Scala {
             .expect("the first batch is valid");
         Self {
             shim,
+            requests,
             events,
             batches,
             ends,
@@ -754,6 +780,7 @@ impl WakeApp {
                     let shim = weak.upgrade().expect("the app runs");
                     shim.apply(&batch).expect("the batch is valid");
                 }),
+                on_request: Rc::new(|_| {}),
                 on_app_end: Rc::new(|_cx| {}),
                 on_terminate_reply: Rc::new(|_ends| {}),
                 wake_signal: Arc::default(),

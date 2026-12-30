@@ -2,7 +2,7 @@ package gpui4s.protocol
 
 import cats.derived.*
 import cats.{Eq, Show}
-import gpui4s.core.{CloseQuestion, Focusability, ImageSource, ImageStyle, WindowOptions}
+import gpui4s.core.{AbsoluteLength, CloseQuestion, Focusability, ImageSource, ImageStyle, WindowOptions}
 
 /** What a node of the retained tree is. */
 enum NodeKind derives Eq, Show {
@@ -17,6 +17,9 @@ enum NodeKind derives Eq, Show {
 
   /** A field with one line of text that a person can change. */
   case TextField
+
+  /** A container that scrolls and has only the rows near its view. */
+  case VirtualList
 }
 
 /** Why Scala gives a text to a text field. */
@@ -88,6 +91,13 @@ enum Command derives Eq, Show {
 
   /** The text that an empty text field shows. */
   case SetPlaceholder(id: NodeId, text: String)
+
+  /** Says which row each child of a virtual list is. A change of the children takes this away, so it comes after them.
+    *
+    * @param count   the number of rows of the whole list
+    * @param indexes one index for each child, from the smallest to the largest
+    */
+  case SetRows(id: NodeId, count: RowCount, height: AbsoluteLength, indexes: List[RowIndex])
   case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)

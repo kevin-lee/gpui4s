@@ -88,6 +88,14 @@ fn index(value: u32) -> ChildIndex {
     ChildIndex::new(value).expect("a valid index")
 }
 
+fn row(value: u32) -> RowIndex {
+    RowIndex::new(value).expect("a valid index")
+}
+
+fn rows(value: u32) -> RowCount {
+    RowCount::new(value).expect("a valid count")
+}
+
 fn abs_px(value: f32) -> AbsoluteLength {
     AbsoluteLength::InPixels(pixels(value))
 }
@@ -152,6 +160,14 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                 Command::CreateNode {
                     id: node(4),
                     kind: NodeKind::Svg,
+                },
+                Command::CreateNode {
+                    id: node(5),
+                    kind: NodeKind::TextField,
+                },
+                Command::CreateNode {
+                    id: node(6),
+                    kind: NodeKind::VirtualList,
                 },
             ],
         ),
@@ -429,6 +445,23 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                 id: node(8),
                 text: "이름".to_owned(),
             }],
+        ),
+        (
+            "set-rows",
+            vec![
+                Command::SetRows {
+                    id: node(9),
+                    count: rows(100_000),
+                    height: abs_px(32.0),
+                    indexes: vec![row(0), row(7), row(99_999)],
+                },
+                Command::SetRows {
+                    id: node(9),
+                    count: rows(0),
+                    height: abs_rem(1.5),
+                    indexes: Vec::new(),
+                },
+            ],
         ),
         (
             "write-clipboard",
@@ -734,6 +767,23 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             ],
         ),
         (
+            "rows-needed",
+            vec![
+                Event::RowsNeeded {
+                    node: node(9),
+                    first: row(40),
+                    count: rows(25),
+                    keep: vec![node(12), node(u64::MAX)],
+                },
+                Event::RowsNeeded {
+                    node: node(9),
+                    first: row(0),
+                    count: rows(RowCount::MAX),
+                    keep: Vec::new(),
+                },
+            ],
+        ),
+        (
             "clipboard-read",
             [
                 ClipboardResult::NoText,
@@ -934,8 +984,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-node-kind",
-            one(COMMANDS, 0x01, &[&ID, &[5]]),
-            unknown_code(CodeKind::NodeKind, 5, 26),
+            one(COMMANDS, 0x01, &[&ID, &[6]]),
+            unknown_code(CodeKind::NodeKind, 6, 26),
         ),
         (
             "unknown-style-state",
@@ -1076,6 +1126,31 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "unknown-text-update",
             one(COMMANDS, 0x18, &[&ID, &ID, &[2], &[0, 0, 0, 0]]),
             unknown_code(CodeKind::TextUpdate, 2, 34),
+        ),
+        (
+            "row-count-too-large",
+            one(COMMANDS, 0x1a, &[&ID, &[0, 0, 0, 0x80]]),
+            out_of_range(NumberKind::RowCount, 26),
+        ),
+        (
+            "row-index-too-large",
+            one(
+                COMMANDS,
+                0x1a,
+                &[
+                    &ID,
+                    &[1, 0, 0, 0],
+                    &[0, 0, 0, 0, 0],
+                    &[1, 0, 0, 0],
+                    &[0, 0, 0, 0x80],
+                ],
+            ),
+            out_of_range(NumberKind::RowIndex, 39),
+        ),
+        (
+            "fraction-as-row-height",
+            one(COMMANDS, 0x1a, &[&ID, &[1, 0, 0, 0], &[2, 0, 0, 0, 0]]),
+            unknown_code(CodeKind::LengthUnit, 2, 30),
         ),
         (
             "image-length-too-large",
