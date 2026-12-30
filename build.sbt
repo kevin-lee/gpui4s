@@ -22,6 +22,11 @@ ThisBuild / scmInfo :=
 
 ThisBuild / scalaJsUseWebAssembly := false
 
+/* Each Scala Native link loads a whole program and holds about 0.35 GB of the heap of sbt.
+ * With no limit, sbt links all test programs at once, and they fill the heap (see `.jvmopts`).
+ */
+Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 2)
+
 ShimWebBuild.buildSettings
 
 /* Runs the tests of the Scala.js projects on the WebAssembly output. It needs Node.js 25 or later.

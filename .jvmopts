@@ -1,11 +1,16 @@
 # The sbt runner gives sbt a heap of 1 GB when no option sets the heap.
-# With 1 GB, a fresh link of the Scala.js and Scala Native tests of all modules ends with
-# "java.lang.OutOfMemoryError: Java heap space". The same link uses about 2.3 GB.
+# `testFull` with an empty cache needs much more, because each Scala Native link loads a whole program.
+# Measured on macOS arm64 with 18 processors:
+# - 1 Scala Native link holds about 0.35 GB of live objects. All 12 links and the Scala.js links at once hold 5.9 GB.
+#   With 4 GB, they can end with "java.lang.OutOfMemoryError: Java heap space".
+# - `build.sbt` limits sbt to 2 Scala Native links at once. Then 8 GB is enough: 7 runs of `testFull` in one
+#   sbt server, each with new links, had no full garbage collection. Up to 6.8 GB were in use after a collection.
+# A machine with less memory can set a smaller heap with `SBT_OPTS`, for example `SBT_OPTS=-Xmx6G`. It overrides this file.
 #
 # When this file exists and sets the heap, the sbt runner does not add its other default options.
 # So this file has them too: the file encoding, the thread stack size and the code cache size.
 -Dfile.encoding=UTF-8
 -Xms1G
--Xmx4G
+-Xmx8G
 -Xss4M
 -XX:ReservedCodeCacheSize=512m
