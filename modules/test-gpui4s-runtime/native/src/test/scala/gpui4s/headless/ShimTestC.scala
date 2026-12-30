@@ -121,6 +121,38 @@ object ShimTestC {
   @name("g4s_test_bounds")
   def bounds(node: CLongLong, out: Ptr[CFloat]): CInt = extern
 
+  /** Drags files from another app to a place. `paths` has one path on each line. */
+  @name("g4s_test_drag_files")
+  @blocking
+  def dragFiles(paths: Ptr[Byte], len: CSize, x: CFloat, y: CFloat): CInt = extern
+
+  @name("g4s_test_drop_files")
+  @blocking
+  def dropFiles(x: CFloat, y: CFloat): CInt = extern
+
+  /** The file dialog that waits: 0 none, 1 one that opens files or folders, 2 one for a new file. */
+  @name("g4s_test_dialog")
+  def dialog(): CInt = extern
+
+  /** Selects the paths in the file dialog, one on each line. With no path, it cancels the dialog. */
+  @name("g4s_test_answer_dialog")
+  @blocking
+  def answerDialog(paths: Ptr[Byte], len: CSize): CInt = extern
+
+  /** The items of the menus, one on each line. */
+  @name("g4s_test_menus")
+  def menus(buffer: Ptr[Byte], capacity: CSize): CSize = extern
+
+  /** Clicks a menu item, for example `File > Save`. It gives an error for a gray item. */
+  @name("g4s_test_click_menu")
+  @blocking
+  def clickMenu(path: Ptr[Byte], len: CSize): CInt = extern
+
+  /** Presses a key as macOS does: the menus get it when the window does not use it. It gives 1 when an item had it. */
+  @name("g4s_test_key_with_menus")
+  @blocking
+  def keyWithMenus(key: Ptr[Byte], len: CSize): CInt = extern
+
   /** Clicks the close button. It gives an error when the window stays open. */
   @name("g4s_test_close_window")
   @blocking

@@ -44,6 +44,30 @@ object UiImportSpec extends Properties {
         KeyBinding(Shortcut.key(KeyName.Enter).shift, Action(model.toString)),
       )
 
+    override def menus(model: Int): List[Menu] = List(
+      Menu.app,
+      Menu("File")(
+        MenuItem("Save", Save).marked(MenuMark.Checked),
+        MenuItem.separator,
+        MenuItem.submenu("More")(MenuItem("Save again", Save)),
+      ),
+      Menu("편집")(MenuItem.Standard("복사", MenuCommand.Copy)),
+    )
+
+    private def countOf(result: Either[FileDialogError, Option[List[FilePath]]]): Int = result match {
+      case Right(files) => files.fold(0)(_.map(_.name.length).sum)
+      case Left(FileDialogError.Unavailable) => -1
+      case Left(FileDialogError.NotUnicode(_) | FileDialogError.Failed(_)) => -2
+    }
+
+    def dialogs: Cmd[Id, Int] = Cmd(
+      Cmd.openFiles[Id, Int](OpenOptions.many.button("Import"))(countOf).actions ++
+        Cmd.openFolders[Id, Int](OpenOptions.one)(countOf).actions ++
+        Cmd.saveFile[Id, Int](SaveOptions.named("a.txt").in(FilePath("/tmp")))(_ => 1).actions
+    )
+
+    private def outside: Element[Int] = div.onDrop(DragType.files)(files => files.length)
+
     private def mouse(model: Int): Element[Int] =
       div
         .overflowScroll
@@ -168,6 +192,7 @@ object UiImportSpec extends Properties {
           moving(model),
           chart(model),
           dragging(model),
+          outside,
           textField("").placeholder("Name").onTextChanged(_.length),
           virtualList(Vector(1, 2, 3), 20.px)(identity)(n => button(n.toString).onClick(n)).h(100.px).onFocus(1),
         )
@@ -177,7 +202,7 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 12
+      case Element.Div(_, _, _, children) => children.length ==== 13
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
            Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
            Element.VirtualList(_, _, _, _, _) | Element.Canvas(_, _, _, _) =>
@@ -196,6 +221,8 @@ object UiImportSpec extends Properties {
         App.focusField.actions.length ==== 1L,
         (App.paste.actions.length, App.copy.actions.length) ==== ((1L, 1L)),
         App.closeQuestion.message ==== "Saving",
+        App.dialogs.actions.length ==== 3L,
+        App.menus(3).map(_.title) ==== List("App", "File", "편집"),
         App.keyBindings(3).map(_.action.value) ==== List("save", "save", "3"),
         App.closeQuestion.waitLabel ==== CloseQuestion.default.waitLabel,
       )

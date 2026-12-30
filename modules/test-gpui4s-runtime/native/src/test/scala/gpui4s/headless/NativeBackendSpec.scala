@@ -368,7 +368,8 @@ object NativeBackendSpec extends Properties {
              Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
              Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
              Event.RowsNeeded(_, _, _, _) | Event.CanvasResized(_, _, _) | Event.Dropped(_, _, _, _, _) |
-             Event.ActionCalled(_, _) | Event.Dismissed(_) =>
+             Event.ActionCalled(_, _) | Event.Dismissed(_) | Event.FilesDropped(_, _, _, _, _) |
+             Event.PathsChosen(_, _) =>
           ()
       },
     ) { (_, _) =>

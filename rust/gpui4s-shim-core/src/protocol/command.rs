@@ -1,8 +1,10 @@
+use super::dialog::{OpenOptions, PathKind, SaveOptions};
 use super::drawing::{MIN_PAINT_SIZE, Paint};
 use super::error::{CodeKind, ProtocolError};
 use super::event::Modifiers;
 use super::image::{ImageSource, ImageStyle};
 use super::layer::Layer;
+use super::menu::Menu;
 use super::motion::{Animation, Transition};
 use super::number::{
     ChildIndex, ImageId, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision, WindowId,
@@ -380,6 +382,22 @@ pub enum Command {
     SetKeyBindings {
         bindings: Vec<KeyBinding>,
     },
+    /// Replaces the menus in the menu bar of the platform. A platform with no menu bar ignores it.
+    SetMenus {
+        menus: Vec<Menu>,
+    },
+    /// Shows the dialog that opens files or folders. The event `PathsChosen` has the answer.
+    ChoosePaths {
+        request: RequestId,
+        kind: PathKind,
+        options: OpenOptions,
+    },
+    /// Shows the dialog for the place of a new file. The event `PathsChosen` has the answer, with at most
+    /// 1 path.
+    ChooseSavePath {
+        request: RequestId,
+        options: SaveOptions,
+    },
 }
 
 /// The operation codes of the commands.
@@ -417,7 +435,10 @@ pub(super) mod code {
     pub const WRITE_CLIPBOARD: u16 = 0x0050;
     pub const READ_CLIPBOARD: u16 = 0x0051;
     pub const SET_KEY_BINDINGS: u16 = 0x0060;
+    pub const SET_MENUS: u16 = 0x0061;
     pub const SET_DRAWING: u16 = 0x0070;
+    pub const CHOOSE_PATHS: u16 = 0x0080;
+    pub const CHOOSE_SAVE_PATH: u16 = 0x0081;
 }
 
 impl Command {
@@ -563,6 +584,18 @@ impl Command {
             },
             code::SET_KEY_BINDINGS => Command::SetKeyBindings {
                 bindings: reader.list(MIN_KEY_BINDING_SIZE)?,
+            },
+            code::SET_MENUS => Command::SetMenus {
+                menus: reader.list(Menu::MIN_SIZE)?,
+            },
+            code::CHOOSE_PATHS => Command::ChoosePaths {
+                request: RequestId::read(reader)?,
+                kind: PathKind::read(reader)?,
+                options: OpenOptions::read(reader)?,
+            },
+            code::CHOOSE_SAVE_PATH => Command::ChooseSavePath {
+                request: RequestId::read(reader)?,
+                options: SaveOptions::read(reader)?,
             },
             _ => return Ok(None),
         };

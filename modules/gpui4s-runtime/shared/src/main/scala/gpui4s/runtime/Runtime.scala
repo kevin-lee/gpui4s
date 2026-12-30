@@ -30,6 +30,7 @@ object Runtime {
     *
     * @param closeQuestion the text of that question
     * @param keyBindings   the keys of the actions for the model
+    * @param menus         the menus of the platform for the model
     * @param onError gets each problem that occurs after the start, on the User Interface (UI) thread. It gets the
     *                duplicate keys of the first view before the backend starts. A failed start that
     *                the backend reports with an event goes to `onError` too, because on the web this function can
@@ -40,22 +41,25 @@ object Runtime {
     window: WindowOptions,
     closeQuestion: CloseQuestion,
     keyBindings: Model => List[KeyBinding],
+    menus: Model => List[Menu],
     backend: Backend,
   )(onError: RuntimeError => Unit): Either[StartError, Unit] =
     for {
-      _      <- Either.cond(
-                  backend.protocolVersion === ProtocolVersion.Current,
-                  (),
-                  StartError.WrongProtocolVersion(ProtocolVersion.Current, backend.protocolVersion),
-                )
-      first  <- Loop.start(program, window, keyBindings).leftMap(StartError.ViewFailed(_))
+      _ <- Either.cond(
+             backend.protocolVersion === ProtocolVersion.Current,
+             (),
+             StartError.WrongProtocolVersion(ProtocolVersion.Current, backend.protocolVersion),
+           )
+      extras = Loop.Extras(keyBindings, menus)
+      first  <- Loop.start(program, window, extras).leftMap(StartError.ViewFailed(_))
       result <- {
-        val runner = new Runner(program, closeQuestion, keyBindings, backend, onError, new AtomicReference(first.state))
+        val runner   = new Runner(program, closeQuestion, extras, backend, onError, new AtomicReference(first.state))
         // On the desktop, `backend.start` returns when the app ends.
         runner.report(first.errors)
-        val started =
+        val commands = runner.adapt(first.commands)
+        val started  =
           backend.start(
-            CommandCodec.encode(first.commands),
+            CommandCodec.encode(commands),
             Backend.Callbacks(runner.onEvent, () => runner.onWake(), runner.onRequest),
           )
         // The event `StartFailed` says more than the error of the backend, so it comes first.
@@ -81,12 +85,15 @@ object Runtime {
   final private class Runner[F[*]: UnsafeRun, Model, Msg](
     program: Program[F, Model, Msg],
     closeQuestion: CloseQuestion,
-    keyBindings: Model => List[KeyBinding],
+    extras: Loop.Extras[Model],
     backend: Backend,
     onError: RuntimeError => Unit,
     state: AtomicReference[LoopState[Model, Msg]],
   ) {
     private val inbox: AtomicReference[Queue[Inbound[Msg]]] = new AtomicReference(Queue.empty)
+
+    /** The missing features that the app knows about. */
+    private val reported: AtomicReference[Set[PlatformFeature]] = new AtomicReference(Set.empty)
 
     /** The thread that handles a pass now. */
     private val passThread: AtomicReference[Option[Thread]] = new AtomicReference(none[Thread])
@@ -94,6 +101,14 @@ object Runtime {
     def phase: Phase = state.get.phase
 
     def report(errors: List[RuntimeError]): Unit = errors.foreach(reportOne)
+
+    /** Reports what the platform does not have, and gives the commands that it can do. */
+    def adapt(commands: List[Command]): List[Command] = {
+      val adapted = MissingFeatures.adapt(backend.missing, reported.get, commands)
+      reported.set(adapted.reported)
+      report(adapted.errors)
+      adapted.commands
+    }
 
     def onEvent(bytes: Array[Byte]): Unit = {
       put(Inbound.Events(EventCodec.decode(bytes)))
@@ -150,7 +165,7 @@ object Runtime {
 
     private def pass(): Unit = {
       val inbound         = inbox.getAndSet(Queue.empty)
-      val step            = Loop.pass(program, keyBindings, state.get, inbound.toList)
+      val step            = Loop.pass(program, extras, state.get, inbound.toList)
       val (work, actions) = step.state.work.register(step.cmd)
       state.set(step.state.copy(work = work))
       report(step.errors)
@@ -158,7 +173,8 @@ object Runtime {
       actions.foreach { case (action, id) => run(action, id) }
     }
 
-    private def send(commands: List[Command]): Unit =
+    private def send(all: List[Command]): Unit = {
+      val commands = adapt(all)
       if (commands.nonEmpty) {
         backend.apply(CommandCodec.encode(commands)) match {
           case Right(()) => ()
@@ -169,6 +185,7 @@ object Runtime {
       } else {
         ()
       }
+    }
 
     private def end(reason: EndReason): Unit =
       state.set(state.get.copy(phase = Phase.Ended(reason)))
@@ -182,8 +199,17 @@ object Runtime {
       case Cmd.Action.Attempt(effect, toMsg, _) =>
         start(effect, work)(result => Inbound.EffectDone(() => toMsg(result)))
       case Cmd.Action.Focus(handle) => focus(handle)
-      case Cmd.Action.ReadClipboard(toMsg) => readClipboard(toMsg)
+      case Cmd.Action.ReadClipboard(toMsg) => ask(Requests.Question.Clipboard(toMsg))(Command.ReadClipboard(_))
       case Cmd.Action.WriteClipboard(text) => sendWhileRunning(List(Command.WriteClipboard(text)))
+      case Cmd.Action.OpenFiles(options, toMsg) =>
+        ask(Requests.Question.Paths(toMsg))(Command.ChoosePaths(_, PathKind.Files, options))
+      case Cmd.Action.OpenFolders(options, toMsg) =>
+        ask(Requests.Question.Paths(toMsg))(Command.ChoosePaths(_, PathKind.Folders, options))
+      case Cmd.Action.SaveFile(options, toMsg) =>
+        // The answer has at most 1 path.
+        ask(Requests.Question.Paths(result => toMsg(result.map(_.flatMap(_.headOption)))))(
+          Command.ChooseSavePath(_, options)
+        )
       case Cmd.Action.Quit() =>
         // `settle` asks the person, or quits when the work is done at once.
         if (state.get.work.isRunning) {
@@ -221,10 +247,11 @@ object Runtime {
       case Phase.Ended(_) => ()
     }
 
-    private def readClipboard(toMsg: Requests.OnClipboard[Msg]): Unit = {
-      val (requests, id) = state.get.requests.add(toMsg)
+    /** Sends a question to the backend. Its answer is an event with the same ID. */
+    private def ask(question: Requests.Question[Msg])(command: RequestId => Command): Unit = {
+      val (requests, id) = state.get.requests.add(question)
       state.set(state.get.copy(requests = requests))
-      sendWhileRunning(List(Command.ReadClipboard(id)))
+      sendWhileRunning(List(command(id)))
     }
 
     private def sendWhileRunning(commands: List[Command]): Unit = phase match {

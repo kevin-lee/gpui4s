@@ -15,9 +15,9 @@ use proptest::prelude::*;
 use super::*;
 use crate::protocol::property_tests::any_style_property;
 use crate::protocol::{
-    Alignment, Color, Display, Easing, EventKind, FlexDirection, ImageColors, Millis, Modifiers,
-    ObjectFit, Opacity, Pixels, Placement, Position, Repeat, Shortcut, Side, StylePropertyName,
-    encode_commands,
+    Alignment, Color, Display, Easing, EventKind, FlexDirection, ImageColors, MenuItem, MenuMark,
+    Millis, Modifiers, ObjectFit, Opacity, PathCount, Pixels, Placement, Position, Repeat,
+    Shortcut, Side, StylePropertyName, encode_commands,
 };
 use crate::protocol::{Paint, TextAlign};
 
@@ -527,6 +527,9 @@ fn commands_to_undo() -> Vec<Command> {
         set_rows(9, 5, &[4]),
         set_actions(1, &["undo"]),
         bind(&[("z", "undo")]),
+        set_menus(&[("undo", "undo")]),
+        choose_files(1),
+        choose_save_path(2),
         Command::WriteClipboard {
             text: "copied".to_owned(),
         },
@@ -586,6 +589,111 @@ fn the_key_bindings_are_the_last_ones_and_an_error_gives_the_earlier_ones_back()
     let changes = tree.apply_all(vec![bind(&[]), set_actions(2, &["a"])]);
     assert_eq!(changes, Ok(Changes::default()));
     assert!(tree.key_bindings().is_empty());
+}
+
+fn menu(title: &str, action: &str) -> Menu {
+    Menu {
+        title: title.to_owned(),
+        items: vec![MenuItem::Call {
+            label: title.to_owned(),
+            action: action.to_owned(),
+            mark: MenuMark::Unchecked,
+        }],
+    }
+}
+
+fn set_menus(menus: &[(&str, &str)]) -> Command {
+    Command::SetMenus {
+        menus: (menus.iter())
+            .map(|(title, action)| menu(title, action))
+            .collect(),
+    }
+}
+
+fn choose_files(request: u64) -> Command {
+    Command::ChoosePaths {
+        request: RequestId(request),
+        kind: PathKind::Files,
+        options: OpenOptions {
+            count: PathCount::Many,
+            button_label: Some("가져오기".to_owned()),
+        },
+    }
+}
+
+fn choose_save_path(request: u64) -> Command {
+    Command::ChooseSavePath {
+        request: RequestId(request),
+        options: SaveOptions {
+            folder: None,
+            name: Some("한글 파일.txt".to_owned()),
+        },
+    }
+}
+
+#[test]
+fn the_menus_are_the_last_ones_and_an_error_gives_the_earlier_ones_back() {
+    let show = Changes {
+        tasks: vec![WindowTask::ShowMenus],
+        ..Changes::default()
+    };
+    let mut tree = RetainedTree::default();
+    let changes = tree.apply_all(vec![
+        set_menus(&[("Old", "old")]),
+        set_menus(&[("File", "save")]),
+    ]);
+    assert_eq!(changes, Ok(show.clone()));
+    assert_eq!(tree.menus(), [menu("File", "save")]);
+
+    let failed = tree.apply_all(vec![set_menus(&[]), set_menus(&[("B", "b")]), remove(99)]);
+    assert!(failed.is_err());
+    assert_eq!(tree.menus(), [menu("File", "save")]);
+    // The items show their keys.
+    assert_eq!(
+        tree.apply_all(vec![bind(&[("s", "save")])]),
+        Ok(show.clone())
+    );
+    // An item can become gray.
+    let check = Changes {
+        tasks: vec![WindowTask::CheckMenus],
+        ..Changes::default()
+    };
+    let actions = vec![create(1, NodeKind::Div), set_actions(1, &["save"])];
+    let changes = tree.apply_all(actions).map(|changes| changes.tasks);
+    assert_eq!(changes, Ok(check.tasks));
+    assert_eq!(tree.apply_all(vec![set_menus(&[])]), Ok(show));
+    assert_eq!(tree.apply_all(vec![bind(&[])]), Ok(Changes::default()));
+}
+
+#[test]
+fn a_file_dialog_changes_no_tree_and_is_a_task() {
+    let mut tree = RetainedTree::default();
+    let changes = tree.apply_all(vec![choose_files(1), choose_save_path(2)]);
+    let tasks = vec![
+        WindowTask::ChoosePaths {
+            request: RequestId(1),
+            kind: PathKind::Files,
+            options: OpenOptions {
+                count: PathCount::Many,
+                button_label: Some("가져오기".to_owned()),
+            },
+        },
+        WindowTask::ChooseSavePath {
+            request: RequestId(2),
+            options: SaveOptions {
+                folder: None,
+                name: Some("한글 파일.txt".to_owned()),
+            },
+        },
+    ];
+    assert_eq!(
+        changes,
+        Ok(Changes {
+            tasks,
+            ..Changes::default()
+        })
+    );
+    assert_eq!(tree, RetainedTree::default());
 }
 
 #[test]
@@ -1047,6 +1155,10 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
         (id(), any::<Option<Animation>>()).prop_map(|(id, animation)| set_animation(id, animation)),
         vec(prop::sample::select(vec![("a", "a"), ("b", "b")]), 0..3)
             .prop_map(|bindings| bind(&bindings)),
+        vec(prop::sample::select(vec![("a", "a"), ("b", "b")]), 0..3)
+            .prop_map(|menus| set_menus(&menus)),
+        Just(choose_files(1)),
+        Just(choose_save_path(1)),
         id().prop_map(focus),
         (1_u64..3, id()).prop_map(|(window, root)| open(window, root)),
         (1_u64..3).prop_map(close),
@@ -1300,6 +1412,20 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 ],
                 vec![remove_child(1, 8), remove(8)],
                 vec![field_text(8, 1, TextUpdate::Correct, "gone")],
+            ]),
+        ),
+        (
+            "menus-and-dialogs",
+            encoded(vec![
+                vec![
+                    set_actions(1, &["save"]),
+                    bind(&[("s", "save")]),
+                    set_menus(&[("파일", "save"), ("Edit", "find")]),
+                ],
+                vec![choose_files(1), choose_save_path(2)],
+                // A batch with an error changes nothing.
+                vec![set_menus(&[]), bind(&[]), remove(99)],
+                vec![set_menus(&[])],
             ]),
         ),
         (

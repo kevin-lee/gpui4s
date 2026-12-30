@@ -97,9 +97,15 @@ object CloseSpec extends Properties {
         ),
       subscriptions = _ => Sub.none,
     )
-    val _ = Runtime.start(program, WindowOptions("test", 300.px, 200.px), question, _ => List.empty, app.backend) {
-      error =>
-        val _ = app.allErrors.updateAndGet(error :: _)
+    val _       = Runtime.start(
+      program,
+      WindowOptions("test", 300.px, 200.px),
+      question,
+      _ => List.empty,
+      _ => List.empty,
+      app.backend
+    ) { error =>
+      val _ = app.allErrors.updateAndGet(error :: _)
     }
     app.backend.send(List(Event.WindowOpened(main)))
     app

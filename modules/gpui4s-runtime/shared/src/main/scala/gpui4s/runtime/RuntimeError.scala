@@ -3,7 +3,7 @@ package gpui4s.runtime
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{FocusHandle, ImageSource, Key}
+import gpui4s.core.{FocusHandle, ImageSource, Key, PlatformFeature}
 import gpui4s.protocol.*
 
 /** The function of an app that threw an exception. */
@@ -15,11 +15,17 @@ enum AppFunction derives Eq, Show {
   /** The function that gives the key bindings. */
   case KeyBindings
 
+  /** The function that gives the menus of the platform. */
+  case Menus
+
   /** The function that `Cmd.attempt` gets. */
   case AttemptToMsg
 
   /** The function that `Cmd.readClipboard` gets. */
   case ReadClipboardToMsg
+
+  /** The function that `Cmd.openFiles`, `Cmd.openFolders` or `Cmd.saveFile` gets. */
+  case FileDialogToMsg
 }
 
 /** Why an app did not start.
@@ -109,6 +115,11 @@ enum RuntimeError {
     */
   case ImageFailed(source: ImageSource, message: String)
 
+  /** The platform does not have this feature, for example a browser. It comes one time, when the app first uses the
+    * feature.
+    */
+  case NotSupported(feature: PlatformFeature)
+
   /** An effect of `Cmd.effect` failed. */
   case EffectFailed(cause: Throwable)
 }
@@ -139,6 +150,10 @@ object RuntimeError {
         s"The ${format.show} image with ${bytes.length.show} bytes cannot show: $message"
       case RuntimeError.ImageFailed(ImageSource.Uri(address), message) =>
         s"The image $address cannot show: $message"
+      case RuntimeError.NotSupported(PlatformFeature.Menus) =>
+        "This platform has no menu bar, so the menus of the app do not show"
+      case RuntimeError.NotSupported(PlatformFeature.OutsideFiles) =>
+        "On this platform, an app gets no files that a person drags into the window from another app"
       case RuntimeError.EffectFailed(cause) => s"An effect failed: ${cause.toString}"
     }
   }

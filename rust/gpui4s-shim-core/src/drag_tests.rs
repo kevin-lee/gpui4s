@@ -419,3 +419,129 @@ fn a_canvas_in_the_copy_tells_scala_no_size() {
     );
     app.end();
 }
+
+/// The files that Scala got, with the target.
+fn dropped_files(scala: &Scala) -> Vec<(u64, Vec<String>)> {
+    (scala.events().into_iter())
+        .filter_map(|event| match event {
+            Event::FilesDropped { target, files, .. } => Some((target.0, files)),
+            _ => None,
+        })
+        .collect()
+}
+
+const FILES: &str = "gpui4s.files";
+
+fn paths(paths: &[&str]) -> Vec<std::path::PathBuf> {
+    paths.iter().map(Into::into).collect()
+}
+
+#[test]
+fn files_from_another_app_go_to_the_inner_target_that_accepts_them() {
+    let (scala, app) = launch(vec![
+        drag_drop(INNER, None, &["card"]),
+        drag_drop(RIGHT, None, &["card", FILES]),
+    ]);
+    let files = ["/tmp/한글 파일.txt", "/tmp/b c"];
+    app.drag_files(110.0, 10.0, &paths(&files));
+    app.move_files(120.0, 20.0);
+    app.drop_files(120.0, 20.0);
+
+    let event = Event::FilesDropped {
+        target: NodeId(RIGHT),
+        files: files.map(str::to_owned).to_vec(),
+        position: Position {
+            x: pixels(120.0),
+            y: pixels(20.0),
+        },
+        origin: Position {
+            x: pixels(100.0),
+            y: pixels(0.0),
+        },
+        width: pixels(100.0),
+        height: pixels(200.0),
+        modifiers: Modifiers::default(),
+    };
+    assert_eq!(scala.events(), [event]);
+    app.end();
+}
+
+#[test]
+fn files_with_no_target_or_that_leave_the_window_send_nothing() {
+    let (scala, app) = launch(vec![drag_drop(RIGHT, None, &[FILES])]);
+    // LEFT accepts only cards.
+    app.drag_files(10.0, 100.0, &paths(&["/tmp/a"]));
+    app.drop_files(10.0, 100.0);
+    app.drag_files(110.0, 100.0, &paths(&["/tmp/a"]));
+    app.leave_with_files();
+    app.button_up(110.0, 100.0, MouseButton::Left);
+    assert_eq!(scala.events(), []);
+    app.end();
+}
+
+#[test]
+fn files_are_not_the_card_that_a_person_dragged_before() {
+    let (scala, app) = launch(vec![drag_drop(INNER, None, &[FILES])]);
+    drop_at(&app, 110.0, 100.0);
+    assert_eq!(drops(&scala), [(RIGHT, CARD)]);
+    scala.forget();
+
+    app.drag_files(110.0, 100.0, &paths(&["/tmp/a"]));
+    app.drop_files(110.0, 100.0);
+    assert_eq!(scala.events(), []);
+
+    // The other way round, a card is not the files from before.
+    app.drag_files(110.0, 10.0, &paths(&["/tmp/a"]));
+    app.drop_files(110.0, 10.0);
+    assert_eq!(dropped_files(&scala), [(INNER, vec!["/tmp/a".to_owned()])]);
+    scala.forget();
+    drop_at(&app, 110.0, 100.0);
+    assert_eq!(drops(&scala), [(RIGHT, CARD)]);
+    app.end();
+}
+
+#[test]
+fn a_file_name_that_is_not_unicode_gets_a_replacement_character() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let (scala, app) = launch(vec![drag_drop(RIGHT, None, &[FILES])]);
+    let wrong = std::ffi::OsString::from_vec(b"/tmp/\xff".to_vec());
+    app.drag_files(110.0, 10.0, &[wrong.into()]);
+    app.drop_files(110.0, 10.0);
+    let expected = vec!["/tmp/\u{fffd}".to_owned()];
+    assert_eq!(dropped_files(&scala), [(RIGHT, expected)]);
+    app.end();
+}
+
+#[test]
+fn the_drag_over_style_shows_for_files_only_on_a_target_that_accepts_them() {
+    let green = crate::protocol::Color {
+        red: 0,
+        green: 255,
+        blue: 0,
+        alpha: 255,
+    };
+    let over = |id| {
+        style_in(
+            id,
+            StyleState::DragOver,
+            vec![StyleProperty::Background(green)],
+        )
+    };
+    let (_scala, app) = launch(vec![
+        drag_drop(RIGHT, None, &["card", FILES]),
+        over(LEFT),
+        over(RIGHT),
+    ]);
+    let is_green = |app: &TestApp| {
+        (app.painted_boxes().iter()).any(|(_, color)| *color == gpui::rgba(0x00ff00ff).into())
+    };
+    app.drag_files(110.0, 100.0, &paths(&["/tmp/a"]));
+    app.move_files(111.0, 100.0);
+    assert!(is_green(&app));
+    app.move_files(10.0, 100.0);
+    assert!(!is_green(&app));
+    app.leave_with_files();
+    assert!(!is_green(&app));
+    app.end();
+}

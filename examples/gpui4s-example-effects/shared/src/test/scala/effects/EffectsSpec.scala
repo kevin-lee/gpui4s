@@ -33,7 +33,8 @@ object EffectsSpec extends Properties {
     val asks          = cmd.actions.toList.map {
       case Cmd.Action.Attempt(_, _, onClose) => Some(onClose)
       case Cmd.Action.Effect(_, _) | Cmd.Action.Focus(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() |
-           Cmd.Action.ReadClipboard(_) | Cmd.Action.WriteClipboard(_) =>
+           Cmd.Action.ReadClipboard(_) | Cmd.Action.WriteClipboard(_) | Cmd.Action.OpenFiles(_, _) |
+           Cmd.Action.OpenFolders(_, _) | Cmd.Action.SaveFile(_, _) =>
         None
     }
     Result.all(

@@ -1,6 +1,7 @@
 package gpui4s.runtime
 
 import cats.syntax.all.*
+import gpui4s.core.PlatformFeature
 
 import java.util.concurrent.atomic.AtomicReference
 import scala.concurrent.{ExecutionContext, Future}
@@ -17,6 +18,9 @@ import scala.util.{Failure, Success}
   * @since 2026-12-29
   */
 final class WebBackend private[gpui4s] (shim: ShimWebFunctions) extends Backend {
+
+  /** GPUI has no menu bar in a browser, and a browser gives no paths for dropped files. */
+  override def missing: Set[PlatformFeature] = PlatformFeature.values.toSet
 
   private val wakes: AtomicReference[WebBackend.Wakes] = new AtomicReference(WebBackend.Wakes.NotStarted)
 

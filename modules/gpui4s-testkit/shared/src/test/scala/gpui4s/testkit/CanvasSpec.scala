@@ -47,6 +47,7 @@ object CanvasSpec extends Properties {
       WindowOptions("test", 300.px, 200.px),
       CloseQuestion.default,
       _ => List.empty,
+      _ => List.empty,
       app.backend,
     ) { error =>
       val _ = app.errors.updateAndGet(error :: _)

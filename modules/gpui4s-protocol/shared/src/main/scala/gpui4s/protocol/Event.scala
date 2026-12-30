@@ -64,6 +64,17 @@ enum Event derives Eq, Show {
   /** A person dropped the node `source` on the node `target`, which accepts it. `bounds` is the place of `target`. */
   case Dropped(target: NodeId, source: NodeId, position: Position, bounds: Bounds, modifiers: Set[ModifierKey])
 
+  /** A person dropped files from another app on the node `target`, which accepts them. `bounds` is the place of
+    * `target`.
+    */
+  case FilesDropped(
+    target: NodeId,
+    files: List[FilePath],
+    position: Position,
+    bounds: Bounds,
+    modifiers: Set[ModifierKey],
+  )
+
   /** A canvas has this size in the frame that the backend draws now, and it needs a drawing for it. The runtime answers as
     * for `RowsNeeded`.
     */
@@ -90,4 +101,7 @@ enum Event derives Eq, Show {
 
   /** The answer to `ReadClipboard`. `None` means that the clipboard has no text. */
   case ClipboardRead(request: RequestId, result: Either[ClipboardError, Option[String]])
+
+  /** The answer to `ChoosePaths` and to `ChooseSavePath`. `None` means that the person cancelled the dialog. */
+  case PathsChosen(request: RequestId, result: Either[FileDialogError, Option[List[FilePath]]])
 }

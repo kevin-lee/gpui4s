@@ -52,6 +52,53 @@ private[protocol] object CodeTable {
     },
   )
 
+  val pathKind: CodeTable[PathKind] = CodeTable(
+    CodeKind.PathKind,
+    PathKind.values.toList,
+    {
+      case PathKind.Files => 0
+      case PathKind.Folders => 1
+    },
+  )
+
+  val pathCount: CodeTable[PathCount] = CodeTable(
+    CodeKind.PathCount,
+    PathCount.values.toList,
+    {
+      case PathCount.One => 0
+      case PathCount.Many => 1
+    },
+  )
+
+  val menuMark: CodeTable[MenuMark] = CodeTable(
+    CodeKind.MenuMark,
+    MenuMark.values.toList,
+    {
+      case MenuMark.Unchecked => 0
+      case MenuMark.Checked => 1
+    },
+  )
+
+  val menuCommand: CodeTable[MenuCommand] = CodeTable(
+    CodeKind.MenuCommand,
+    MenuCommand.values.toList,
+    {
+      case MenuCommand.Hide => 0
+      case MenuCommand.HideOthers => 1
+      case MenuCommand.ShowAll => 2
+      case MenuCommand.Quit => 3
+      case MenuCommand.Undo => 4
+      case MenuCommand.Redo => 5
+      case MenuCommand.Cut => 6
+      case MenuCommand.Copy => 7
+      case MenuCommand.Paste => 8
+      case MenuCommand.SelectAll => 9
+      case MenuCommand.Minimize => 10
+      case MenuCommand.Zoom => 11
+      case MenuCommand.CloseWindow => 12
+    },
+  )
+
   val imageFormat: CodeTable[ImageFormat] = CodeTable(
     CodeKind.ImageFormat,
     ImageFormat.values.toList,

@@ -1,6 +1,7 @@
 package gpui4s.runtime
 
 import cats.syntax.all.*
+import gpui4s.core.PlatformFeature
 
 import java.nio.charset.StandardCharsets
 import scala.scalanative.libc.string.memcpy
@@ -14,6 +15,8 @@ import scala.scalanative.unsigned.*
   * @since 2026-12-29
   */
 final class NativeBackend private[gpui4s] (run: (Ptr[Byte], CSize) => CInt) extends Backend {
+
+  override def missing: Set[PlatformFeature] = Set.empty
 
   override def protocolVersion: Int = ShimC.protocolVersion().toInt
 

@@ -2,6 +2,7 @@ package gpui4s.testkit
 
 import cats.Id
 import cats.syntax.all.*
+import gpui4s.core.PlatformFeature
 import gpui4s.protocol.*
 import gpui4s.runtime.*
 import gpui4s.ui.*
@@ -44,6 +45,8 @@ object AppEntrySpec extends Properties {
 
   /** A backend that sends the events during the start and then returns the result. */
   final private class FailingBackend(events: List[Event], result: Either[BackendError, Unit]) extends Backend {
+    override def missing: Set[PlatformFeature] = Set.empty
+
     override def protocolVersion: Int = ProtocolVersion.Current
 
     override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] = {

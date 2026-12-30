@@ -14,6 +14,7 @@ import gpui4s.core.{
   ImageStyle,
   KeyBinding,
   Layer,
+  Menu,
   Paint,
   Pixels,
   Presentation,
@@ -212,6 +213,7 @@ enum AppState derives Eq, Show {
   * @param parents       the parent of each node that has one
   * @param actions       the names of the actions of each node that handles some
   * @param presentations how each node shows that does not show in the default way
+  * @param menus         the menus of the platform
   * @param closeQuestion what a person gets before a close. `None` means that a close needs no question
   */
 final case class ReferenceTree(
@@ -223,6 +225,7 @@ final case class ReferenceTree(
   images: Map[ImageId, ImageSource],
   closeQuestion: Option[CloseQuestion],
   keyBindings: List[KeyBinding],
+  menus: List[Menu],
   app: AppState,
 )
 object ReferenceTree {
@@ -238,6 +241,7 @@ object ReferenceTree {
       Map.empty,
       Map.empty,
       none[CloseQuestion],
+      List.empty,
       List.empty,
       AppState.Open,
     )
@@ -379,6 +383,7 @@ object ReferenceTree {
         tree.frameOf(id).map(_ => tree.changePresentation(id)(_.copy(animation = animation)))
 
       case Command.SetKeyBindings(bindings) => tree.copy(keyBindings = bindings).asRight
+      case Command.SetMenus(menus) => tree.copy(menus = menus).asRight
 
       // The focus is not a part of the tree, because the Tab key and a click change it with no command.
       case Command.FocusNode(id) =>
@@ -433,8 +438,10 @@ object ReferenceTree {
           )
         }
 
-      // The clipboard is not a part of the tree.
-      case Command.WriteClipboard(_) | Command.ReadClipboard(_) => tree.asRight
+      // The clipboard and the file dialogs are not a part of the tree.
+      case Command.WriteClipboard(_) | Command.ReadClipboard(_) | Command.ChoosePaths(_, _, _) |
+           Command.ChooseSavePath(_, _) =>
+        tree.asRight
 
       case Command.AddImage(id, source) =>
         Either.cond(
@@ -520,7 +527,8 @@ object ReferenceTree {
         case AppState.Quit => List(Command.Quit)
       }
       val bindings = if (tree.keyBindings.isEmpty) List.empty else List(Command.SetKeyBindings(tree.keyBindings))
-      images ::: content ::: children ::: rows ::: windows ::: question ::: bindings ::: quit
+      val menus    = if (tree.menus.isEmpty) List.empty else List(Command.SetMenus(tree.menus))
+      images ::: content ::: children ::: rows ::: windows ::: question ::: bindings ::: menus ::: quit
     }
 
     private def frameCommands(id: NodeId, frame: Frame): List[Command] =

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt::Debug;
+use std::rc::Rc;
 
 use gpui::{Div, div, px, relative, rems, rgba};
 
@@ -264,6 +265,8 @@ impl EventSink for NoSink {
     ) -> Size<gpui::Pixels> {
         Size::default()
     }
+
+    fn files_dragged(&self, _files: Rc<[String]>, _window: &mut Window, _cx: &mut App) {}
 
     fn accepts(&self, _target: NodeId, _dragged: &Dragged) -> bool {
         false

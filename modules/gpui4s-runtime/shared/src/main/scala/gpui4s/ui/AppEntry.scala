@@ -1,7 +1,7 @@
 package gpui4s.ui
 
 import cats.syntax.all.*
-import gpui4s.core.{CloseQuestion, KeyBinding, Program, WindowOptions}
+import gpui4s.core.{CloseQuestion, KeyBinding, Menu, Program, WindowOptions}
 import gpui4s.runtime.*
 
 import scala.annotation.unused
@@ -35,6 +35,18 @@ trait AppEntry[F[*], Model, Msg] {
     */
   def keyBindings(@unused model: Model): List[KeyBinding] = List.empty
 
+  /** The menus in the menu bar of the platform. The default has the menus that each Mac app has, for example with "Quit"
+    * and "Copy". An app that gives its own list puts them where it wants:
+    * {{{
+    * override def menus(model: Model): List[Menu] =
+    *   List(Menu.app, Menu("File")(MenuItem("Save", Save)), Menu.edit, Menu.window)
+    * }}}
+    *
+    * It runs after each change of the model. A browser has no menu bar: the default menus do nothing there, and for other
+    * ones `onError` gets `RuntimeError.NotSupported` one time.
+    */
+  def menus(@unused model: Model): List[Menu] = Menu.standard
+
   /** Gets each problem that occurs after the start, on the User Interface (UI) thread. Most of them do not end the app.
     * It prints one line to the standard error stream, which is the console of a browser. Override it to do something
     * different.
@@ -60,7 +72,7 @@ trait AppEntry[F[*], Model, Msg] {
   )(using UnsafeRun[F]): Either[StartError, Unit] =
     loaded
       .leftMap(StartError.BackendFailed(_))
-      .flatMap(Runtime.start(program, window, closeQuestion, keyBindings, _)(onError))
+      .flatMap(Runtime.start(program, window, closeQuestion, keyBindings, menus, _)(onError))
       .leftMap { error =>
         val _ = Either.catchNonFatal(onStartError(error))
         error

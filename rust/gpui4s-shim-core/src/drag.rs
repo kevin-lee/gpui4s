@@ -10,8 +10,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Context, InteractiveElement, IntoElement, MouseButton, MouseUpEvent, Pixels,
-    Render, Size, StatefulInteractiveElement, StyleRefinement, Window,
+    App, AppContext, Context, DragMoveEvent, ExternalPaths, InteractiveElement, IntoElement,
+    MouseButton, MouseUpEvent, Pixels, Render, Size, StatefulInteractiveElement, StyleRefinement,
+    Window,
 };
 
 use crate::element::{EventSink, refined};
@@ -21,7 +22,19 @@ use crate::tree::{Frame, RetainedTree};
 /// What a person sees of the elements below a dragged one.
 pub(crate) const COPY_OPACITY: f32 = 0.8;
 
-/// The value of a drag. GPUI finds the elements for it by its type.
+/// The name of the kind of files that a person drags into the window from another app.
+/// `DragType.files` in `gpui4s-core` has the same name.
+pub(crate) const FILES: &str = "gpui4s.files";
+
+/// What a person drags now.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Drag {
+    Node(Dragged),
+    /// Files from another app.
+    Files(Rc<[String]>),
+}
+
+/// The value of a drag that starts in the window. GPUI finds the elements for it by its type.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Dragged {
     pub source: NodeId,
@@ -40,7 +53,17 @@ pub(crate) fn accepts(tree: &RetainedTree, target: NodeId, dragged: &Dragged) ->
     is_same_kind && is_wanted && !is_inside
 }
 
+/// If a person can drop files from another app on the node.
+pub(crate) fn accepts_files(tree: &RetainedTree, target: NodeId) -> bool {
+    (tree.node(target).and_then(crate::tree::Node::frame))
+        .is_some_and(|frame| frame.drops.iter().any(|kind| **kind == *FILES))
+}
+
 /// Makes a target of the element. It needs no state in GPUI.
+///
+/// GPUI makes a drag from files of another app, and gives its value only to a listener for the moves of the
+/// mouse. So each target tells the shim about it, also one that does not accept files. Else a drop of files
+/// would look like a drop of what a person dragged before.
 pub(crate) fn accept_drops<S: EventSink>(
     element: &mut impl InteractiveElement,
     id: NodeId,
@@ -56,6 +79,14 @@ pub(crate) fn accept_drops<S: EventSink>(
         MouseButton::Left,
         move |up: &MouseUpEvent, window: &mut Window, cx: &mut App| {
             host.dropped(id, up, window, cx);
+        },
+    );
+    let host = sink.clone();
+    interactivity.on_drag_move(
+        move |moved: &DragMoveEvent<ExternalPaths>, window: &mut Window, cx: &mut App| {
+            let files = moved.drag(cx).paths().iter();
+            let files = files.map(|path| path.to_string_lossy().into_owned());
+            host.files_dragged(files.collect(), window, cx);
         },
     );
 }
@@ -74,6 +105,14 @@ pub(crate) fn drag_over_style<S: EventSink>(
             style
         }
     }
+}
+
+/// The same for files from another app.
+pub(crate) fn files_over_style(
+    frame: &Frame,
+) -> impl Fn(StyleRefinement, &ExternalPaths, &mut Window, &mut App) -> StyleRefinement + 'static {
+    let styles = frame.styles.drag_over.clone();
+    move |style, _files, _window, _cx| refined(style, &styles)
 }
 
 /// Lets a person drag the element. GPUI keeps the place of the press in the state of the element.

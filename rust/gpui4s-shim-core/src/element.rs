@@ -27,6 +27,7 @@ use crate::tree::{
     TextFieldNode,
 };
 use std::ops::Range;
+use std::rc::Rc;
 
 /// The number of levels that the shim draws. The root of a window is level 1.
 ///
@@ -108,6 +109,9 @@ pub(crate) trait EventSink: FieldHost {
 
     /// If a person can drop this on the node.
     fn accepts(&self, target: NodeId, dragged: &Dragged) -> bool;
+
+    /// A person moves files from another app over the window.
+    fn files_dragged(&self, files: Rc<[String]>, window: &mut Window, cx: &mut App);
 
     /// The left mouse button went up over a node that accepts drops.
     fn dropped(&self, target: NodeId, up: &MouseUpEvent, window: &mut Window, cx: &mut App);
@@ -506,6 +510,9 @@ impl<S: EventSink> Builder<'_, S> {
         drag::accept_drops(&mut element, id, frame, self.sink);
         if !frame.drops.is_empty() && !frame.styles.drag_over.is_empty() {
             element = element.drag_over(drag::drag_over_style(self.sink, id, frame));
+            if frame.drops.iter().any(|kind| **kind == *drag::FILES) {
+                element = element.drag_over(drag::files_over_style(frame));
+            }
         }
         // Only a build with `test-support` keeps the selector.
         let element = element.debug_selector(|| debug_selector(id));

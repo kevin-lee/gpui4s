@@ -3,7 +3,18 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{CanvasSize, ClipboardError, CloseQuestion, Paint, Pixels}
+import gpui4s.core.{
+  CanvasSize,
+  ClipboardError,
+  CloseQuestion,
+  FileDialogError,
+  FilePath,
+  OpenOptions,
+  Paint,
+  Pixels,
+  PlatformFeature,
+  SaveOptions
+}
 import gpui4s.protocol.*
 import gpui4s.runtime.{Backend, BackendError}
 
@@ -15,6 +26,19 @@ import scala.concurrent.{Future, Promise}
 enum CloseAnswer derives Eq, Show {
   case Wait
   case QuitNow
+}
+
+/** A file dialog that waits for an answer. */
+enum FileDialog derives Eq, Show {
+  case OpenFiles(id: RequestId, options: OpenOptions)
+  case OpenFolders(id: RequestId, options: OpenOptions)
+  case SaveFile(id: RequestId, options: SaveOptions)
+
+  private[testkit] def request: RequestId = this match {
+    case OpenFiles(id, _) => id
+    case OpenFolders(id, _) => id
+    case SaveFile(id, _) => id
+  }
 }
 
 /** A backend that keeps a [[ReferenceTree]] in place of a window. A test sends events to it and reads the tree.
@@ -33,6 +57,7 @@ enum CloseAnswer derives Eq, Show {
 final class ReferenceBackend private (
   state: AtomicReference[ReferenceBackend.State],
   wakeSignal: AtomicReference[Promise[Unit]],
+  override val missing: Set[PlatformFeature],
 ) extends Backend {
 
   override def protocolVersion: Int = ProtocolVersion.Current
@@ -57,6 +82,7 @@ final class ReferenceBackend private (
             focused = current.focused ::: ReferenceBackend.focusedBy(batch),
             fields = ReferenceBackend.fieldsAfter(batch, current.fields),
             clipboard = ReferenceBackend.clipboardAfter(batch, current.clipboard),
+            dialogs = current.dialogs ::: ReferenceBackend.dialogsOf(batch),
           )
         }
         ().asRight
@@ -140,6 +166,15 @@ final class ReferenceBackend private (
       state.getAndUpdate(current => current.copy(clipboard = current.clipboard.copy(requests = List.empty)))
     send(requests.clipboard.requests.map(Event.ClipboardRead(_, result)))
   }
+
+  /** The file dialogs that are open, the first one first. */
+  def dialogs: List[FileDialog] = state.get.dialogs
+
+  /** Answers the first open file dialog. `None` cancels it. It does nothing when no dialog is open. */
+  def answerDialog(result: Either[FileDialogError, Option[List[FilePath]]]): Unit =
+    state.getAndUpdate(current => current.copy(dialogs = current.dialogs.drop(1))).dialogs.headOption.foreach {
+      dialog => send(List(Event.PathsChosen(dialog.request, result)))
+    }
 
   /** Asks for the rows of a virtual list, as the shim does while it draws. The runtime answers before this function
     * returns.
@@ -230,6 +265,7 @@ object ReferenceBackend {
     fields: Map[NodeId, (TextRevision, String)],
     clipboard: Clipboard,
     sized: Set[NodeId],
+    dialogs: List[FileDialog],
   )
 
   /** @param requests the questions that wait for an answer */
@@ -254,6 +290,13 @@ object ReferenceBackend {
       case (clipboard, _) => clipboard
     }
 
+  private def dialogsOf(batch: Array[Byte]): List[FileDialog] =
+    CommandCodec.decode(batch).toList.flatMap(_.messages).collect {
+      case Command.ChoosePaths(request, PathKind.Files, options) => FileDialog.OpenFiles(request, options)
+      case Command.ChoosePaths(request, PathKind.Folders, options) => FileDialog.OpenFolders(request, options)
+      case Command.ChooseSavePath(request, options) => FileDialog.SaveFile(request, options)
+    }
+
   private def focusedBy(batch: Array[Byte]): List[NodeId] =
     CommandCodec.decode(batch).toList.flatMap(_.messages).collect { case Command.FocusNode(id) => id }
 
@@ -269,11 +312,26 @@ object ReferenceBackend {
       before.orElse(if (asks) tree.closeQuestion else none)
   }
 
-  def create(): ReferenceBackend =
+  /** A backend with all features, as on the desktop. */
+  def create(): ReferenceBackend = without(Set.empty)
+
+  /** A backend that does not have these features. A browser has none of them. */
+  def without(missing: Set[PlatformFeature]): ReferenceBackend =
     new ReferenceBackend(
       new AtomicReference(
-        State(ReferenceTree.empty, none, 0, none, List.empty, Map.empty, Clipboard(none, List.empty), Set.empty)
+        State(
+          ReferenceTree.empty,
+          none,
+          0,
+          none,
+          List.empty,
+          Map.empty,
+          Clipboard(none, List.empty),
+          Set.empty,
+          List.empty,
+        )
       ),
       new AtomicReference(Promise[Unit]()),
+      missing,
     )
 }

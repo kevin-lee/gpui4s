@@ -2,27 +2,13 @@
 
 use gpui::{KeybindingKeystroke, Keystroke};
 
+use crate::menus::shortcut_keystroke;
 use crate::protocol::{NodeId, Shortcut};
 use crate::tree::{Node, RetainedTree};
 
 /// GPUI decides if the keys are the same. It knows, for example, that a person types `?` with Shift.
 fn is_pressed(shortcut: &Shortcut, keystroke: &Keystroke, is_mac: bool) -> bool {
-    let Shortcut {
-        key,
-        modifiers,
-        secondary,
-    } = shortcut;
-    let expected = Keystroke {
-        modifiers: gpui::Modifiers {
-            control: modifiers.control || (*secondary && !is_mac),
-            alt: modifiers.alt,
-            shift: modifiers.shift,
-            platform: modifiers.platform || (*secondary && is_mac),
-            function: modifiers.function,
-        },
-        key: key.clone(),
-        key_char: None,
-    };
+    let expected = shortcut_keystroke(shortcut, is_mac);
     keystroke.should_match(&KeybindingKeystroke::from_keystroke(expected))
 }
 

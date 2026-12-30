@@ -37,6 +37,27 @@ fn one_of<A: Copy + std::fmt::Debug + 'static>(values: &'static [A]) -> impl Str
     prop::sample::select(values)
 }
 
+/// With at most 3 levels of submenus.
+fn any_menu_item() -> impl Strategy<Value = MenuItem> {
+    let line = prop_oneof![
+        Just(MenuItem::Separator),
+        (any::<(String, String)>(), one_of(MenuMark::ALL)).prop_map(|((label, action), mark)| {
+            MenuItem::Call {
+                label,
+                action,
+                mark,
+            }
+        }),
+        (any::<String>(), one_of(MenuCommand::ALL))
+            .prop_map(|(label, command)| MenuItem::Standard { label, command }),
+    ];
+    line.prop_recursive(3, 12, 4, |item| {
+        (any::<String>(), vec(item, 0..4)).prop_map(|(title, items)| MenuItem::Submenu {
+            menu: Menu { title, items },
+        })
+    })
+}
+
 arbitrary! {
     NodeId => any::<u64>().prop_map(NodeId);
     WindowId => any::<u64>().prop_map(WindowId);
@@ -49,6 +70,19 @@ arbitrary! {
         Just(ClipboardResult::Unavailable),
         any::<String>().prop_map(|message| ClipboardResult::Denied { message }),
     ];
+    PathsResult => prop_oneof![
+        Just(PathsResult::Cancelled),
+        vec(any::<String>(), 0..4).prop_map(|paths| PathsResult::Chosen { paths }),
+        Just(PathsResult::Unavailable),
+        any::<String>().prop_map(|path| PathsResult::NotUnicode { path }),
+        any::<String>().prop_map(|message| PathsResult::Failed { message }),
+    ];
+    OpenOptions => (one_of(PathCount::ALL), any::<Option<String>>())
+        .prop_map(|(count, button_label)| OpenOptions { count, button_label });
+    SaveOptions => any::<(Option<String>, Option<String>)>()
+        .prop_map(|(folder, name)| SaveOptions { folder, name });
+    Menu => (any::<String>(), vec(any_menu_item(), 0..4))
+        .prop_map(|(title, items)| Menu { title, items });
     ImageStyle => (one_of(ObjectFit::ALL), one_of(ImageColors::ALL))
         .prop_map(|(object_fit, colors)| ImageStyle { object_fit, colors });
     ImageSource => prop_oneof![
@@ -207,6 +241,12 @@ arbitrary! {
         (any::<NodeId>(), vec(any::<Paint>(), 0..6))
             .prop_map(|(id, paints)| Command::SetDrawing { id, paints }),
         vec(any::<KeyBinding>(), 0..4).prop_map(|bindings| Command::SetKeyBindings { bindings }),
+        vec(any::<Menu>(), 0..3).prop_map(|menus| Command::SetMenus { menus }),
+        (any::<(RequestId, OpenOptions)>(), one_of(PathKind::ALL)).prop_map(
+            |((request, options), kind)| Command::ChoosePaths { request, kind, options }
+        ),
+        any::<(RequestId, SaveOptions)>()
+            .prop_map(|(request, options)| Command::ChooseSavePath { request, options }),
         any::<String>().prop_map(|text| Command::WriteClipboard { text }),
         any::<RequestId>().prop_map(|request| Command::ReadClipboard { request }),
         any::<(ImageId, ImageSource)>()
@@ -298,6 +338,14 @@ arbitrary! {
                 modifiers,
             }
         ),
+        (
+            (any::<NodeId>(), vec(any::<String>(), 0..4)),
+            any::<((Position, Position), (Pixels, Pixels), Modifiers)>(),
+        ).prop_map(
+            |((target, files), ((position, origin), (width, height), modifiers))| {
+                Event::FilesDropped { target, files, position, origin, width, height, modifiers }
+            }
+        ),
         any::<(NodeId, Pixels, Pixels)>()
             .prop_map(|(node, width, height)| Event::CanvasResized { node, width, height }),
         any::<(NodeId, String)>()
@@ -305,6 +353,8 @@ arbitrary! {
         any::<NodeId>().prop_map(|node| Event::Dismissed { node }),
         any::<(RequestId, ClipboardResult)>()
             .prop_map(|(request, result)| Event::ClipboardRead { request, result }),
+        any::<(RequestId, PathsResult)>()
+            .prop_map(|(request, result)| Event::PathsChosen { request, result }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
         any::<WindowId>().prop_map(|id| Event::WindowClosed { id }),
         any::<(WindowId, String)>().prop_map(|(id, message)| Event::StartFailed {
@@ -388,7 +438,7 @@ proptest! {
     #[test]
     fn random_bytes_after_the_header_never_make_the_decoder_panic(
         count in 0_u32..4,
-        code in 0_u16..0x64,
+        code in 0_u16..0x90,
         payload in vec(any::<u8>(), 0..64),
         rest in vec(any::<u8>(), 0..32),
     ) {

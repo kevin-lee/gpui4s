@@ -182,6 +182,16 @@ object ProtocolGens {
         height  <- genAbsoluteLength
         indexes <- Gen.list(genRowIndex, Range.linear(0, 20))
       } yield Command.SetRows(id, count, height, indexes),
+      Gen.list(genMenu, Range.linear(0, 3)).map(Command.SetMenus(_)),
+      for {
+        request <- genRequestId
+        kind    <- genOf(PathKind.values)
+        options <- genOpenOptions
+      } yield Command.ChoosePaths(request, kind, options),
+      for {
+        request <- genRequestId
+        options <- genSaveOptions
+      } yield Command.ChooseSavePath(request, options),
       genText.map(Command.WriteClipboard(_)),
       genRequestId.map(Command.ReadClipboard(_)),
       for {
@@ -217,6 +227,16 @@ object ProtocolGens {
       genText.option.map(text => Right(text)),
       Gen.constant(Left(ClipboardError.Unavailable)),
       genText.map(reason => Left(ClipboardError.Denied(reason))),
+    )
+
+  def genFilePaths: Gen[List[FilePath]] = Gen.list(genFilePath, Range.linear(0, 4))
+
+  def genPathsResult: Gen[Either[FileDialogError, Option[List[FilePath]]]] =
+    Gen.choice1(
+      genFilePaths.option.map(paths => Right(paths)),
+      Gen.constant(Left(FileDialogError.Unavailable)),
+      genText.map(path => Left(FileDialogError.NotUnicode(path))),
+      genText.map(reason => Left(FileDialogError.Failed(reason))),
     )
 
   def genCommands: Gen[List[Command]] = Gen.list(genCommand, Range.linear(0, 20))
@@ -282,6 +302,19 @@ object ProtocolGens {
         height    <- genPixels
         modifiers <- genModifiers
       } yield Event.Dropped(target, source, position, Bounds(origin, width, height), modifiers),
+      for {
+        target    <- genNodeId
+        files     <- genFilePaths
+        position  <- genPosition
+        origin    <- genPosition
+        width     <- genPixels
+        height    <- genPixels
+        modifiers <- genModifiers
+      } yield Event.FilesDropped(target, files, position, Bounds(origin, width, height), modifiers),
+      for {
+        request <- genRequestId
+        result  <- genPathsResult
+      } yield Event.PathsChosen(request, result),
       for {
         node   <- genNodeId
         action <- genText

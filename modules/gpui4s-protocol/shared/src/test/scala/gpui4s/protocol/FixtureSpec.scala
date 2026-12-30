@@ -1,5 +1,6 @@
 package gpui4s.protocol
 
+import cats.syntax.show.*
 import gpui4s.core.*
 import hedgehog.*
 import hedgehog.runner.*
@@ -301,6 +302,15 @@ object FixtureSpec extends Properties {
       ),
       Command.SetKeyBindings(List.empty),
     ),
+    "set-menus"                 -> List(Command.SetMenus(menus), Command.SetMenus(List.empty)),
+    "choose-paths"              -> List(
+      Command.ChoosePaths(RequestId(1L), PathKind.Files, OpenOptions.many.button("가져오기")),
+      Command.ChoosePaths(RequestId(-1L), PathKind.Folders, OpenOptions.one),
+    ),
+    "choose-save-path"          -> List(
+      Command.ChooseSavePath(RequestId(2L), SaveOptions.named("한글 파일.txt").in(FilePath("/tmp/새 폴더"))),
+      Command.ChooseSavePath(RequestId(3L), SaveOptions.default),
+    ),
     "write-clipboard"           -> List(Command.WriteClipboard("é\n한글")),
     "read-clipboard"            -> List(Command.ReadClipboard(RequestId(-1L))),
     "open-window"               -> List(
@@ -418,6 +428,29 @@ object FixtureSpec extends Properties {
         Set(ModifierKey.Alt),
       )
     ),
+    "files-dropped"    -> List(
+      Event.FilesDropped(
+        node(1),
+        List(FilePath("/tmp/한글 파일.txt"), FilePath("/tmp/b")),
+        position(1f, 2f),
+        Bounds(position(-3f, 4.5f), Pixels(5f), Pixels(6f)),
+        Set(ModifierKey.Shift),
+      ),
+      Event.FilesDropped(
+        node(-1),
+        List.empty,
+        position(0f, 0f),
+        Bounds(position(0f, 0f), Pixels(0f), Pixels(0f)),
+        Set.empty,
+      ),
+    ),
+    "paths-chosen"     -> List(
+      Right(None),
+      Right(Some(List(FilePath("/tmp/한글 파일.txt"), FilePath("/tmp/b")))),
+      Left(FileDialogError.Unavailable),
+      Left(FileDialogError.NotUnicode("/tmp/\ufffd.txt")),
+      Left(FileDialogError.Failed("no dialog")),
+    ).map(Event.PathsChosen(RequestId(1L), _)),
     "canvas-resized"   -> List(Event.CanvasResized(node(1), Pixels(320.5f), Pixels(0f))),
     "clipboard-read"   -> List(
       Right(None),
@@ -498,7 +531,26 @@ object FixtureSpec extends Properties {
     "unknown-arc-size"            -> ProtocolError.UnknownCode(CodeKind.ArcSize, 2L, 48),
     "unknown-arc-direction"       -> ProtocolError.UnknownCode(CodeKind.ArcDirection, 2L, 49),
     "unknown-text-align"          -> ProtocolError.UnknownCode(CodeKind.TextAlign, 3L, 43),
+    "unknown-path-kind"           -> ProtocolError.UnknownCode(CodeKind.PathKind, 2L, 26),
+    "unknown-path-count"          -> ProtocolError.UnknownCode(CodeKind.PathCount, 2L, 27),
+    "unknown-menu-item"           -> ProtocolError.UnknownCode(CodeKind.MenuItem, 4L, 30),
+    "unknown-menu-mark"           -> ProtocolError.UnknownCode(CodeKind.MenuMark, 2L, 39),
+    "unknown-menu-command"        -> ProtocolError.UnknownCode(CodeKind.MenuCommand, 13L, 35),
+    "menu-count-too-large"        -> ProtocolError.LengthTooLarge(2L, 15, 18),
+    "too-many-menu-levels"        -> ProtocolError.UnknownCode(CodeKind.MenuItem, 3L, 102),
     "image-length-too-large"      -> ProtocolError.LengthTooLarge(3L, 2, 28),
+  )
+
+  /** Each kind of item, each mark and each command. */
+  private lazy val menus: List[Menu] = List(
+    Menu("App", MenuCommand.values.toList.map(command => MenuItem.Standard(command.show, command))),
+    Menu("파일")(
+      MenuItem("열기", Action("open")),
+      MenuItem.separator,
+      MenuItem("Wrap", Action("wrap")).marked(MenuMark.Checked),
+      MenuItem.submenu("Recent")(MenuItem("a", Action("a"))),
+    ),
+    Menu("", List.empty),
   )
 
   /** Each kind of paint and each kind of step. */
@@ -556,6 +608,7 @@ object FixtureSpec extends Properties {
     "scroll-lines-nan"         -> ProtocolError.NumberOutOfRange(NumberKind.Lines, 39),
     "unknown-key-press"        -> ProtocolError.UnknownCode(CodeKind.KeyPress, 2L, 33),
     "unknown-clipboard-result" -> ProtocolError.UnknownCode(CodeKind.ClipboardResult, 4L, 26),
+    "unknown-paths-result"     -> ProtocolError.UnknownCode(CodeKind.PathsResult, 5L, 26),
     "unknown-key-char"         -> ProtocolError.UnknownCode(CodeKind.KeyChar, 2L, 31),
     "unknown-start-failure"    -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
     "invalid-utf8"             -> ProtocolError.InvalidUtf8(23),

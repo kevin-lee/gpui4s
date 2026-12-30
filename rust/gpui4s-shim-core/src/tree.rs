@@ -13,9 +13,10 @@ use std::rc::Rc;
 use crate::drawing::Drawing;
 use crate::protocol::{
     AbsoluteLength, Animation, ChildIndex, CloseQuestion, Command, EventKind, Focusability,
-    ImageFormat, ImageId, ImageSource, ImageStyle, KeyBinding, Layer, Listeners, NodeId, NodeKind,
-    Overflow, Pixels, ProtocolError, RequestId, RowCount, RowIndex, StyleProperty, StyleState,
-    TextRevision, TextUpdate, Transition, WindowId, WindowOptions, decode_commands,
+    ImageFormat, ImageId, ImageSource, ImageStyle, KeyBinding, Layer, Listeners, Menu, NodeId,
+    NodeKind, OpenOptions, Overflow, PathKind, Pixels, ProtocolError, RequestId, RowCount,
+    RowIndex, SaveOptions, StyleProperty, StyleState, TextRevision, TextUpdate, Transition,
+    WindowId, WindowOptions, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -502,6 +503,19 @@ pub enum WindowTask {
     ReadClipboard {
         request: RequestId,
     },
+    /// The menus or the keys of their items changed.
+    ShowMenus,
+    /// A node handles different actions, so an item of the menus can become gray.
+    CheckMenus,
+    ChoosePaths {
+        request: RequestId,
+        kind: PathKind,
+        options: OpenOptions,
+    },
+    ChooseSavePath {
+        request: RequestId,
+        options: SaveOptions,
+    },
 }
 
 /// What a batch did with the text fields. The caller has the text that a person typed.
@@ -520,6 +534,15 @@ pub struct Changes {
     pub fields: Vec<FieldChange>,
 }
 
+impl Changes {
+    /// Adds the task one time for each batch.
+    fn add_once(&mut self, task: WindowTask) {
+        if !self.tasks.contains(&task) {
+            self.tasks.push(task);
+        }
+    }
+}
+
 /// The state of an app as Scala described it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RetainedTree {
@@ -530,6 +553,7 @@ pub struct RetainedTree {
     images: HashMap<ImageId, ImageSource>,
     close_question: Option<CloseQuestion>,
     key_bindings: Vec<KeyBinding>,
+    menus: Vec<Menu>,
     quit: bool,
 }
 
@@ -647,6 +671,10 @@ impl RetainedTree {
         &self.key_bindings
     }
 
+    pub fn menus(&self) -> &[Menu] {
+        &self.menus
+    }
+
     /// The app got the command `Quit`.
     pub fn has_quit(&self) -> bool {
         self.quit
@@ -670,6 +698,10 @@ impl RetainedTree {
             .iter()
             .any(|command| matches!(command, Command::SetKeyBindings { .. }))
             .then(|| self.key_bindings.clone());
+        let old_menus = commands
+            .iter()
+            .any(|command| matches!(command, Command::SetMenus { .. }))
+            .then(|| self.menus.clone());
         let mut changes = Changes::default();
         for command in commands {
             if let Err(error) = self.apply(command, &mut saved, &mut changes) {
@@ -681,6 +713,9 @@ impl RetainedTree {
                 self.close_question = old_question;
                 if let Some(bindings) = old_bindings {
                     self.key_bindings = bindings;
+                }
+                if let Some(menus) = old_menus {
+                    self.menus = menus;
                 }
                 return Err(error);
             }
@@ -940,6 +975,9 @@ impl RetainedTree {
             }
             Command::SetActions { id, actions } => {
                 self.frame_mut(id, saved)?.actions = actions;
+                if !self.menus.is_empty() {
+                    changes.add_once(WindowTask::CheckMenus);
+                }
             }
             Command::SetLayer { id, layer } => {
                 if !matches!(self.existing(id)?, Node::Div(_)) {
@@ -980,7 +1018,29 @@ impl RetainedTree {
                 }
                 changes.redraw = true;
             }
-            Command::SetKeyBindings { bindings } => self.key_bindings = bindings,
+            Command::SetKeyBindings { bindings } => {
+                self.key_bindings = bindings;
+                // The items of the menus show their keys.
+                if !self.menus.is_empty() {
+                    changes.add_once(WindowTask::ShowMenus);
+                }
+            }
+            Command::SetMenus { menus } => {
+                self.menus = menus;
+                changes.add_once(WindowTask::ShowMenus);
+            }
+            Command::ChoosePaths {
+                request,
+                kind,
+                options,
+            } => changes.tasks.push(WindowTask::ChoosePaths {
+                request,
+                kind,
+                options,
+            }),
+            Command::ChooseSavePath { request, options } => {
+                (changes.tasks).push(WindowTask::ChooseSavePath { request, options });
+            }
             Command::WriteClipboard { text } => {
                 changes.tasks.push(WindowTask::WriteClipboard { text });
             }
@@ -1262,6 +1322,9 @@ impl RetainedTree {
                     bindings: self.key_bindings.clone(),
                 }),
             )
+            .chain((!self.menus.is_empty()).then(|| Command::SetMenus {
+                menus: self.menus.clone(),
+            }))
             .chain(self.quit.then_some(Command::Quit))
             .collect()
     }

@@ -50,6 +50,7 @@ final private[gpui4s] case class LoopState[Model, Msg](
   work: MarkedWork,
   requests: Requests[Msg],
   keyBindings: List[KeyBinding],
+  menus: List[Menu],
 )
 
 /** The Model-View-Update (MVU) loop as pure functions. [[Runtime]] does the side effects that they describe.
@@ -60,6 +61,9 @@ private[gpui4s] object Loop {
 
   /** The first version has one window for each app. */
   val MainWindow: WindowId = WindowId(1L)
+
+  /** What an app gives for each model beside the view. */
+  final case class Extras[Model](keyBindings: Model => List[KeyBinding], menus: Model => List[Menu])
 
   /** The result of a pass.
     *
@@ -86,41 +90,64 @@ private[gpui4s] object Loop {
   def start[F[*], Model, Msg](
     program: Program[F, Model, Msg],
     window: WindowOptions,
-    keyBindings: Model => List[KeyBinding],
+    extras: Extras[Model],
   ): Either[Throwable, Started[Model, Msg]] = {
     val (model, _) = program.init
     // The functions of the memos are a part of `view`, and `create` calls them.
     Either.catchNonFatal(RenderedTree.create(program.view(model))).map { rendering =>
-      val bound = bind(List.empty, keyBindings, model)
+      val bound = bind(List.empty, List.empty, extras, model)
       Started(
-        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty, Requests.empty, bound.bindings),
+        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty, Requests.empty, bound.bindings, bound.menus),
         rendering.commands ::: Command.OpenWindow(MainWindow, window, rendering.tree.root) :: bound.commands,
         rendering.errors ::: bound.errors,
       )
     }
   }
 
-  final private case class Bound(bindings: List[KeyBinding], commands: List[Command], errors: List[RuntimeError])
+  final private case class Bound(
+    bindings: List[KeyBinding],
+    menus: List[Menu],
+    commands: List[Command],
+    errors: List[RuntimeError],
+  )
 
-  /** The key bindings for the model. When the function of the app throws, the earlier ones stay. */
+  /** The key bindings and the menus for the model. When a function of the app throws, the earlier ones stay. */
   private def bind[Model](
-    before: List[KeyBinding],
-    keyBindings: Model => List[KeyBinding],
+    oldBindings: List[KeyBinding],
+    oldMenus: List[Menu],
+    extras: Extras[Model],
     model: Model,
-  ): Bound = Either.catchNonFatal(keyBindings(model)) match {
-    case Right(bindings) if bindings === before => Bound(before, List.empty, List.empty)
-    case Right(bindings) => Bound(bindings, List(Command.SetKeyBindings(bindings)), List.empty)
-    case Left(cause) => Bound(before, List.empty, List(RuntimeError.AppFailed(AppFunction.KeyBindings, cause)))
+  ): Bound = {
+    val bindings = Either.catchNonFatal(extras.keyBindings(model))
+    val menus    = Either.catchNonFatal(extras.menus(model).map(limited(_, 0)))
+    Bound(
+      bindings.getOrElse(oldBindings),
+      menus.getOrElse(oldMenus),
+      bindings.toOption.filter(_ =!= oldBindings).map(Command.SetKeyBindings(_)).toList :::
+        menus.toOption.filter(_ =!= oldMenus).map(Command.SetMenus(_)).toList,
+      bindings.left.toOption.map(RuntimeError.AppFailed(AppFunction.KeyBindings, _)).toList :::
+        menus.left.toOption.map(RuntimeError.AppFailed(AppFunction.Menus, _)).toList,
+    )
   }
 
-  /** Handles everything that waits: `update` runs for each message, and then `view` and `keyBindings` run one
+  /** The menu with no submenu below the last level, because the backend rejects such a batch. `Menu.MaxLevels` also limits
+    * the recursion.
+    */
+  @SuppressWarnings(Array("org.wartremover.warts.Recursion"))
+  private def limited(menu: Menu, level: Int): Menu = menu.copy(items = menu.items.flatMap {
+    case MenuItem.Submenu(submenu) =>
+      if (level < Menu.MaxLevels) List(MenuItem.Submenu(limited(submenu, level + 1))) else List.empty
+    case item @ (MenuItem.Separator | MenuItem.Call(_, _, _) | MenuItem.Standard(_, _)) => List(item)
+  })
+
+  /** Handles everything that waits: `update` runs for each message, and then `view`, `keyBindings` and `menus` run one
     * time.
     *
     * All events of a pass use the handlers of the tree that the user saw.
     */
   def pass[F[*], Model, Msg](
     program: Program[F, Model, Msg],
-    keyBindings: Model => List[KeyBinding],
+    extras: Extras[Model],
     state: LoopState[Model, Msg],
     inbound: List[Inbound[Msg]],
   ): Step[F, Model, Msg] = {
@@ -138,13 +165,19 @@ private[gpui4s] object Loop {
     val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree))
     // The window shows what a person typed, also when `view` fails.
     val tree     = state.tree.copy(fields = progress.fields)
-    val next     = LoopState(progress.phase, progress.model, tree, progress.work, progress.requests, state.keyBindings)
+    val next     = state.copy(
+      phase = progress.phase,
+      model = progress.model,
+      tree = tree,
+      work = progress.work,
+      requests = progress.requests,
+    )
     (progress.phase, progress.rendered) match {
       case (Phase.Ended(_), _) | (_, Rendered.Same) =>
         Step(next, List.empty, progress.cmd, progress.errors.toList)
       case (Phase.Starting | Phase.Running, Rendered.Old) =>
-        val bound = bind(state.keyBindings, keyBindings, progress.model)
-        val ready = next.copy(keyBindings = bound.bindings)
+        val bound = bind(state.keyBindings, state.menus, extras, progress.model)
+        val ready = next.copy(keyBindings = bound.bindings, menus = bound.menus)
         Either.catchNonFatal(RenderedTree.update(tree, program.view(progress.model))) match {
           case Right(rendering) =>
             val errors = progress.errors.toList ::: rendering.errors ::: bound.errors
@@ -334,19 +367,25 @@ private[gpui4s] object Loop {
     case Event.Dismissed(node) =>
       handleNodeEvent(program, tree, progress, node, ())(_.dismiss.map(msg => _ => msg.some))
     case Event.Dropped(target, source, position, bounds, modifiers) =>
-      drop(program, tree, progress, target, source, DropEvent(position, bounds, modifiers))
+      tree.handlers(source).flatMap(_.drag) match {
+        case Some(dragged) => drop(program, tree, progress, target, dragged, DropEvent(position, bounds, modifiers))
+        case None => fail(progress, RuntimeError.HandlerNotFound(source))
+      }
+    case Event.FilesDropped(target, files, position, bounds, modifiers) =>
+      val dragged = DragSource(DragType.files, files)
+      drop(program, tree, progress, target, dragged, DropEvent(position, bounds, modifiers))
     // It is a request, and `answer` handles it.
     case Event.CanvasResized(node, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.RowsNeeded(node, _, _, _) => fail(progress, RuntimeError.HandlerNotFound(node))
     case Event.ClipboardRead(request, result) =>
-      progress.requests.take(request) match {
-        case Some((requests, toMsg)) =>
-          val answered = progress.copy(requests = requests)
-          Either.catchNonFatal(toMsg(result)) match {
-            case Right(msg) => update(program, answered, msg)
-            case Left(cause) => fail(answered, RuntimeError.AppFailed(AppFunction.ReadClipboardToMsg, cause))
-          }
-        case None => fail(progress, RuntimeError.UnknownRequest(request))
+      answerQuestion(program, progress, request, result, AppFunction.ReadClipboardToMsg) {
+        case Requests.Question.Clipboard(toMsg) => toMsg.some
+        case Requests.Question.Paths(_) => none
+      }
+    case Event.PathsChosen(request, result) =>
+      answerQuestion(program, progress, request, result, AppFunction.FileDialogToMsg) {
+        case Requests.Question.Paths(toMsg) => toMsg.some
+        case Requests.Question.Clipboard(_) => none
       }
     case Event.WindowOpened(MainWindow) =>
       progress.phase match {
@@ -366,29 +405,43 @@ private[gpui4s] object Loop {
       fail(progress.copy(phase = Phase.Ended(EndReason.StartFailed(failure))), RuntimeError.StartFailed(failure))
   }
 
+  private def answerQuestion[F[*], Model, Msg, A](
+    program: Program[F, Model, Msg],
+    progress: Progress[F, Model, Msg],
+    request: RequestId,
+    answer: A,
+    function: AppFunction,
+  )(select: Requests.Question[Msg] => Option[A => Msg]): Progress[F, Model, Msg] =
+    progress.requests.take(request)(select) match {
+      case Some((requests, toMsg)) =>
+        val answered = progress.copy(requests = requests)
+        Either.catchNonFatal(toMsg(answer)) match {
+          case Right(msg) => update(program, answered, msg)
+          case Left(cause) => fail(answered, RuntimeError.AppFailed(function, cause))
+        }
+      case None => fail(progress, RuntimeError.UnknownRequest(request))
+    }
+
   /** The backend knows only the name of a kind, so the runtime also compares the kinds. */
   private def drop[F[*], Model, Msg](
     program: Program[F, Model, Msg],
     tree: RenderedTree[Msg],
     progress: Progress[F, Model, Msg],
     target: NodeId,
-    source: NodeId,
+    dragged: DragSource[?],
     event: DropEvent,
-  ): Progress[F, Model, Msg] =
-    tree.handlers(source).flatMap(_.drag) match {
-      case Some(dragged) =>
-        val hasOtherKind = tree.handlers(target).exists { handlers =>
-          handlers.drops.exists(_.dragType.name === dragged.dragType.name) &&
-          !handlers.drops.exists(_.dragType.isSame(dragged.dragType))
-        }
-        if (hasOtherKind)
-          fail(progress, RuntimeError.DragTypesDiffer(dragged.dragType.name))
-        else
-          handleNodeEvent(program, tree, progress, target, event) { handlers =>
-            handlers.drops.find(_.dragType.isSame(dragged.dragType)).map(handler => handler.accept(dragged, _).flatten)
-          }
-      case None => fail(progress, RuntimeError.HandlerNotFound(source))
+  ): Progress[F, Model, Msg] = {
+    val hasOtherKind = tree.handlers(target).exists { handlers =>
+      handlers.drops.exists(_.dragType.name === dragged.dragType.name) &&
+      !handlers.drops.exists(_.dragType.isSame(dragged.dragType))
     }
+    if (hasOtherKind)
+      fail(progress, RuntimeError.DragTypesDiffer(dragged.dragType.name))
+    else
+      handleNodeEvent(program, tree, progress, target, event) { handlers =>
+        handlers.drops.find(_.dragType.isSame(dragged.dragType)).map(handler => handler.accept(dragged, _).flatten)
+      }
+  }
 
   private def handleNodeEvent[F[*], Model, Msg, E](
     program: Program[F, Model, Msg],

@@ -26,7 +26,7 @@
 //! stays open until a person answers, also when the work ends before that.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,7 +41,8 @@ use gpui::{
 
 use crate::OnAppEnd;
 use crate::actions::called_action;
-use crate::drag::{self, Dragged};
+use crate::dialogs;
+use crate::drag::{self, Drag, Dragged};
 use crate::drawing::Drawing;
 use crate::element::{
     EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_dragged_copy, build_root, build_rows,
@@ -51,15 +52,18 @@ use crate::handles::Handles;
 use crate::images;
 use crate::layers::MAX_LAYERS;
 use crate::list::needed_rows;
+use crate::menus;
 #[cfg(any(test, feature = "drawn-texts"))]
 use crate::protocol::Paint;
 use crate::protocol::{
-    ClipboardResult, Event, EventKind, ImageId, Layer, NodeId, Placement, RequestId, RowCount,
-    RowIndex, StartFailure, WindowId, encode_events,
+    ClipboardResult, Event, EventKind, ImageId, Layer, MenuCommand, NodeId, PathsResult, Placement,
+    RequestId, RowCount, RowIndex, StartFailure, WindowId, encode_events,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::text_field::FieldInput;
-use crate::text_field::{Changed, Field, FieldHost, finish_syllable};
+use crate::text_field::{
+    Changed, Field, FieldHost, finish_composition, finish_syllable, run_command,
+};
 use crate::tree::{BatchError, FieldChange, Node, RetainedTree, WindowTask};
 use crate::wake::WakeSignal;
 
@@ -123,6 +127,12 @@ struct State {
     answering: bool,
     /// The children of each virtual list that must stay, as Scala knows them.
     kept_rows: HashMap<NodeId, Vec<NodeId>>,
+    /// The actions that the items of the menus call.
+    menu_actions: BTreeSet<String>,
+    /// The ones of them that an element handles, as the menus show it.
+    available_actions: BTreeSet<String>,
+    /// A text field or the IME keeps the key that the platform handles now ([`Shim::refuse_key`]).
+    refuses_key: bool,
     /// The size of each canvas, as Scala knows it.
     canvas_sizes: HashMap<NodeId, Size<gpui::Pixels>>,
     #[cfg(any(test, feature = "drawn-texts"))]
@@ -266,6 +276,7 @@ impl Shim {
             }
         })
         .detach();
+        menus::listen(self, cx);
         // GPUI calls it before the process ends, for example for a quit from the Dock. It does not
         // call `on_window_closed` then.
         cx.on_app_quit({
@@ -427,6 +438,29 @@ impl Shim {
                 }
             }
             WindowTask::ReadClipboard { request } => self.read_clipboard(request, cx),
+            WindowTask::ShowMenus => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.menu_actions = menus::called_actions(state.tree.menus());
+                }
+                let available = self.find_available_actions(cx);
+                self.state.borrow_mut().available_actions = available;
+                self.show_menus(cx);
+            }
+            WindowTask::CheckMenus => {
+                let available = self.find_available_actions(cx);
+                if self.replace_available_actions(available) {
+                    self.show_menus(cx);
+                }
+            }
+            WindowTask::ChoosePaths {
+                request,
+                kind,
+                options,
+            } => dialogs::choose_paths(self, request, kind, options, cx),
+            WindowTask::ChooseSavePath { request, options } => {
+                dialogs::choose_save_path(self, request, options, cx);
+            }
             WindowTask::Ask => {
                 if let Some(window) = self.handles(|_| true).first() {
                     let _ = window.update(cx, |_view, window, cx| self.ask(window, cx));
@@ -453,6 +487,148 @@ impl Shim {
             cx.update(|cx| shim.send(Event::ClipboardRead { request, result }, cx));
         })
         .detach();
+    }
+
+    pub(crate) fn paths_chosen(
+        self: &Rc<Self>,
+        request: RequestId,
+        result: PathsResult,
+        cx: &mut App,
+    ) {
+        self.send(Event::PathsChosen { request, result }, cx);
+    }
+
+    fn show_menus(&self, cx: &mut App) {
+        let state = self.state.borrow();
+        menus::show(&state.tree, &state.available_actions, cx);
+    }
+
+    /// The window that a menu item is for: the active one, or the first one when none is active.
+    fn menu_window(&self, cx: &App) -> Option<WindowHandle<RootView>> {
+        let active = cx.active_window();
+        let handles = self.handles(|_| true);
+        (handles.iter())
+            .find(|handle| Some(**handle) == active)
+            .or(handles.first())
+            .and_then(|handle| handle.downcast::<RootView>())
+    }
+
+    fn find_available_actions(&self, cx: &mut App) -> BTreeSet<String> {
+        let found = self.menu_window(cx).and_then(|handle| {
+            (handle.update(cx, |view, window, _cx| self.available_in(view, window))).ok()
+        });
+        found.unwrap_or_default()
+    }
+
+    /// `true` means that an item becomes gray or stops to be gray.
+    fn replace_available_actions(&self, available: BTreeSet<String>) -> bool {
+        let state = &mut *self.state.borrow_mut();
+        let has_changed = state.available_actions != available;
+        state.available_actions = available;
+        has_changed
+    }
+
+    /// The actions of the menus that an element of this window handles now.
+    fn available_in(&self, view: &RootView, window: &Window) -> BTreeSet<String> {
+        let state = self.state.borrow();
+        let start = view.start_of_actions(&state.tree, window);
+        (state.menu_actions.iter())
+            .filter(|action| {
+                start.is_some_and(|start| menus::handler_of(&state.tree, start, action).is_some())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Makes the menus again when an item becomes gray or stops to be gray. The window calls it for each
+    /// frame, because the focus changes what an element handles.
+    fn check_menus(self: &Rc<Self>, view: &RootView, window: &Window, cx: &mut App) {
+        if self.state.borrow().menu_actions.is_empty() {
+            return;
+        }
+        let available = self.available_in(view, window);
+        if self.replace_available_actions(available) {
+            let shim = self.clone();
+            // GPUI draws now.
+            cx.defer(move |cx| shim.show_menus(cx));
+        }
+    }
+
+    /// A menu item called an action. The element that handles it is the same one as for a key binding.
+    pub(crate) fn call_from_menu(self: &Rc<Self>, action: &str, cx: &mut App) {
+        let Some(handle) = self.menu_window(cx).filter(|_| !self.state.borrow().asking) else {
+            return;
+        };
+        let node = handle.update(cx, |view, window, cx| {
+            let node = {
+                let tree = &self.state.borrow().tree;
+                (view.start_of_actions(tree, window))
+                    .and_then(|start| menus::handler_of(tree, start, action))
+            };
+            let focused = view.handles.focused(window);
+            if let Some(focused) = focused.filter(|_| node.is_some()) {
+                finish_composition(self, focused, window, cx);
+            }
+            node
+        });
+        if let Ok(Some(node)) = node {
+            let action = action.to_owned();
+            self.send(Event::ActionCalled { node, action }, cx);
+        }
+    }
+
+    pub(crate) fn run_menu_command(self: &Rc<Self>, command: MenuCommand, cx: &mut App) {
+        match command {
+            MenuCommand::Hide => return cx.hide(),
+            MenuCommand::HideOthers => return cx.hide_other_apps(),
+            MenuCommand::ShowAll => return cx.unhide_other_apps(),
+            // The same as the close button, for all windows.
+            MenuCommand::Quit if !self.has_question() => {
+                return close(self.handles(|_| true), cx);
+            }
+            _ => {}
+        }
+        let Some(handle) = self.menu_window(cx) else {
+            return;
+        };
+        // The window can be gone.
+        let _ = AnyWindowHandle::from(handle).update(cx, |_view, window, cx| {
+            if command == MenuCommand::Quit {
+                self.ask(window, cx);
+            } else if let Some(command) = menus::field_command(command) {
+                let focused = self.focused_field(window, cx);
+                // Another window has the keyboard while a file dialog is active.
+                if let Some(field) = focused.filter(|_| window.is_window_active()) {
+                    run_command(self, field, command, window, cx);
+                }
+            } else {
+                menus::run_in_window(self, command, window, cx);
+            }
+        });
+    }
+
+    fn focused_field(&self, window: &Window, cx: &App) -> Option<NodeId> {
+        let focused = Some(window.focused(cx)?);
+        (self.fields.borrow().iter())
+            .find(|(_, field)| field.focus == focused)
+            .map(|(id, _)| *id)
+    }
+
+    /// A text field or the IME keeps this key, or a question is open. When the window does not use the key,
+    /// the platform gives it to the menus, directly after this function and before its next event. Then the
+    /// item with this key must do nothing.
+    fn refuse_key(self: &Rc<Self>, cx: &mut App) {
+        if self.state.borrow().tree.menus().is_empty() {
+            return;
+        }
+        self.state.borrow_mut().refuses_key = true;
+        let shim = self.clone();
+        cx.spawn(async move |_cx| shim.state.borrow_mut().refuses_key = false)
+            .detach();
+    }
+
+    pub(crate) fn refuses_key(&self) -> bool {
+        self.state.borrow().refuses_key
     }
 
     fn focus(self: &Rc<Self>, node: NodeId, cx: &mut App) {
@@ -547,20 +723,16 @@ impl Shim {
     /// Editor (IME), and with no focus it finds no node.
     fn press_shortcut(self: &Rc<Self>, keystroke: &Keystroke, window: &mut Window, cx: &mut App) {
         if window.has_active_prompt() || self.field_takes_key(keystroke, window, cx) {
+            self.refuse_key(cx);
             return;
         }
         let Some(Some(view)) = window.root::<RootView>() else {
             return;
         };
-        let (id, focused) = {
-            let view = view.read(cx);
-            (view.window, view.handles.focused(window))
-        };
+        let focused = view.read(cx).handles.focused(window);
         let called = {
             let tree = &self.state.borrow().tree;
-            let start = focused
-                .filter(|node| tree.node(*node).is_some())
-                .or_else(|| tree.window(id).map(|window| window.root));
+            let start = view.read(cx).start_of_actions(tree, window);
             start.and_then(|node| called_action(tree, node, keystroke, cx.platform_info().is_mac()))
         };
         if let Some((node, action)) = called {
@@ -645,9 +817,17 @@ impl Shim {
     }
 
     /// What a person drags now.
-    fn dragged(&self, window: &Window, cx: &App) -> Option<Dragged> {
+    fn dragged(&self, window: &Window, cx: &App) -> Option<Drag> {
         let view = window.root::<RootView>()??;
         (view.read(cx).dragged.clone()).filter(|_| cx.has_active_drag())
+    }
+
+    /// The node that a person drags now.
+    fn dragged_node(&self, window: &Window, cx: &App) -> Option<NodeId> {
+        match self.dragged(window, cx)? {
+            Drag::Node(dragged) => Some(dragged.source),
+            Drag::Files(_) => None,
+        }
     }
 
     fn has_question(&self) -> bool {
@@ -655,7 +835,7 @@ impl Shim {
     }
 
     /// The answer to the close button.
-    fn should_close(self: &Rc<Self>, window: &mut Window, cx: &mut App) -> bool {
+    pub(crate) fn should_close(self: &Rc<Self>, window: &mut Window, cx: &mut App) -> bool {
         let closes = !self.has_question();
         if !closes {
             self.ask(window, cx);
@@ -1038,7 +1218,7 @@ struct RootView {
     /// [`RootView::check_layers`] runs after this frame.
     checks_layers: bool,
     /// What the last drag started with. It counts only while GPUI has a drag.
-    dragged: Option<Dragged>,
+    dragged: Option<Drag>,
     /// The time since the window opened. In a test, it is the clock of the test.
     clock: Box<dyn Fn(&App) -> Duration>,
 }
@@ -1050,6 +1230,13 @@ struct OpenLayer {
 }
 
 impl RootView {
+    /// The node that gets an action first: the one with the focus, or the root of the window.
+    fn start_of_actions(&self, tree: &RetainedTree, window: &Window) -> Option<NodeId> {
+        (self.handles.focused(window))
+            .filter(|node| tree.node(*node).is_some())
+            .or_else(|| tree.window(self.window).map(|window| window.root))
+    }
+
     /// Gives the focus to a node, and scrolls it into view. While GPUI draws a question, the question
     /// needs the focus, so the node gets it after the answer.
     fn focus(&mut self, node: NodeId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1279,6 +1466,7 @@ impl Render for RootView {
             built.unwrap_or_default()
         };
         self.continue_motions(window, cx);
+        shim.check_menus(self, window, cx);
         if drawn.too_deep && !self.too_deep {
             self.warn_about_levels();
         }
@@ -1349,6 +1537,7 @@ impl EventSink for Rc<Shim> {
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
             | Event::Dropped { .. }
+            | Event::FilesDropped { .. }
             | Event::CanvasResized { .. }
             | Event::Dismissed { .. }
             | Event::WindowOpened { .. }
@@ -1356,7 +1545,8 @@ impl EventSink for Rc<Shim> {
             | Event::StartFailed { .. }
             | Event::CloseDelayed
             | Event::ImageFailed { .. }
-            | Event::ClipboardRead { .. } => self.send(event, cx),
+            | Event::ClipboardRead { .. }
+            | Event::PathsChosen { .. } => self.send(event, cx),
         }
     }
 
@@ -1379,7 +1569,7 @@ impl EventSink for Rc<Shim> {
             // A row with an open popup stays, so the popup does not close by a scroll.
             .chain(view.read(cx).open_layers.iter().map(|layer| layer.id))
             // The copy at the mouse shows the nodes of the dragged row.
-            .chain(self.dragged(window, cx).map(|dragged| dragged.source))
+            .chain(self.dragged_node(window, cx))
             .collect();
         self.ask_for_rows(list, visible, &busy, cx);
         view.update(cx, |view, cx| {
@@ -1496,10 +1686,16 @@ impl EventSink for Rc<Shim> {
             return Size::default();
         };
         view.update(cx, |view, _cx| {
-            view.dragged = Some(dragged.clone());
+            view.dragged = Some(Drag::Node(dragged.clone()));
             let bounds = view.handles.bounds(dragged.source);
             bounds.map(|bounds| bounds.size).unwrap_or_default()
         })
+    }
+
+    fn files_dragged(&self, files: Rc<[String]>, window: &mut Window, cx: &mut App) {
+        if let Some(Some(view)) = window.root::<RootView>() {
+            view.update(cx, |view, _cx| view.dragged = Some(Drag::Files(files)));
+        }
     }
 
     fn accepts(&self, target: NodeId, dragged: &Dragged) -> bool {
@@ -1509,21 +1705,38 @@ impl EventSink for Rc<Shim> {
     /// GPUI calls it for the inner element first. An element that does not accept the drag leaves it to
     /// the element around it.
     fn dropped(&self, target: NodeId, up: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App) {
-        let dragged = (self.dragged(window, cx)).filter(|dragged| self.accepts(target, dragged));
+        let dragged = self.dragged(window, cx).filter(|dragged| match dragged {
+            Drag::Node(dragged) => self.accepts(target, dragged),
+            Drag::Files(_) => drag::accepts_files(&self.state.borrow().tree, target),
+        });
         let bounds = (self.with_handles(window, cx, |handles| handles.bounds(target))).flatten();
         let (Some(dragged), Some(bounds)) = (dragged, bounds) else {
             return;
         };
         cx.stop_active_drag(window);
         cx.stop_propagation();
-        let event = Event::Dropped {
-            target,
-            source: dragged.source,
-            position: position(up.position),
-            origin: position(bounds.origin),
-            width: pixels(bounds.size.width),
-            height: pixels(bounds.size.height),
-            modifiers: modifiers(up.modifiers),
+        let (place, origin) = (position(up.position), position(bounds.origin));
+        let (width, height) = (pixels(bounds.size.width), pixels(bounds.size.height));
+        let modifiers = modifiers(up.modifiers);
+        let event = match dragged {
+            Drag::Node(Dragged { source, .. }) => Event::Dropped {
+                target,
+                source,
+                position: place,
+                origin,
+                width,
+                height,
+                modifiers,
+            },
+            Drag::Files(files) => Event::FilesDropped {
+                target,
+                files: files.to_vec(),
+                position: place,
+                origin,
+                width,
+                height,
+                modifiers,
+            },
         };
         self.send(event, cx);
     }

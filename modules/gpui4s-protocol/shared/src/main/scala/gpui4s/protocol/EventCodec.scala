@@ -182,6 +182,16 @@ object EventCodec {
         payload.f32(height.value)
         writeModifiers(payload, modifiers)
       }
+    case Event.FilesDropped(target, files, position, Bounds(origin, width, height), modifiers) =>
+      writer.message(EventCode.FilesDropped.code) { payload =>
+        payload.u64(target.value)
+        DialogCodec.writePaths(payload, files)
+        StyleCodec.writePosition(payload, position)
+        StyleCodec.writePosition(payload, origin)
+        payload.f32(width.value)
+        payload.f32(height.value)
+        writeModifiers(payload, modifiers)
+      }
     case Event.CanvasResized(node, width, height) =>
       writer.message(EventCode.CanvasResized.code) { payload =>
         payload.u64(node.value)
@@ -221,6 +231,11 @@ object EventCodec {
       writer.message(EventCode.ClipboardRead.code) { payload =>
         payload.u64(request.value)
         writeClipboardResult(payload, result)
+      }
+    case Event.PathsChosen(request, result) =>
+      writer.message(EventCode.PathsChosen.code) { payload =>
+        payload.u64(request.value)
+        DialogCodec.writeResult(payload, result)
       }
   }
 
@@ -379,6 +394,16 @@ object EventCodec {
         height    <- StyleCodec.pixels
         modifiers <- modifiers
       } yield Event.Dropped(target, source, position, Bounds(origin, width, height), modifiers)
+    case EventCode.FilesDropped =>
+      for {
+        target    <- nodeId
+        files     <- DialogCodec.paths
+        position  <- StyleCodec.position
+        origin    <- StyleCodec.position
+        width     <- StyleCodec.pixels
+        height    <- StyleCodec.pixels
+        modifiers <- modifiers
+      } yield Event.FilesDropped(target, files, position, Bounds(origin, width, height), modifiers)
     case EventCode.CanvasResized =>
       for {
         node   <- nodeId
@@ -405,6 +430,11 @@ object EventCodec {
         request <- Decoder.u64.map(RequestId(_))
         result  <- clipboardResult
       } yield Event.ClipboardRead(request, result)
+    case EventCode.PathsChosen =>
+      for {
+        request <- Decoder.u64.map(RequestId(_))
+        result  <- DialogCodec.result
+      } yield Event.PathsChosen(request, result)
   }
 
 }

@@ -39,7 +39,10 @@ private[protocol] enum CommandCode(val code: Int) {
   case WriteClipboard extends CommandCode(0x0050)
   case ReadClipboard extends CommandCode(0x0051)
   case SetKeyBindings extends CommandCode(0x0060)
+  case SetMenus extends CommandCode(0x0061)
   case SetDrawing extends CommandCode(0x0070)
+  case ChoosePaths extends CommandCode(0x0080)
+  case ChooseSavePath extends CommandCode(0x0081)
 }
 
 /** The operation codes of the events, in the order of the cases of [[Event]]. */
@@ -60,10 +63,12 @@ private[protocol] enum EventCode(val code: Int) {
   case Dismissed extends EventCode(0x000e)
   case Dropped extends EventCode(0x000f)
   case CanvasResized extends EventCode(0x0010)
+  case FilesDropped extends EventCode(0x0011)
   case WindowOpened extends EventCode(0x0020)
   case WindowClosed extends EventCode(0x0021)
   case StartFailed extends EventCode(0x0030)
   case CloseDelayed extends EventCode(0x0031)
   case ImageFailed extends EventCode(0x0040)
   case ClipboardRead extends EventCode(0x0050)
+  case PathsChosen extends EventCode(0x0060)
 }

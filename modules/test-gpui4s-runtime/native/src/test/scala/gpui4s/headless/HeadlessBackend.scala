@@ -1,5 +1,6 @@
 package gpui4s.headless
 
+import gpui4s.core.PlatformFeature
 import gpui4s.protocol.CommandCodec
 import gpui4s.runtime.{Backend, BackendError, NativeBackend, ShimStatus}
 import gpui4s.testkit.{ReferenceBackend, ReferenceTree}
@@ -15,6 +16,8 @@ import gpui4s.testkit.{ReferenceBackend, ReferenceTree}
 final class HeadlessBackend private (native: NativeBackend, reference: ReferenceBackend) extends Backend {
 
   override def protocolVersion: Int = native.protocolVersion
+
+  override def missing: Set[PlatformFeature] = native.missing
 
   override def start(config: Array[Byte], callbacks: Backend.Callbacks): Either[BackendError, Unit] = {
     // The app can send a batch before `native.start` returns, so the reference tree must be ready.
