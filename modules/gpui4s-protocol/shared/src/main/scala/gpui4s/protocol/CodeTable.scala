@@ -99,6 +99,7 @@ private[protocol] object CodeTable {
       case StyleState.InFocus => 3
       case StyleState.Focus => 4
       case StyleState.FocusVisible => 5
+      case StyleState.DragOver => 6
     },
   )
 

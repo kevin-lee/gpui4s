@@ -21,11 +21,17 @@ const MAX_DISTANCE: f32 = 1_000_000.0;
 pub type Drawing = Rc<[Paint]>;
 
 /// The content of a canvas. It fills the element inside its border, and nothing shows outside of it.
-pub(crate) fn drawing_element<S: EventSink>(sink: S, id: NodeId) -> AnyElement {
+///
+/// `is_copy` means that the canvas is in the copy of a dragged element, which has no influence on the size
+/// that Scala knows.
+pub(crate) fn drawing_element<S: EventSink>(sink: S, id: NodeId, is_copy: bool) -> AnyElement {
     canvas(
         move |bounds, _window, cx| {
             // An empty canvas shows nothing, so Scala does not need to know its size.
-            (!bounds.is_empty()).then(|| sink.drawing(id, bounds.size, cx))
+            (!bounds.is_empty()).then(|| {
+                let size = (!is_copy).then_some(bounds.size);
+                sink.drawing(id, size, cx)
+            })
         },
         |bounds, drawing: Option<Drawing>, window, cx| {
             let mask = ContentMask { bounds };

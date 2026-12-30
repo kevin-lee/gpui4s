@@ -147,6 +147,11 @@ object ProtocolGens {
         id     <- genNodeId
         paints <- Gen.list(genPaint, Range.linear(0, 5))
       } yield Command.SetDrawing(id, paints),
+      for {
+        id    <- genNodeId
+        drag  <- genText.option
+        drops <- Gen.list(genText, Range.linear(0, 4))
+      } yield Command.SetDragDrop(id, drag, drops),
       Gen.list(genKeyBinding, Range.linear(0, 5)).map(Command.SetKeyBindings(_)),
       for {
         id           <- genNodeId
@@ -268,6 +273,15 @@ object ProtocolGens {
         width  <- genPixels
         height <- genPixels
       } yield Event.CanvasResized(node, width, height),
+      for {
+        target    <- genNodeId
+        source    <- genNodeId
+        position  <- genPosition
+        origin    <- genPosition
+        width     <- genPixels
+        height    <- genPixels
+        modifiers <- genModifiers
+      } yield Event.Dropped(target, source, position, Bounds(origin, width, height), modifiers),
       for {
         node   <- genNodeId
         action <- genText

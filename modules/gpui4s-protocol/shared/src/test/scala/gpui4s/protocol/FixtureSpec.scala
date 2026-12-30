@@ -281,6 +281,10 @@ object FixtureSpec extends Properties {
             )
           )
         } ::: List(None)).map(Command.SetAnimation(node(1), _)),
+    "set-drag-drop"             -> List(
+      Command.SetDragDrop(node(1), Some("card"), List("card", "파일")),
+      Command.SetDragDrop(node(1), None, List.empty),
+    ),
     "set-drawing"               -> List(
       Command.SetDrawing(node(7), drawing),
       Command.SetDrawing(node(7), List.empty),
@@ -405,6 +409,15 @@ object FixtureSpec extends Properties {
     ),
     "action-called"    -> List(Event.ActionCalled(node(1), Action("검색"))),
     "dismissed"        -> List(Event.Dismissed(node(1))),
+    "dropped"          -> List(
+      Event.Dropped(
+        node(1),
+        node(-1),
+        position(1f, 2f),
+        Bounds(position(-3f, 4.5f), Pixels(5f), Pixels(6f)),
+        Set(ModifierKey.Alt),
+      )
+    ),
     "canvas-resized"   -> List(Event.CanvasResized(node(1), Pixels(320.5f), Pixels(0f))),
     "clipboard-read"   -> List(
       Right(None),
@@ -439,7 +452,7 @@ object FixtureSpec extends Properties {
     "row-index-too-large"         -> ProtocolError.NumberOutOfRange(NumberKind.RowIndex, 39),
     "fraction-as-row-height"      -> ProtocolError.UnknownCode(CodeKind.LengthUnit, 2L, 30),
     "unknown-node-kind"           -> ProtocolError.UnknownCode(CodeKind.NodeKind, 7L, 26),
-    "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 6L, 26),
+    "unknown-style-state"         -> ProtocolError.UnknownCode(CodeKind.StyleState, 7L, 26),
     "style-count-too-large"       -> ProtocolError.LengthTooLarge(2L, 2, 27),
     "unknown-style-property"      -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 43L, 31),
     "unknown-style-property-name" -> ProtocolError.UnknownCode(CodeKind.StyleProperty, 0L, 32),
@@ -478,6 +491,7 @@ object FixtureSpec extends Properties {
     "millis-out-of-range"         -> ProtocolError.NumberOutOfRange(NumberKind.Millis, 27),
     "unknown-animation"           -> ProtocolError.UnknownCode(CodeKind.Presence, 2L, 26),
     "unknown-repeat"              -> ProtocolError.UnknownCode(CodeKind.Repeat, 3L, 40),
+    "unknown-drag"                -> ProtocolError.UnknownCode(CodeKind.Presence, 2L, 26),
     "unknown-paint"               -> ProtocolError.UnknownCode(CodeKind.Paint, 4L, 30),
     "paint-count-too-large"       -> ProtocolError.LengthTooLarge(1L, 8, 26),
     "unknown-path-step"           -> ProtocolError.UnknownCode(CodeKind.PathStep, 6L, 35),

@@ -327,8 +327,8 @@ object NativeBackendSpec extends Properties {
              Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
              Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
              Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
-             Event.RowsNeeded(_, _, _, _) | Event.CanvasResized(_, _, _) | Event.ActionCalled(_, _) |
-             Event.Dismissed(_) =>
+             Event.RowsNeeded(_, _, _, _) | Event.CanvasResized(_, _, _) | Event.Dropped(_, _, _, _, _) |
+             Event.ActionCalled(_, _) | Event.Dismissed(_) =>
           ()
       },
     ) { (_, _) =>

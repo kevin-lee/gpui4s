@@ -97,7 +97,7 @@ object StylePropertiesSpec extends Properties {
       StyleProperties.commands(id, previous, next) ====
         of(_.base, StyleState.Base) ::: of(_.hover, StyleState.Hover) ::: of(_.active, StyleState.Active) :::
         of(_.inFocus, StyleState.InFocus) ::: of(_.focus, StyleState.Focus) :::
-        of(_.focusVisible, StyleState.FocusVisible)
+        of(_.focusVisible, StyleState.FocusVisible) ::: of(_.dragOver, StyleState.DragOver)
     }
 
 }

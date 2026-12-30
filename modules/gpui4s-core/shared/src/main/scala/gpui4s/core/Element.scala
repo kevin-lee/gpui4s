@@ -254,6 +254,41 @@ object Element {
     def focusVisible(style: Style): E[Msg] =
       element.withStyles(styles => styles.copy(focusVisible = styles.focusVisible |+| style))
 
+    /** Lets a person drag the element with the left mouse button. A copy of it moves with the mouse, and the element stays
+      * where it is. `value` goes to the [[onDrop]] of the element that gets the drop. It replaces an earlier `draggable`.
+      *
+      * The drag starts after the mouse moved 2 pixels, so a click stays a click. Escape ends it with no drop. The app gets
+      * a message only for a drop. The copy shows no rows of a `virtualList`.
+      */
+    def draggable[A](dragType: DragType[A], value: A): E[Msg] =
+      element.withHandlers[Msg](_.copy(drag = DragSource(dragType, value).some))
+
+    /** Sends a message when a person drops an element with this kind on the element:
+      * {{{
+      * div.onDrop(CardDrag)(id => Msg.Move(id, Column.Done)).dragOver(Style.empty.bg(blue))
+      * }}}
+      *
+      * An element can accept many kinds. A second call for the same kind replaces the handler. When a target is inside
+      * another one, the inner one that accepts the kind gets the drop. An element does not accept itself, and not an
+      * element that it is in.
+      */
+    def onDrop[A, B >: Msg](dragType: DragType[A])(toMsg: A => B): E[B] =
+      element.onDropWith(dragType)((a, _) => toMsg(a).some)
+
+    /** Calls `handler` for a drop, with the place of the mouse and of the element. `None` sends no message. */
+    def onDropWith[A, B >: Msg](dragType: DragType[A])(handler: (A, DropEvent) => Option[B]): E[B] =
+      element.withHandlers { handlers =>
+        val others = handlers.drops.filterNot(_.dragType.isSame(dragType))
+        handlers.copy(drops = others ::: List(DropHandler(dragType, handler)))
+      }
+
+    /** Merges `style` into the style that the element has while a person drags something over it that it accepts. A size, a
+      * padding and the other values that change the layout have no effect here, but colors and the opacity do. An element
+      * has no `hover` style during a drag.
+      */
+    def dragOver(style: Style): E[Msg] =
+      element.withStyles(styles => styles.copy(dragOver = styles.dragOver |+| style))
+
     /** Moves a changed value of the style to its new value in this time, with no message and no call of `view`:
       * {{{
       * div.w(model.width).opacity(model.opacity).transition(200.ms, Easing.EaseOut)

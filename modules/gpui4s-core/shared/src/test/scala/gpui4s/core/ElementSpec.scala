@@ -115,7 +115,8 @@ object ElementSpec extends Properties {
 
   private def genEvents: Gen[List[CoreGens.NodeEvents]] = Gen.list(CoreGens.genNodeEvents, Range.linear(1, 5))
 
-  private val noHandlers: List[Option[Option[Int]]] = List.fill(12 + CoreGens.Actions.length)(None)
+  private val noHandlers: List[Option[Option[Int]]] =
+    List.fill(12 + CoreGens.Actions.length + CoreGens.DragTypes.length)(None)
 
   def testTextField: Result = {
     val plain = textField("a")

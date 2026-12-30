@@ -556,6 +556,21 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
                 .collect(),
         ),
         (
+            "set-drag-drop",
+            vec![
+                Command::SetDragDrop {
+                    id: node(1),
+                    drag: Some("card".to_owned()),
+                    drops: vec!["card".to_owned(), "파일".to_owned()],
+                },
+                Command::SetDragDrop {
+                    id: node(1),
+                    drag: None,
+                    drops: Vec::new(),
+                },
+            ],
+        ),
+        (
             "set-drawing",
             vec![
                 Command::SetDrawing {
@@ -911,6 +926,27 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
         ),
         ("dismissed", vec![Event::Dismissed { node: node(1) }]),
         (
+            "dropped",
+            vec![Event::Dropped {
+                target: node(1),
+                source: node(u64::MAX),
+                position: Position {
+                    x: pixels(1.0),
+                    y: pixels(2.0),
+                },
+                origin: Position {
+                    x: pixels(-3.0),
+                    y: pixels(4.5),
+                },
+                width: pixels(5.0),
+                height: pixels(6.0),
+                modifiers: Modifiers {
+                    alt: true,
+                    ..Modifiers::default()
+                },
+            }],
+        ),
+        (
             "canvas-resized",
             vec![Event::CanvasResized {
                 node: node(1),
@@ -1225,8 +1261,8 @@ fn broken_command_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-style-state",
-            one(COMMANDS, 0x11, &[&ID, &[6], &[0, 0, 0, 0]]),
-            unknown_code(CodeKind::StyleState, 6, 26),
+            one(COMMANDS, 0x11, &[&ID, &[7], &[0, 0, 0, 0]]),
+            unknown_code(CodeKind::StyleState, 7, 26),
         ),
         (
             "style-count-too-large",
@@ -1446,6 +1482,11 @@ fn broken_command_cases() -> Vec<BrokenCase> {
             "unknown-repeat",
             one(COMMANDS, 0x1e, &[&ID, &[1], &[0; 8], &[0; 4], &[0, 3]]),
             unknown_code(CodeKind::Repeat, 3, 40),
+        ),
+        (
+            "unknown-drag",
+            one(COMMANDS, 0x1f, &[&ID, &[2]]),
+            unknown_code(CodeKind::Presence, 2, 26),
         ),
         (
             "unknown-paint",

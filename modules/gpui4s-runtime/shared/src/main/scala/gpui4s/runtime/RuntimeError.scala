@@ -99,6 +99,11 @@ enum RuntimeError {
   /** `Cmd.focus` got a handle that no element has, for example because `view` does not show the element now. */
   case FocusTargetNotFound(handle: FocusHandle)
 
+  /** A person dropped an element on another one, and both have a `DragType` with this name, but not the same object. Make
+    * one `val` for each kind, and use it on both sides.
+    */
+  case DragTypesDiffer(name: String)
+
   /** An image cannot show, for example because its bytes are broken or its address does not answer. Its elements stay
     * empty. It comes one time, and again only when the image went away and came back.
     */
@@ -128,6 +133,8 @@ object RuntimeError {
         s"2 or more children of the node ${parent.show} have the key ${key.show}. Only the first one keeps it"
       case RuntimeError.FocusTargetNotFound(handle) =>
         s"No element has the focus handle ${handle.key.show}, so the focus does not change"
+      case RuntimeError.DragTypesDiffer(name) =>
+        s"The dragged element and its target have 2 different DragTypes with the name $name, so nothing gets the drop"
       case RuntimeError.ImageFailed(ImageSource.Bytes(format, bytes), message) =>
         s"The ${format.show} image with ${bytes.length.show} bytes cannot show: $message"
       case RuntimeError.ImageFailed(ImageSource.Uri(address), message) =>

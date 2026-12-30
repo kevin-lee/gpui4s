@@ -302,6 +302,14 @@ fn an_animation(millis: u32) -> Option<Animation> {
     })
 }
 
+fn set_drag_drop(id: u64, drag: Option<&str>, drops: &[&str]) -> Command {
+    Command::SetDragDrop {
+        id: node(id),
+        drag: drag.map(str::to_owned),
+        drops: drops.iter().map(|&kind| kind.to_owned()).collect(),
+    }
+}
+
 /// A canvas with these texts.
 fn set_drawing(id: u64, texts: &[&str]) -> Command {
     let paint = |text: &&str| Paint::Text {
@@ -461,6 +469,8 @@ fn error_cases() -> Vec<(Command, TreeError)> {
         (set_actions(99, &["a"]), unknown_node),
         (set_actions(3, &["a"]), not_a_div),
         (set_layer(99, Layer::Tooltip), unknown_node),
+        (set_drag_drop(99, None, &[]), unknown_node),
+        (set_drag_drop(3, None, &[]), not_a_div),
         (set_drawing(99, &[]), unknown_node),
         (set_drawing(1, &[]), wrong(1, NodeKind::Canvas)),
         (set_drawing(3, &[]), wrong(3, NodeKind::Canvas)),
@@ -506,6 +516,7 @@ fn commands_to_undo() -> Vec<Command> {
         add_image(3, ImageSource::Uri { uri: "new".into() }),
         set_layer(5, Layer::Tooltip),
         set_drawing(13, &["changed"]),
+        set_drag_drop(5, Some("a"), &["b"]),
         set_transition(5, a_transition(200)),
         set_animation(5, an_animation(200)),
         remove_image(1),
@@ -1021,6 +1032,12 @@ fn any_tree_command() -> impl Strategy<Value = Command> {
         (id(), vec(prop::sample::select(vec!["a", "b"]), 0..3))
             .prop_map(|(id, actions)| set_actions(id, &actions)),
         (id(), any::<Layer>()).prop_map(|(id, layer)| set_layer(id, layer)),
+        (
+            id(),
+            any::<bool>(),
+            vec(prop::sample::select(vec!["a", "b"]), 0..3)
+        )
+            .prop_map(|(id, drags, drops)| set_drag_drop(id, drags.then_some("a"), &drops)),
         (id(), vec(any::<Paint>(), 0..3)).prop_map(|(id, paints)| Command::SetDrawing {
             id: node(id),
             paints
@@ -1387,6 +1404,27 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
                 vec![set_drawing(13, &[]), set_drawing(1, &["a"])],
                 vec![set_drawing(13, &[])],
                 vec![remove_child(1, 13), remove(13)],
+            ]),
+        ),
+        (
+            "drag-drop",
+            encoded(vec![
+                vec![
+                    set_drag_drop(4, Some("card"), &[]),
+                    set_drag_drop(2, None, &["card", "파일"]),
+                    set_drag_drop(7, Some("card"), &["card"]),
+                    style_in(
+                        2,
+                        StyleState::DragOver,
+                        vec![StyleProperty::Display(Display::Flex)],
+                    ),
+                ],
+                vec![
+                    set_drag_drop(4, None, &["card"]),
+                    set_drag_drop(2, None, &[]),
+                ],
+                vec![set_drag_drop(4, None, &[]), set_drag_drop(3, None, &[])],
+                vec![set_drag_drop(4, None, &[])],
             ]),
         ),
         ("not-decoded", vec![vec![], unknown]),

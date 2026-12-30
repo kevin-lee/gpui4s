@@ -27,6 +27,9 @@ enum StyleState derives Eq, Show {
 
   /** While the node has the focus and the last input came from the keyboard. */
   case FocusVisible
+
+  /** While a person drags something over the node that it accepts. */
+  case DragOver
 }
 
 /** One property of a style with its value. */

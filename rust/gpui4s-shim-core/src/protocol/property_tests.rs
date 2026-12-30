@@ -202,6 +202,8 @@ arbitrary! {
             .prop_map(|(id, transition)| Command::SetTransition { id, transition }),
         any::<(NodeId, Option<Animation>)>()
             .prop_map(|(id, animation)| Command::SetAnimation { id, animation }),
+        (any::<(NodeId, Option<String>)>(), vec(any::<String>(), 0..4))
+            .prop_map(|((id, drag), drops)| Command::SetDragDrop { id, drag, drops }),
         (any::<NodeId>(), vec(any::<Paint>(), 0..6))
             .prop_map(|(id, paints)| Command::SetDrawing { id, paints }),
         vec(any::<KeyBinding>(), 0..4).prop_map(|bindings| Command::SetKeyBindings { bindings }),
@@ -284,6 +286,17 @@ arbitrary! {
             .prop_map(|(node, revision, text)| Event::TextChanged { node, revision, text }),
         (any::<(NodeId, RowIndex, RowCount)>(), vec(any::<NodeId>(), 0..5)).prop_map(
             |((node, first, count), keep)| Event::RowsNeeded { node, first, count, keep }
+        ),
+        any::<((NodeId, NodeId), (Position, Position), (Pixels, Pixels), Modifiers)>().prop_map(
+            |((target, source), (position, origin), (width, height), modifiers)| Event::Dropped {
+                target,
+                source,
+                position,
+                origin,
+                width,
+                height,
+                modifiers,
+            }
         ),
         any::<(NodeId, Pixels, Pixels)>()
             .prop_map(|(node, width, height)| Event::CanvasResized { node, width, height }),

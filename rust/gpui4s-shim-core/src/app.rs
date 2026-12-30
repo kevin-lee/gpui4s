@@ -41,10 +41,11 @@ use gpui::{
 
 use crate::OnAppEnd;
 use crate::actions::called_action;
+use crate::drag::{self, Dragged};
 use crate::drawing::Drawing;
 use crate::element::{
-    EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_root, build_rows, build_tooltip,
-    pixels,
+    EventSink, InputLayer, ListView, MAX_DRAWN_LEVELS, build_dragged_copy, build_root, build_rows,
+    build_tooltip, modifiers, pixels, position,
 };
 use crate::handles::Handles;
 use crate::images;
@@ -256,7 +257,8 @@ impl Shim {
         cx.intercept_keystrokes({
             let shim = self.clone();
             move |event, window, cx| {
-                if !shim.press_layer_key(&event.keystroke, window, cx)
+                if !stop_drag(event, window, cx)
+                    && !shim.press_layer_key(&event.keystroke, window, cx)
                     && !press_tab(event, window, cx)
                 {
                     shim.press_shortcut(&event.keystroke, window, cx);
@@ -642,6 +644,12 @@ impl Shim {
         true
     }
 
+    /// What a person drags now.
+    fn dragged(&self, window: &Window, cx: &App) -> Option<Dragged> {
+        let view = window.root::<RootView>()??;
+        (view.read(cx).dragged.clone()).filter(|_| cx.has_active_drag())
+    }
+
     fn has_question(&self) -> bool {
         self.state.borrow().tree.close_question().is_some()
     }
@@ -779,6 +787,7 @@ impl Shim {
                     focus_after_question: None,
                     open_layers: Vec::new(),
                     checks_layers: false,
+                    dragged: None,
                     clock: Box::new(move |cx| cx.background_executor().now() - start),
                 })
             }
@@ -1028,6 +1037,8 @@ struct RootView {
     open_layers: Vec<OpenLayer>,
     /// [`RootView::check_layers`] runs after this frame.
     checks_layers: bool,
+    /// What the last drag started with. It counts only while GPUI has a drag.
+    dragged: Option<Dragged>,
     /// The time since the window opened. In a test, it is the clock of the test.
     clock: Box<dyn Fn(&App) -> Duration>,
 }
@@ -1233,6 +1244,15 @@ fn press_tab(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) -> bool 
     true
 }
 
+/// Escape ends a drag with no drop. No other part of the app gets the key then.
+fn stop_drag(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) -> bool {
+    let stops = event.keystroke.key == "escape" && cx.stop_active_drag(window);
+    if stops {
+        cx.stop_propagation();
+    }
+    stops
+}
+
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A dialog of the platform stops the input of the window. GPUI's own question does not.
@@ -1328,6 +1348,7 @@ impl EventSink for Rc<Shim> {
             | Event::TextChanged { .. }
             | Event::RowsNeeded { .. }
             | Event::ActionCalled { .. }
+            | Event::Dropped { .. }
             | Event::CanvasResized { .. }
             | Event::Dismissed { .. }
             | Event::WindowOpened { .. }
@@ -1357,6 +1378,8 @@ impl EventSink for Rc<Shim> {
             .chain(view.read(cx).handles.focused(window))
             // A row with an open popup stays, so the popup does not close by a scroll.
             .chain(view.read(cx).open_layers.iter().map(|layer| layer.id))
+            // The copy at the mouse shows the nodes of the dragged row.
+            .chain(self.dragged(window, cx).map(|dragged| dragged.source))
             .collect();
         self.ask_for_rows(list, visible, &busy, cx);
         view.update(cx, |view, cx| {
@@ -1364,9 +1387,10 @@ impl EventSink for Rc<Shim> {
         })
     }
 
-    fn drawing(&self, id: NodeId, size: Size<gpui::Pixels>, cx: &mut App) -> Drawing {
-        let known = (self.state.borrow_mut().canvas_sizes).insert(id, size);
-        if known != Some(size) {
+    fn drawing(&self, id: NodeId, size: Option<Size<gpui::Pixels>>, cx: &mut App) -> Drawing {
+        if let Some(size) = size
+            && (self.state.borrow_mut().canvas_sizes).insert(id, size) != Some(size)
+        {
             let event = Event::CanvasResized {
                 node: id,
                 width: pixels(size.width),
@@ -1450,6 +1474,71 @@ impl EventSink for Rc<Shim> {
         let (content, _drawn) = view.update(cx, |view, cx| {
             let state = self.state.borrow();
             let built = build_tooltip(&state.tree, id, level, self, &mut view.handles, cx);
+            view.continue_motions(window, cx);
+            built
+        });
+        #[cfg(any(test, feature = "drawn-texts"))]
+        self.state.borrow_mut().drawn_texts.extend(_drawn.texts);
+        content
+    }
+
+    fn drag_started(
+        &self,
+        dragged: &Dragged,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Size<gpui::Pixels> {
+        // GPUI has the drag only after this function.
+        window.defer(cx, |window, cx| {
+            cx.set_active_drag_cursor_style(gpui::CursorStyle::ClosedHand, window);
+        });
+        let Some(Some(view)) = window.root::<RootView>() else {
+            return Size::default();
+        };
+        view.update(cx, |view, _cx| {
+            view.dragged = Some(dragged.clone());
+            let bounds = view.handles.bounds(dragged.source);
+            bounds.map(|bounds| bounds.size).unwrap_or_default()
+        })
+    }
+
+    fn accepts(&self, target: NodeId, dragged: &Dragged) -> bool {
+        drag::accepts(&self.state.borrow().tree, target, dragged)
+    }
+
+    /// GPUI calls it for the inner element first. An element that does not accept the drag leaves it to
+    /// the element around it.
+    fn dropped(&self, target: NodeId, up: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App) {
+        let dragged = (self.dragged(window, cx)).filter(|dragged| self.accepts(target, dragged));
+        let bounds = (self.with_handles(window, cx, |handles| handles.bounds(target))).flatten();
+        let (Some(dragged), Some(bounds)) = (dragged, bounds) else {
+            return;
+        };
+        cx.stop_active_drag(window);
+        cx.stop_propagation();
+        let event = Event::Dropped {
+            target,
+            source: dragged.source,
+            position: position(up.position),
+            origin: position(bounds.origin),
+            width: pixels(bounds.size.width),
+            height: pixels(bounds.size.height),
+            modifiers: modifiers(up.modifiers),
+        };
+        self.send(event, cx);
+    }
+
+    fn dragged_copy(
+        &self,
+        id: NodeId,
+        size: Size<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        let view = window.root::<RootView>()??;
+        let (content, _drawn) = view.update(cx, |view, cx| {
+            let state = self.state.borrow();
+            let built = build_dragged_copy(&state.tree, id, size, self, &mut view.handles, cx);
             view.continue_motions(window, cx);
             built
         });

@@ -291,6 +291,7 @@ object StyleSpec extends Properties {
           element.inFocus(first).inFocus(second).styles ==== styles(_.copy(inFocus = both)),
           element.focus(first).focus(second).styles ==== styles(_.copy(focus = both)),
           element.focusVisible(first).focusVisible(second).styles ==== styles(_.copy(focusVisible = both)),
+          element.dragOver(first).dragOver(second).styles ==== styles(_.copy(dragOver = both)),
           hovered.children ==== element.children,
           // A style method after `hover` changes the base style.
           hovered.flex.styles ==== StateStyles.empty.copy(base = base.flex, hover = both),

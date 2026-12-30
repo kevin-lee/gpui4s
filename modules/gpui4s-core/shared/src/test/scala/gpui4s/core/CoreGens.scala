@@ -180,10 +180,14 @@ object CoreGens {
       handlers.blur.map(_.some),
       handlers.textChanged.map(_(text)),
       handlers.dismiss.map(_.some),
-    ) ::: Actions.map(action => handlers.actions.get(action).map(_.some))
+    ) ::: Actions.map(action => handlers.actions.get(action).map(_.some)) ::: DragTypes.map { kind =>
+      handlers.drops.find(_.dragType.isSame(kind)).map(_.accept(DragSource(kind, 1), NodeEvents.drop).flatten)
+    }
   }
   object NodeEvents {
     private val at: Position = Position(Pixels(1f), Pixels(2f))
+
+    val drop: DropEvent = DropEvent(at, Bounds(at, Pixels(3f), Pixels(4f)), Set.empty)
 
     val simple: NodeEvents = NodeEvents(
       ClickEvent(ClickSource.Mouse, at, Set.empty, ClickCount(1)),
@@ -293,9 +297,10 @@ object CoreGens {
       in     <- genOther
       focus  <- genOther
       seen   <- genOther
+      over   <- genOther
       change <- Gen.frequency1(3 -> Gen.constant(none[Transition]), 1 -> genTransition.map(_.some))
       moves  <- Gen.frequency1(3 -> Gen.constant(none[Animation]), 1 -> genAnimation.map(_.some))
-    } yield StateStyles(base, hover, active, in, focus, seen, Presentation(Layer.InLayout, change, moves))
+    } yield StateStyles(base, hover, active, in, focus, seen, over, Presentation(Layer.InLayout, change, moves))
   }
 
   def genPlacement: Gen[Placement] =
@@ -432,6 +437,8 @@ object CoreGens {
       blur      <- Gen.int(Range.linear(0, 100)).option
       actions   <- genActions
       dismiss   <- Gen.int(Range.linear(0, 100)).option
+      drag      <- Gen.frequency1(3 -> Gen.constant(none[DragSource[?]]), 1 -> genDragSource.map(_.some))
+      drops     <- genDrops
     } yield Handlers(
       click,
       mouseDown,
@@ -445,9 +452,36 @@ object CoreGens {
       blur,
       none,
       actions,
-      dismiss
+      dismiss,
+      drag,
+      drops
     )
   }
+
+  /** The kinds of things that a person can drag in a random tree. */
+  val DragTypes: List[DragType[Int]] = List(DragType("a"), DragType("파일"))
+
+  private def genDragSource: Gen[DragSource[?]] =
+    for {
+      kind  <- Gen.elementUnsafe(DragTypes)
+      value <- Gen.int(Range.linear(0, 100))
+    } yield DragSource(kind, value)
+
+  private def genDrop(kind: DragType[Int]): Gen[Option[DropHandler[?, Int]]] =
+    Gen.frequency1(
+      3 -> Gen.constant(none[DropHandler[?, Int]]),
+      1 -> Gen
+        .int(Range.linear(0, 100))
+        .map(n => DropHandler[Int, Int](kind, (value, _) => Option.when(value < 50)(n + value)).some),
+    )
+
+  private def genDrops: Gen[List[DropHandler[?, Int]]] =
+    DragTypes.foldLeft(Gen.constant(List.empty[DropHandler[?, Int]])) { (genDrops, kind) =>
+      for {
+        drops <- genDrops
+        drop  <- genDrop(kind)
+      } yield drops ::: drop.toList
+    }
 
   /** The actions that a random element handles. */
   val Actions: List[Action] = List("save", "open", "검색").map(Action(_))

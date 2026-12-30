@@ -50,7 +50,8 @@ pub(super) use coded_enum;
 
 coded_enum! {
     /// The state of a node that a style applies to. When more than one is true, the later one of this
-    /// order wins, as in GPUI: `Base`, `InFocus`, `Focus`, `FocusVisible`, `Hover`, `Active`.
+    /// order wins, as in GPUI: `Base`, `InFocus`, `Focus`, `FocusVisible`, `Hover`, `DragOver`,
+    /// `Active`.
     StyleState (StyleState) {
         /// Always.
         Base = 0,
@@ -64,6 +65,8 @@ coded_enum! {
         Focus = 4,
         /// While the node has the focus and the last input came from the keyboard.
         FocusVisible = 5,
+        /// While something is dragged over the node that it accepts. GPUI uses no hover style during a drag.
+        DragOver = 6,
     }
 }
 

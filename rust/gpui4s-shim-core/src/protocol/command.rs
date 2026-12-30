@@ -326,6 +326,13 @@ pub enum Command {
         id: NodeId,
         animation: Option<Animation>,
     },
+    /// Says what a person can drag and drop. A node with a kind in `drag` can be dragged, and one with
+    /// kinds in `drops` accepts them.
+    SetDragDrop {
+        id: NodeId,
+        drag: Option<String>,
+        drops: Vec<String>,
+    },
     /// Replaces what a canvas shows.
     SetDrawing {
         id: NodeId,
@@ -397,6 +404,7 @@ pub(super) mod code {
     pub const SET_LAYER: u16 = 0x001c;
     pub const SET_TRANSITION: u16 = 0x001d;
     pub const SET_ANIMATION: u16 = 0x001e;
+    pub const SET_DRAG_DROP: u16 = 0x001f;
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
@@ -503,6 +511,11 @@ impl Command {
             code::SET_ANIMATION => Command::SetAnimation {
                 id: NodeId::read(reader)?,
                 animation: Read::read(reader)?,
+            },
+            code::SET_DRAG_DROP => Command::SetDragDrop {
+                id: NodeId::read(reader)?,
+                drag: Read::read(reader)?,
+                drops: reader.list(4)?,
             },
             code::SET_DRAWING => Command::SetDrawing {
                 id: NodeId::read(reader)?,

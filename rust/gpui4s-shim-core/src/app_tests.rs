@@ -14,6 +14,8 @@ use crate::test_support::TestApp;
 
 #[path = "action_tests.rs"]
 mod actions;
+#[path = "drag_tests.rs"]
+mod drag;
 #[path = "drawing_tests.rs"]
 mod drawing;
 #[path = "field_tests.rs"]

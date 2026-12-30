@@ -106,6 +106,19 @@ object UiImportSpec extends Properties {
         .transition(time, Easing.EaseOut)
         .animateRepeated(Style.empty.opacity(Opacity(0f)), Style.empty, time, Easing.Linear, Repeat.Loop)
 
+    private val CardDrag: DragType[Int] = DragType("card")
+
+    private def dragging(model: Int): Element[Int] =
+      div(
+        button("Card").draggable(CardDrag, model),
+        div
+          .onDropWith(CardDrag) { (card, event: DropEvent) =>
+            val target: Bounds = event.target
+            Option.when(target.width.value > 0f)(card)
+          }
+          .dragOver(Style.empty.bg(Color.rgb(0x90caf9))),
+      )
+
     private def chart(model: Int): Element[Int] =
       canvas { (size: CanvasSize) =>
         val red = Color.rgb(0xff0000)
@@ -154,6 +167,7 @@ object UiImportSpec extends Properties {
           popups(model),
           moving(model),
           chart(model),
+          dragging(model),
           textField("").placeholder("Name").onTextChanged(_.length),
           virtualList(Vector(1, 2, 3), 20.px)(identity)(n => button(n.toString).onClick(n)).h(100.px).onFocus(1),
         )
@@ -163,7 +177,7 @@ object UiImportSpec extends Properties {
   def testApp: Result = {
     val (model, _) = App.program.init
     App.program.view(model) match {
-      case Element.Div(_, _, _, children) => children.length ==== 11
+      case Element.Div(_, _, _, children) => children.length ==== 12
       case Element.Text(_) | Element.Mapped(_, _) | Element.Keyed(_, _) | Element.Memo(_, _, _, _) |
            Element.Img(_, _, _, _, _) | Element.Svg(_, _, _, _) | Element.TextField(_, _, _, _, _) |
            Element.VirtualList(_, _, _, _, _) | Element.Canvas(_, _, _, _) =>
