@@ -52,6 +52,15 @@ private[protocol] object CodeTable {
     },
   )
 
+  val windowRole: CodeTable[WindowRole] = CodeTable(
+    CodeKind.WindowRole,
+    WindowRole.values.toList,
+    {
+      case WindowRole.Main => 0
+      case WindowRole.Extra => 1
+    },
+  )
+
   val pathKind: CodeTable[PathKind] = CodeTable(
     CodeKind.PathKind,
     PathKind.values.toList,

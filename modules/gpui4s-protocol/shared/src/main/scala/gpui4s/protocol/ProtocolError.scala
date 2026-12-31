@@ -53,6 +53,7 @@ enum CodeKind derives Eq, Show {
   case MenuItem
   case MenuMark
   case MenuCommand
+  case WindowRole
 }
 
 /** The part of a message that has a number with limits. */

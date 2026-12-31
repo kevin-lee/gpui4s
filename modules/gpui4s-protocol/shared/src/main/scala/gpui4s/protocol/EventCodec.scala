@@ -209,6 +209,13 @@ object EventCodec {
       writer.message(EventCode.WindowOpened.code)(_.u64(id.value))
     case Event.WindowClosed(id) =>
       writer.message(EventCode.WindowClosed.code)(_.u64(id.value))
+    case Event.WindowCloseRequested(id) =>
+      writer.message(EventCode.WindowCloseRequested.code)(_.u64(id.value))
+    case Event.WindowNotOpened(id, message) =>
+      writer.message(EventCode.WindowNotOpened.code) { payload =>
+        payload.u64(id.value)
+        payload.string(message)
+      }
     case Event.StartFailed(StartFailure.WindowNotOpened(id, message)) =>
       writer.message(EventCode.StartFailed.code) { payload =>
         payload.u8(StartFailureCode.WindowNotOpened)
@@ -423,6 +430,12 @@ object EventCodec {
     case EventCode.Dismissed => nodeId.map(Event.Dismissed(_))
     case EventCode.WindowOpened => windowId.map(Event.WindowOpened(_))
     case EventCode.WindowClosed => windowId.map(Event.WindowClosed(_))
+    case EventCode.WindowCloseRequested => windowId.map(Event.WindowCloseRequested(_))
+    case EventCode.WindowNotOpened =>
+      for {
+        id      <- windowId
+        message <- Decoder.string
+      } yield Event.WindowNotOpened(id, message)
     case EventCode.StartFailed => startFailure.map(Event.StartFailed(_))
     case EventCode.CloseDelayed => Decoder.pure(Event.CloseDelayed)
     case EventCode.ImageFailed =>

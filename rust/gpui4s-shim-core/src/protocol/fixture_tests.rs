@@ -660,13 +660,36 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
             "open-window",
             vec![Command::OpenWindow {
                 id: window(1),
+                role: WindowRole::Main,
                 options: WindowOptions {
                     title: "Counter 카운터".to_owned(),
                     width: pixels(480.0),
                     height: pixels(320.0),
+                    minimum: None,
                 },
                 root_node: node(7),
             }],
+        ),
+        (
+            "open-extra-window",
+            vec![Command::OpenWindow {
+                id: window(2),
+                role: WindowRole::Extra,
+                options: WindowOptions {
+                    title: "메모".to_owned(),
+                    width: pixels(480.0),
+                    height: pixels(320.0),
+                    minimum: Some(WindowSize {
+                        width: pixels(200.0),
+                        height: pixels(100.5),
+                    }),
+                },
+                root_node: node(8),
+            }],
+        ),
+        (
+            "bring-window-to-front",
+            vec![Command::BringWindowToFront { id: window(2) }],
         ),
         ("close-window", vec![Command::CloseWindow { id: window(1) }]),
         (
@@ -1112,6 +1135,17 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             "window-closed",
             vec![Event::WindowClosed {
                 id: window(u64::MAX),
+            }],
+        ),
+        (
+            "window-close-requested",
+            vec![Event::WindowCloseRequested { id: window(2) }],
+        ),
+        (
+            "window-not-opened",
+            vec![Event::WindowNotOpened {
+                id: window(2),
+                message: "창이 없음".to_owned(),
             }],
         ),
         (
@@ -1738,6 +1772,11 @@ fn broken_command_cases() -> Vec<BrokenCase> {
                 &[&ID, &[1, 0, 0, 0], &[3], &[0; 4], &[0; 8], &[3, 0, 0]],
             ),
             unknown_code(CodeKind::TextAlign, 3, 43),
+        ),
+        (
+            "unknown-window-role",
+            one(COMMANDS, 0x20, &[&ID, &[2]]),
+            unknown_code(CodeKind::WindowRole, 2, 26),
         ),
         (
             "unknown-path-kind",

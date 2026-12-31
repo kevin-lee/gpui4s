@@ -23,7 +23,8 @@ object LoopSpec extends Properties {
     example("all errors are data, and each has a message", testMessages),
   )
 
-  private def noExtras[Model]: Loop.Extras[Model] = Loop.Extras(_ => List.empty, _ => List.empty)
+  private def noExtras[Model, Msg]: Loop.Extras[Model, Msg] =
+    Loop.Extras(_ => List.empty, _ => List.empty, _ => List.empty)
 
   private val window: WindowOptions = WindowOptions("test", 100.px, 100.px)
   private val other: WindowId       = WindowId(9L)

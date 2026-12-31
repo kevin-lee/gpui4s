@@ -79,6 +79,7 @@ final class ReferenceBackend private (
             fields = ReferenceBackend.fieldsAfter(batch, current.fields),
             clipboard = ReferenceBackend.clipboardAfter(batch, current.clipboard),
             dialogs = current.dialogs ::: ReferenceBackend.dialogsOf(batch),
+            broughtToFront = current.broughtToFront ::: ReferenceBackend.broughtBy(batch),
           )
         }
         ().asRight
@@ -105,14 +106,26 @@ final class ReferenceBackend private (
       false
     }
 
-  /** Clicks the close button. With no question, it closes the windows and sends `WindowClosed`. Else the windows stay
-    * open and the question shows, one time only.
+  /** Clicks the close button of the main window. With no question, it closes the window and sends `WindowClosed`. Else the
+    * window stays open and the question shows, one time only.
     */
   def clickClose(): Unit = state.get.tree.closeQuestion match {
     case Some(question) =>
       val _ = state.updateAndGet(current => current.copy(openQuestion = current.openQuestion.orElse(question.some)))
-    case None => closeWindows()
+    case None =>
+      send(
+        tree.windows.collect { case (id, window) if window.role === WindowRole.Main => Event.WindowClosed(id) }.toList
+      )
   }
+
+  /** Clicks the close button of an extra window. The window stays open until the app closes it. */
+  def clickCloseOf(window: WindowId): Unit = send(List(Event.WindowCloseRequested(window)))
+
+  /** The open windows, the main one first. */
+  def windows: List[(WindowId, ReferenceWindow)] = tree.windows.toList.sortBy { case (id, _) => id.value }
+
+  /** The windows that `Cmd.bringToFront` and `Cmd.bringMainToFront` put before the others, the first one first. */
+  def broughtToFront: List[WindowId] = state.get.broughtToFront
 
   /** The question that waits for an answer. It stays open when the work ends before the answer. */
   def openQuestion: Option[CloseQuestion] = state.get.openQuestion
@@ -320,6 +333,7 @@ object ReferenceBackend {
     reads: List[(FileRead, Either[FileReadError, FileContent] => Unit)],
     writes: List[(FileWrite, Either[FileSaveError, Unit] => Unit)],
     downloads: List[(String, FileContent)],
+    broughtToFront: List[WindowId],
   )
 
   private enum Saves {
@@ -356,6 +370,9 @@ object ReferenceBackend {
       case Command.ChooseSavePath(request, options) => FileDialog.SaveFile(request, options)
     }
 
+  private def broughtBy(batch: Array[Byte]): List[WindowId] =
+    CommandCodec.decode(batch).toList.flatMap(_.messages).collect { case Command.BringWindowToFront(id) => id }
+
   private def focusedBy(batch: Array[Byte]): List[NodeId] =
     CommandCodec.decode(batch).toList.flatMap(_.messages).collect { case Command.FocusNode(id) => id }
 
@@ -374,8 +391,9 @@ object ReferenceBackend {
   /** A backend with all features, as on the desktop. */
   def create(): ReferenceBackend = without(Set.empty)
 
-  /** A backend as in a browser: it has no menus, and a saved file is a download. */
-  def browser(): ReferenceBackend = make(Set(PlatformFeature.Menus), Saves.AsDownload)
+  /** A backend as in a browser: it has no menus and only 1 window, and a saved file is a download. */
+  def browser(): ReferenceBackend =
+    make(Set(PlatformFeature.Menus, PlatformFeature.MoreWindows), Saves.AsDownload)
 
   /** A backend that does not have these features. */
   def without(missing: Set[PlatformFeature]): ReferenceBackend = make(missing, Saves.WithDialog)
@@ -392,6 +410,7 @@ object ReferenceBackend {
           Map.empty,
           Clipboard(none, List.empty),
           Set.empty,
+          List.empty,
           List.empty,
           List.empty,
           List.empty,

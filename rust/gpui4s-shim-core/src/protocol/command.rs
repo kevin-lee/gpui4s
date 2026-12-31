@@ -162,6 +162,33 @@ pub struct WindowOptions {
     pub title: String,
     pub width: Pixels,
     pub height: Pixels,
+    /// A person cannot make the window smaller.
+    pub minimum: Option<WindowSize>,
+}
+
+/// The size of the content of a window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowSize {
+    pub width: Pixels,
+    pub height: Pixels,
+}
+
+coded_enum! {
+    /// What the close button of a window does. `Main` closes the window, after the question before a close when one
+    /// is set. `Extra` asks Scala with `WindowCloseRequested`, and the window stays open until Scala closes it.
+    WindowRole (WindowRole) {
+        Main = 0,
+        Extra = 1,
+    }
+}
+
+impl Read for WindowSize {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        Ok(WindowSize {
+            width: Pixels::read(reader)?,
+            height: Pixels::read(reader)?,
+        })
+    }
 }
 
 /// The question that a person gets before the app closes while work is not done, with the labels of
@@ -342,6 +369,7 @@ pub enum Command {
     },
     OpenWindow {
         id: WindowId,
+        role: WindowRole,
         options: WindowOptions,
         root_node: NodeId,
     },
@@ -351,6 +379,10 @@ pub enum Command {
     SetWindowTitle {
         id: WindowId,
         title: String,
+    },
+    /// Puts the window before the other ones of the app, and gives it the keyboard.
+    BringWindowToFront {
+        id: WindowId,
     },
     /// Ends the app at once, also while a question is set.
     Quit,
@@ -427,6 +459,7 @@ pub(super) mod code {
     pub const OPEN_WINDOW: u16 = 0x0020;
     pub const CLOSE_WINDOW: u16 = 0x0021;
     pub const SET_WINDOW_TITLE: u16 = 0x0022;
+    pub const BRING_WINDOW_TO_FRONT: u16 = 0x0023;
     pub const QUIT: u16 = 0x0030;
     pub const SET_CLOSE_QUESTION: u16 = 0x0031;
     pub const CLEAR_CLOSE_QUESTION: u16 = 0x0032;
@@ -545,10 +578,12 @@ impl Command {
             },
             code::OPEN_WINDOW => Command::OpenWindow {
                 id: WindowId::read(reader)?,
+                role: WindowRole::read(reader)?,
                 options: WindowOptions {
                     title: reader.string()?,
                     width: Pixels::read(reader)?,
                     height: Pixels::read(reader)?,
+                    minimum: Read::read(reader)?,
                 },
                 root_node: NodeId::read(reader)?,
             },
@@ -558,6 +593,9 @@ impl Command {
             code::SET_WINDOW_TITLE => Command::SetWindowTitle {
                 id: WindowId::read(reader)?,
                 title: reader.string()?,
+            },
+            code::BRING_WINDOW_TO_FRONT => Command::BringWindowToFront {
+                id: WindowId::read(reader)?,
             },
             code::QUIT => Command::Quit,
             code::SET_CLOSE_QUESTION => Command::SetCloseQuestion {

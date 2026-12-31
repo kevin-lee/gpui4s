@@ -31,7 +31,7 @@ mod test_codec;
 pub use codec::{Batch, decode_commands, encode_events};
 pub use command::{
     CloseQuestion, Command, EventKind, Focusability, KeyBinding, Listeners, NodeKind, Shortcut,
-    TextUpdate, WindowOptions,
+    TextUpdate, WindowOptions, WindowRole, WindowSize,
 };
 pub use dialog::{
     DialogResult, FileKind, FilePlace, FilesResult, OpenOptions, PathCount, PathKind, PathsResult,

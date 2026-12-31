@@ -7,7 +7,7 @@ use super::writer::{Write, Writer};
 pub struct NodeId(pub u64);
 
 /// The ID of a window. Scala makes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WindowId(pub u64);
 
 /// The ID of an image. Scala makes it, and never uses it again for a different image.

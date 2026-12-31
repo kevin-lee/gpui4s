@@ -1,7 +1,7 @@
 use gpui4s_shim_core::protocol::{
     AbsoluteLength, ChildIndex, Command, DefiniteLength, Event, EventKind, Length, Listeners,
     NodeId, NodeKind, Pixels, RowCount, RowIndex, StyleProperty, StyleState, WindowId,
-    WindowOptions, decode_events, encode_commands,
+    WindowOptions, WindowRole, decode_events, encode_commands,
 };
 
 use objc2_app_kit::NSApplicationTerminateReply;
@@ -145,10 +145,12 @@ fn button_app() -> Vec<u8> {
         },
         Command::OpenWindow {
             id: WindowId(1),
+            role: WindowRole::Main,
             options: WindowOptions {
                 title: "test".to_owned(),
                 width: pixels(300.0),
                 height: pixels(200.0),
+                minimum: None,
             },
             root_node: NodeId(1),
         },
@@ -213,10 +215,12 @@ fn a_list_gets_its_rows_from_the_request_callback_during_the_draw() {
         one_row(Vec::new()),
         Command::OpenWindow {
             id: WindowId(1),
+            role: WindowRole::Main,
             options: WindowOptions {
                 title: "list".to_owned(),
                 width: Pixels::new(300.0).expect("valid pixels"),
                 height: Pixels::new(200.0).expect("valid pixels"),
+                minimum: None,
             },
             root_node: NodeId(1),
         },

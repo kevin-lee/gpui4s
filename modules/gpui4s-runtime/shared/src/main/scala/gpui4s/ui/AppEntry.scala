@@ -1,7 +1,7 @@
 package gpui4s.ui
 
 import cats.syntax.all.*
-import gpui4s.core.{CloseQuestion, KeyBinding, Menu, Program, WindowOptions}
+import gpui4s.core.{AppWindow, CloseQuestion, KeyBinding, Menu, Program, WindowOptions}
 import gpui4s.runtime.*
 
 import scala.annotation.unused
@@ -13,8 +13,19 @@ import scala.annotation.unused
   */
 trait AppEntry[F[*], Model, Msg] {
 
-  /** The first window of the app. */
+  /** The main window of the app. When it closes, the app ends, also when [[windows]] gives more windows. */
   def window: WindowOptions
+
+  /** The extra windows that are open. The default has none.
+    *
+    * It runs after each change of the model. A window opens when its key comes into the list, and closes when the key goes
+    * away. The close button of an extra window sends its `onClose` message, so the app decides. [[gpui4s.core.AppWindow]]
+    * has an example.
+    *
+    * A browser allows only 1 window for each page. There, `onError` gets `RuntimeError.NotSupported` one time, and the app
+    * gets the `onClose` message of each window.
+    */
+  def windows(@unused model: Model): List[AppWindow[Msg]] = List.empty
 
   def program: Program[F, Model, Msg]
 
@@ -72,7 +83,7 @@ trait AppEntry[F[*], Model, Msg] {
   )(using UnsafeRun[F]): Either[StartError, Unit] =
     loaded
       .leftMap(StartError.BackendFailed(_))
-      .flatMap(Runtime.start(program, window, closeQuestion, keyBindings, menus, _)(onError))
+      .flatMap(Runtime.start(program, window, closeQuestion, keyBindings, menus, windows, _)(onError))
       .leftMap { error =>
         val _ = Either.catchNonFatal(onStartError(error))
         error

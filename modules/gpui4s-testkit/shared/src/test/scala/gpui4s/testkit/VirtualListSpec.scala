@@ -89,6 +89,7 @@ object VirtualListSpec extends Properties {
       CloseQuestion.default,
       _ => List.empty,
       _ => List.empty,
+      _ => List.empty,
       backend,
     ) { error =>
       val _ = errors.updateAndGet(error :: _)

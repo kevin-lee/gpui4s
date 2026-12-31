@@ -6,7 +6,7 @@
 //!
 //! The nodes are in a table and not inside each other, so no function needs recursion.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -16,7 +16,7 @@ use crate::protocol::{
     ImageFormat, ImageId, ImageSource, ImageStyle, KeyBinding, Layer, Listeners, Menu, NodeId,
     NodeKind, OpenOptions, Overflow, PathKind, Pixels, ProtocolError, RequestId, RowCount,
     RowIndex, SaveOptions, StyleProperty, StyleState, TextRevision, TextUpdate, Transition,
-    WindowId, WindowOptions, decode_commands,
+    WindowId, WindowOptions, WindowRole, decode_commands,
 };
 
 /// Why the tree did not accept a command.
@@ -468,6 +468,7 @@ impl Node {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowNode {
+    pub role: WindowRole,
     pub options: WindowOptions,
     pub root: NodeId,
 }
@@ -488,6 +489,9 @@ pub enum WindowTask {
     /// Give the focus of the keyboard to a node.
     Focus {
         id: NodeId,
+    },
+    BringToFront {
+        id: WindowId,
     },
     Quit,
     /// Show the question before a close now.
@@ -530,6 +534,8 @@ pub enum FieldChange {
 pub struct Changes {
     /// A window can look different now.
     pub redraw: bool,
+    /// The windows that show a changed node. It is `None` for an app with at most 1 window.
+    pub redraw_windows: Option<HashSet<WindowId>>,
     pub tasks: Vec<WindowTask>,
     pub fields: Vec<FieldChange>,
 }
@@ -662,6 +668,27 @@ impl RetainedTree {
             .map(|(id, _)| *id)
     }
 
+    /// The windows that show one of the nodes. Many nodes have the same parent, so each node needs only the way to a
+    /// node that was visited before.
+    fn windows_of(&self, nodes: impl Iterator<Item = NodeId>) -> HashSet<WindowId> {
+        let mut visited = HashSet::new();
+        let mut roots = HashSet::new();
+        for node in nodes {
+            let mut top = node;
+            let is_new = std::iter::once(node).chain(self.ancestors(node)).all(|id| {
+                top = id;
+                visited.insert(id)
+            });
+            if is_new {
+                roots.insert(top);
+            }
+        }
+        (self.windows.iter())
+            .filter(|(_, window)| roots.contains(&window.root))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// What a person gets before a close. `None` means that a close needs no question.
     pub fn close_question(&self) -> Option<&CloseQuestion> {
         self.close_question.as_ref()
@@ -719,6 +746,9 @@ impl RetainedTree {
                 }
                 return Err(error);
             }
+        }
+        if changes.redraw && self.windows.len() > 1 {
+            changes.redraw_windows = Some(self.windows_of(saved.nodes.keys().copied()));
         }
         Ok(changes)
     }
@@ -1049,6 +1079,7 @@ impl RetainedTree {
             }
             Command::OpenWindow {
                 id,
+                role,
                 options,
                 root_node,
             } => {
@@ -1061,6 +1092,7 @@ impl RetainedTree {
                 self.windows.insert(
                     id,
                     WindowNode {
+                        role,
                         options,
                         root: root_node,
                     },
@@ -1080,6 +1112,10 @@ impl RetainedTree {
                     window.options.title.clone_from(&title);
                 }
                 changes.tasks.push(WindowTask::SetTitle { id, title });
+            }
+            Command::BringWindowToFront { id } => {
+                self.existing_window(id)?;
+                changes.tasks.push(WindowTask::BringToFront { id });
             }
             Command::Quit => {
                 self.quit = true;
@@ -1304,6 +1340,7 @@ impl RetainedTree {
             .into_iter()
             .map(|(&id, window)| Command::OpenWindow {
                 id,
+                role: window.role,
                 options: window.options.clone(),
                 root_node: window.root,
             });

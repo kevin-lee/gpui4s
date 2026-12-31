@@ -4,12 +4,13 @@ import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
 import gpui4s.core.{ImageSource, KeyPress}
-import gpui4s.protocol.{EventKind, ImageId, NodeId}
+import gpui4s.protocol.{EventKind, ImageId, NodeId, WindowId}
 import gpui4s.runtime.{BackendError, NativeBackend, StartError, UnsafeRun}
 import gpui4s.testkit.{ReferenceNode, TreeShape}
 import gpui4s.ui.AppEntry
 
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
@@ -21,6 +22,38 @@ import scala.scalanative.unsigned.*
   */
 final class HeadlessApp private (val started: Either[StartError, Unit], backend: HeadlessBackend) {
 
+  private val selected: AtomicReference[Option[WindowId]] = new AtomicReference(none[WindowId])
+
+  /** Makes a window active, as a click into it does. All later functions are for it. Without a call, they are for the
+    * main window. A label can be in each window, and the functions for a label use the first node that has it in the
+    * selected window.
+    */
+  def select(window: WindowId): Either[BackendError, Unit] = {
+    selected.set(window.some)
+    HeadlessBackend.result(ShimTestC.selectWindow(window.value))
+  }
+
+  /** The nodes of the selected window. Before a call of [[select]], it has the nodes of all windows. */
+  private def nodes: Map[NodeId, ReferenceNode] = {
+    val tree                                         = backend.referenceTree
+    @tailrec
+    def isBelow(node: NodeId, root: NodeId): Boolean = tree.parents.get(node) match {
+      case Some(parent) => isBelow(parent, root)
+      case None => node === root
+    }
+    selected.get.flatMap(tree.windows.get).fold(tree.nodes) { window =>
+      tree.nodes.filter { case (id, _) => isBelow(id, window.root) }
+    }
+  }
+
+  def windowCount: Int = ShimTestC.windowCount()
+
+  /** The window that was active last. */
+  def activeWindow: WindowId = WindowId(ShimTestC.activeWindow())
+
+  /** The number of frames that a window drew. */
+  def frames(window: WindowId): Int = ShimTestC.frames(window.value).toInt
+
   /** Clicks the center of the button with this label. */
   def click(label: String): Either[BackendError, Unit] =
     button(label).toRight(BackendError.InvalidArgument).flatMap(clickNode(_))
@@ -30,7 +63,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   /** The first node that listens to clicks and has a text with this label. */
   def button(label: String): Option[NodeId] = {
-    val nodes = backend.referenceTree.nodes
+    val nodes = this.nodes
     nodes
       .toList
       .collect {
@@ -44,7 +77,7 @@ final class HeadlessApp private (val started: Either[StartError, Unit], backend:
 
   /** The first `div` that has a text with this label as a child. */
   def nodeOf(label: String): Option[NodeId] = {
-    val nodes = backend.referenceTree.nodes
+    val nodes = this.nodes
     nodes
       .toList
       .collect {

@@ -13,13 +13,17 @@ import scala.concurrent.Future
   */
 object MissingTestApp extends Gpui4sApp[Future, MissingTestApp.Model, MissingTestApp.Msg] {
 
-  /** @param menus how often the menus of the app changed. They are the standard ones for 0 */
-  final case class Model(menus: Int)
+  /** @param menus   how often the menus of the app changed. They are the standard ones for 0
+    * @param windows the extra windows
+    */
+  final case class Model(menus: Int, windows: List[Int])
 
   enum Msg {
     case OpenFolders
     case ChooseSavePath
     case ChangeMenus
+    case OpenWindow
+    case CloseWindow(id: Int)
     case Log(line: String)
   }
 
@@ -27,9 +31,14 @@ object MissingTestApp extends Gpui4sApp[Future, MissingTestApp.Model, MissingTes
     "d" -> Msg.OpenFolders,
     "s" -> Msg.ChooseSavePath,
     "m" -> Msg.ChangeMenus,
+    "e" -> Msg.OpenWindow,
   )
 
   override def window: WindowOptions = WindowOptions.titled("Missing test")
+
+  override def windows(model: Model): List[AppWindow[Msg]] = model.windows.map { id =>
+    AppWindow(id, WindowOptions.titled(s"Window ${id.show}"), Msg.CloseWindow(id))(text("extra"))
+  }
 
   override def onError(error: RuntimeError): Unit = TestPage.addError(error.message)
 
@@ -41,7 +50,7 @@ object MissingTestApp extends Gpui4sApp[Future, MissingTestApp.Model, MissingTes
 
   override def program: Program[Future, Model, Msg] =
     Program(
-      init = (Model(0), Cmd.none),
+      init = (Model(0, List.empty), Cmd.none),
       update = update,
       view = view,
       subscriptions = _ => Sub.none,
@@ -56,6 +65,10 @@ object MissingTestApp extends Gpui4sApp[Future, MissingTestApp.Model, MissingTes
     case Msg.ChangeMenus =>
       TestPage.addEvent(s"menus ${(model.menus + 1).show}")
       (model.copy(menus = model.menus + 1), Cmd.none)
+    case Msg.OpenWindow => (model.copy(windows = model.windows ::: List(model.windows.length)), Cmd.none)
+    case Msg.CloseWindow(id) =>
+      TestPage.addEvent(s"closed ${id.show}")
+      (model.copy(windows = model.windows.filterNot(_ === id)), Cmd.none)
     case Msg.Log(line) =>
       TestPage.addEvent(line)
       (model, Cmd.none)

@@ -305,7 +305,7 @@ object NativeBackendSpec extends Properties {
   private val buttonWindow: List[Command] = List(
     Command.CreateNode(root, NodeKind.Div),
     Command.SetListeners(root, Set(EventKind.Click)),
-    Command.OpenWindow(main, WindowOptions.titled("test"), root),
+    Command.OpenWindow(main, WindowRole.Main, WindowOptions.titled("test"), root),
   )
 
   private def clickRoot(): Either[BackendError, Unit] = HeadlessBackend.result(ShimTestC.click(root.value))
@@ -365,8 +365,9 @@ object NativeBackendSpec extends Properties {
           if (count === 1) sys.error("the callback fails") else throw new StackOverflowError("test") // scalafix:ok
         case Event.MouseDown(_, _, _, _, _) | Event.MouseUp(_, _, _, _, _) | Event.MouseMove(_, _, _, _) |
              Event.Hover(_, _) | Event.Scroll(_, _, _, _) | Event.KeyDown(_, _, _) | Event.KeyUp(_, _) |
-             Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) | Event.StartFailed(_) |
-             Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
+             Event.Focus(_) | Event.Blur(_) | Event.WindowOpened(_) | Event.WindowClosed(_) |
+             Event.WindowCloseRequested(_) | Event.WindowNotOpened(_, _) | Event.StartFailed(_) | Event.CloseDelayed |
+             Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
              Event.RowsNeeded(_, _, _, _) | Event.CanvasResized(_, _, _) | Event.Dropped(_, _, _, _, _) |
              Event.ActionCalled(_, _) | Event.Dismissed(_) | Event.FilesDropped(_, _, _, _, _) |
              Event.PathsChosen(_, _) | Event.FilesChosen(_, _) =>

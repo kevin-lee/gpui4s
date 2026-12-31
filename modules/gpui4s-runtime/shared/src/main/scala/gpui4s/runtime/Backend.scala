@@ -21,7 +21,7 @@ trait Backend {
   /** What this platform does not have. The runtime reports each one to the app when the app uses it. */
   def missing: Set[PlatformFeature]
 
-  /** Opens the first window and starts to send events.
+  /** Opens the main window and starts to send events.
     *
     * On the desktop it returns when the app ends. On the web it returns at once.
     *

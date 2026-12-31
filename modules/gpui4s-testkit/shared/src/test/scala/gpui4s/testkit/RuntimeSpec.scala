@@ -103,7 +103,15 @@ object RuntimeSpec extends Properties {
     App(
       reference,
       errors,
-      Runtime.start(program, options, CloseQuestion.default, _ => List.empty, _ => List.empty, backendOf(reference))(
+      Runtime.start(
+        program,
+        options,
+        CloseQuestion.default,
+        _ => List.empty,
+        _ => List.empty,
+        _ => List.empty,
+        backendOf(reference)
+      )(
         errors.add
       )
     )
@@ -175,7 +183,7 @@ object RuntimeSpec extends Properties {
         third ==== List("Count: 3", "+", "-"),
         texts(app.backend) ==== List("Count: 2", "+", "-"),
         buttons(app.backend, "+") ==== plus,
-        app.backend.tree.windows.get(main).map(_.title) ==== Some("test"),
+        app.backend.tree.windows.get(main).map(_.options.title) ==== Some("test"),
       )
     )
   }
@@ -661,9 +669,15 @@ object RuntimeSpec extends Properties {
   def testOnErrorFails: Result = {
     val backend = ReferenceBackend.create()
     val started =
-      Runtime.start(Counter.program, options, CloseQuestion.default, _ => List.empty, _ => List.empty, backend)(error =>
-        sys.error(error.message)
-      )
+      Runtime.start(
+        Counter.program,
+        options,
+        CloseQuestion.default,
+        _ => List.empty,
+        _ => List.empty,
+        _ => List.empty,
+        backend
+      )(error => sys.error(error.message))
     backend.sendBytes(Array.empty)
     clickButton(backend, "+")
     Result.all(List(started ==== Right(()), texts(backend).take(1) ==== List("Count: 1")))

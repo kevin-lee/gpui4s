@@ -200,12 +200,18 @@ object ProtocolGens {
       } yield Command.AddImage(id, source),
       genImageId.map(Command.RemoveImage(_)),
       for {
-        id     <- genWindowId
-        title  <- genText
-        width  <- genPixels
-        height <- genPixels
-        root   <- genNodeId
-      } yield Command.OpenWindow(id, WindowOptions(title, width, height), root),
+        id      <- genWindowId
+        role    <- Gen.element1(WindowRole.Main, WindowRole.Extra)
+        title   <- genText
+        width   <- genPixels
+        height  <- genPixels
+        minimum <- (for {
+                     width  <- genPixels
+                     height <- genPixels
+                   } yield WindowSize(width, height)).option
+        root    <- genNodeId
+      } yield Command.OpenWindow(id, role, WindowOptions(title, width, height, minimum), root),
+      genWindowId.map(Command.BringWindowToFront(_)),
       genWindowId.map(Command.CloseWindow(_)),
       for {
         id    <- genWindowId
@@ -333,6 +339,11 @@ object ProtocolGens {
       } yield Event.ClipboardRead(request, result),
       genWindowId.map(Event.WindowOpened(_)),
       genWindowId.map(Event.WindowClosed(_)),
+      genWindowId.map(Event.WindowCloseRequested(_)),
+      for {
+        id      <- genWindowId
+        message <- genText
+      } yield Event.WindowNotOpened(id, message),
       Gen.constant(Event.CloseDelayed),
       for {
         id      <- genImageId

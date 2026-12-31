@@ -70,8 +70,8 @@ object AppEntrySpec extends Properties {
     Result.all(
       List(
         started ==== Right(()),
-        backend.tree.windows.values.toList.map(window => (window.title, window.width, window.height)) ====
-          List(("app", 900.px, 750.px)),
+        backend.tree.windows.values.toList.map(_.options) ====
+          List(WindowOptions("app", 900.px, 750.px)),
         seen.get ==== List.empty,
       )
     )

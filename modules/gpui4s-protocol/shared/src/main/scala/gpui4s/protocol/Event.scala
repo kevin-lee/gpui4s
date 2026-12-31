@@ -88,6 +88,12 @@ enum Event derives Eq, Show {
   case WindowOpened(id: WindowId)
   case WindowClosed(id: WindowId)
 
+  /** A person wants to close a window with the role `Extra`. It stays open until `CloseWindow`. */
+  case WindowCloseRequested(id: WindowId)
+
+  /** A window with the role `Extra` did not open. `message` is the text of GPUI. */
+  case WindowNotOpened(id: WindowId, message: String)
+
   /** The start of the app failed. It answers no command, and the app has nothing to show. */
   case StartFailed(failure: StartFailure)
 

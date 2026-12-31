@@ -207,10 +207,16 @@ fn image_style(id: u64, object_fit: ObjectFit) -> Command {
 fn open(window: u64, root: u64) -> Command {
     Command::OpenWindow {
         id: WindowId(window),
+        role: if window == 1 {
+            WindowRole::Main
+        } else {
+            WindowRole::Extra
+        },
         options: WindowOptions {
             title: "title".to_owned(),
             width: Pixels::new(10.0).expect("valid pixels"),
             height: Pixels::new(20.0).expect("valid pixels"),
+            minimum: None,
         },
         root_node: node(root),
     }
@@ -753,6 +759,7 @@ fn a_focus_is_a_task_and_only_a_node_that_can_have_it_gets_it() {
     let mut tree = tree_after(vec![focusability(4, Focusability::Focusable)]);
     let expected = Changes {
         redraw: false,
+        redraw_windows: None,
         tasks: vec![WindowTask::Focus { id: node(4) }],
         fields: vec![],
     };
@@ -836,6 +843,7 @@ fn many_nodes_show_one_image_and_a_removed_image_is_a_task() {
     let removed = tree.apply_all(vec![remove_image(1)]);
     let expected = Changes {
         redraw: true,
+        redraw_windows: None,
         tasks: vec![WindowTask::ReleaseImage {
             id: ImageId(1),
             source: png,
@@ -870,6 +878,7 @@ fn a_batch_says_what_it_did_with_the_text_fields_and_the_clipboard() {
     ]);
     let expected = Changes {
         redraw: true,
+        redraw_windows: None,
         tasks: vec![
             WindowTask::WriteClipboard {
                 text: "copied".to_owned(),
@@ -1013,6 +1022,7 @@ fn a_batch_says_what_changed() {
         changes,
         Changes {
             redraw: false,
+            redraw_windows: None,
             tasks: vec![
                 WindowTask::SetTitle {
                     id: WindowId(1),
@@ -1334,6 +1344,8 @@ fn fixture_cases() -> Vec<(&'static str, Vec<Vec<u8>>)> {
             "windows",
             encoded(vec![
                 vec![open(2, 5), title(1, "new")],
+                vec![Command::BringWindowToFront { id: WindowId(2) }],
+                vec![Command::BringWindowToFront { id: WindowId(3) }],
                 vec![close(1), remove(1)],
                 vec![create(u64::MAX, NodeKind::Div), open(u64::MAX, u64::MAX)],
                 vec![Command::Quit],

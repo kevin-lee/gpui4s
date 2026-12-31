@@ -12,7 +12,8 @@ import gpui4s.core.{
   KeyName,
   Shortcut,
   ShortcutKey,
-  WindowOptions
+  WindowOptions,
+  WindowSize
 }
 
 /** The codec of a batch of commands. In an app, Scala encodes and the Rust shim decodes.
@@ -262,12 +263,17 @@ object CommandCodec {
         payload.u64(id.value)
         payload.list(paints)(DrawingCodec.write(payload, _))
       }
-    case Command.OpenWindow(id, options, rootNode) =>
+    case Command.OpenWindow(id, role, options, rootNode) =>
       writer.message(CommandCode.OpenWindow.code) { payload =>
         payload.u64(id.value)
+        payload.u8(CodeTable.windowRole.code(role))
         payload.string(options.title)
         payload.f32(options.width.value)
         payload.f32(options.height.value)
+        payload.option(options.minimum) { minimum =>
+          payload.f32(minimum.width.value)
+          payload.f32(minimum.height.value)
+        }
         payload.u64(rootNode.value)
       }
     case Command.CloseWindow(id) =>
@@ -277,6 +283,8 @@ object CommandCodec {
         payload.u64(id.value)
         payload.string(title)
       }
+    case Command.BringWindowToFront(id) =>
+      writer.message(CommandCode.BringWindowToFront.code)(_.u64(id.value))
     case Command.Quit =>
       writer.message(CommandCode.Quit.code)(_ => ())
     case Command.SetCloseQuestion(CloseQuestion(message, detail, waitLabel, quitLabel)) =>
@@ -320,7 +328,13 @@ object CommandCodec {
 
   private val nodeId: Decoder[NodeId]     = Decoder.u64.map(NodeId(_))
   private val windowId: Decoder[WindowId] = Decoder.u64.map(WindowId(_))
-  private val imageId: Decoder[ImageId]   = Decoder.u64.map(ImageId(_))
+
+  private val windowSize: Decoder[WindowSize] =
+    for {
+      width  <- StyleCodec.pixels
+      height <- StyleCodec.pixels
+    } yield WindowSize(width, height)
+  private val imageId: Decoder[ImageId]       = Decoder.u64.map(ImageId(_))
 
   private val requestId: Decoder[RequestId] = Decoder.u64.map(RequestId(_))
 
@@ -445,17 +459,20 @@ object CommandCodec {
     case CommandCode.OpenWindow =>
       for {
         id       <- windowId
+        role     <- CodeTable.windowRole.decoder
         title    <- Decoder.string
         width    <- StyleCodec.pixels
         height   <- StyleCodec.pixels
+        minimum  <- Decoder.option(windowSize)
         rootNode <- nodeId
-      } yield Command.OpenWindow(id, WindowOptions(title, width, height), rootNode)
+      } yield Command.OpenWindow(id, role, WindowOptions(title, width, height, minimum), rootNode)
     case CommandCode.CloseWindow => windowId.map(Command.CloseWindow(_))
     case CommandCode.SetWindowTitle =>
       for {
         id    <- windowId
         title <- Decoder.string
       } yield Command.SetWindowTitle(id, title)
+    case CommandCode.BringWindowToFront => windowId.map(Command.BringWindowToFront(_))
     case CommandCode.Quit => Decoder.pure(Command.Quit)
     case CommandCode.SetCloseQuestion =>
       for {

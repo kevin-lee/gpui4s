@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui::{Modifiers, ScrollDelta, point, px};
 use gpui4s_shim_core::app::Terminate;
-use gpui4s_shim_core::protocol::{ImageId, NodeId};
+use gpui4s_shim_core::protocol::{ImageId, NodeId, WindowId};
 use gpui4s_shim_core::test_support::TestApp;
 
 use super::*;
@@ -72,6 +72,42 @@ pub unsafe extern "C" fn g4s_test_start(config: *const u8, len: usize) -> i32 {
         TEST_APP.set(Some(TestApp::launch(&shim)));
         Ok(())
     })
+}
+
+/// All later functions are for this window, and it becomes the active one, as after a click into it. Without a call,
+/// they are for the first window. The functions for a node also need the window of the node.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_select_window(window: u64) -> i32 {
+    guard(|| with_app(|app| app.select(WindowId(window))))
+}
+
+/// The number of open windows.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_window_count() -> i32 {
+    with_app(|app| app.window_count()).map_or(0, |count| count as i32)
+}
+
+/// The window that was active last, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_active_window() -> u64 {
+    SHIM.with_borrow(|shim| {
+        (shim.as_ref())
+            .and_then(|shim| shim.active_window())
+            .map_or(0, |window| window.0)
+    })
+}
+
+/// The number of frames that a window drew.
+#[unsafe(no_mangle)]
+pub extern "C" fn g4s_test_frames(window: u64) -> u32 {
+    SHIM.with_borrow(|shim| {
+        (shim.as_ref()).map_or(0, |shim| shim.frames_of(WindowId(window)) as u32)
+    })
+}
+
+/// The window that [`g4s_test_select_window`] selected.
+fn selected_window() -> Option<WindowId> {
+    with_app(|app| app.selected()).ok().flatten()
 }
 
 /// Clicks the center of a node.
@@ -271,9 +307,13 @@ pub unsafe extern "C" fn g4s_test_set_clipboard(text: *const u8, len: usize) -> 
 /// no node this ID.
 #[unsafe(no_mangle)]
 pub extern "C" fn g4s_test_focus() -> u64 {
+    let selected = selected_window();
     SHIM.with_borrow(|shim| {
         shim.as_ref()
-            .and_then(|shim| shim.drawn_focus())
+            .and_then(|shim| match selected {
+                Some(window) => shim.drawn_focus_of(window),
+                None => shim.drawn_focus(),
+            })
             .map_or(0, |node| node.0)
     })
 }
@@ -508,10 +548,14 @@ pub extern "C" fn g4s_test_wake_count() -> u32 {
 /// When `buffer` is not null, it must point to `capacity` bytes that the shim can write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn g4s_test_drawn_texts(buffer: *mut u8, capacity: usize) -> usize {
+    let selected = selected_window();
     let texts = SHIM.with_borrow(|shim| {
-        shim.as_ref()
-            .map_or(String::new(), |shim| shim.drawn_texts().join("\n"))
+        shim.as_ref().map_or(Vec::new(), |shim| match selected {
+            Some(window) => shim.drawn_texts_of(window),
+            None => shim.drawn_texts(),
+        })
     });
+    let texts = texts.join("\n");
     // SAFETY: the caller promises it.
     unsafe { copy_out(texts.as_bytes(), buffer, capacity) }
 }

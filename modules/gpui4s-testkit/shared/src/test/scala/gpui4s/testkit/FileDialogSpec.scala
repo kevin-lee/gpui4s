@@ -55,6 +55,7 @@ object FileDialogSpec extends Properties {
       CloseQuestion.default,
       _ => List.empty,
       _ => List.empty,
+      _ => List.empty,
       app.backend,
     ) { error =>
       val _ = app.errors.updateAndGet(error :: _)
