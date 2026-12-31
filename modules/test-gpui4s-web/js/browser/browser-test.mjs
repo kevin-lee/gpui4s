@@ -1270,6 +1270,7 @@ async function testStartFailed(chrome, { webTestJS }) {
 }
 
 const noMenus = "This platform has no menu bar, so the menus of the app do not show";
+const oneWindow = "This platform allows only 1 window, so the extra windows of the app do not open";
 
 const pressCommand = (chrome, key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
 
@@ -1312,7 +1313,7 @@ const waitForDownload = (folder, name) =>
     async () => JSON.stringify(await readdir(folder)),
   );
 
-/** The page `?missing`: 2 dialogs answer at once, and the menus give 1 error at their first use. */
+/** The page `?missing`: 2 dialogs answer at once, and the menus and a second window give 1 error at their first use. */
 async function testMissing(chrome, { webTestJS }) {
   const app = await openApp(chrome, `${webTestJS}?missing`);
   await app.waitForTexts("Missing test 0");
@@ -1330,6 +1331,15 @@ async function testMissing(chrome, { webTestJS }) {
     await waitForEvents(chrome, `menus ${count}`);
     assert.deepEqual(await app.errors(), [noMenus]);
   }
+  // Each window gives its message, so the model has no window that does not exist.
+  for (const _ of [1, 2]) {
+    await pressCommand(chrome, "e");
+    await waitForEvents(chrome, "closed 0");
+    assert.deepEqual(await app.errors(), [noMenus, oneWindow]);
+  }
+  await pressCommand(chrome, "m");
+  await app.waitForTexts("Missing test 3");
+  assert.equal(await app.canvasCount(), 1);
   assert.equal(chrome.seen.loads, 1);
   assertNoProblem(chrome);
 }
@@ -1476,6 +1486,26 @@ const testFiles = (chrome, { filesJS }) =>
     assert.deepEqual(chrome.seen.exceptions, []);
   });
 
+/** The example with more windows. A browser has only 1, so "Open" gives 1 line in the console, and the list works. */
+async function testNotes(chrome, { notesJS }) {
+  const app = await openApp(chrome, notesJS);
+  const lines = () => chrome.seen.console.filter((line) => line.includes("[gpui4s]"));
+  await app.waitForTexts("Notes: 3, open: 0", "[ ] 한글 메모");
+  // The buttons "New", "Open 1" and "Open 2".
+  await chrome.key("Tab", tab);
+  for (const _ of [1, 2]) {
+    await chrome.key("Tab", tab);
+    await chrome.key("Enter", { code: 13 });
+    await waitFor("the page tells the developer about it", () => lines().length === 2);
+    await chrome.nextFrames();
+  }
+  for (const _ of [1, 2]) await chrome.key("Tab", { ...tab, shift: true });
+  await chrome.key("Enter", { code: 13 });
+  await app.waitForTexts("Notes: 4, open: 0", "[ ] New note");
+  assert.deepEqual(lines(), [noMenus, oneWindow].map((line) => `[gpui4s] ${line}`));
+  assert.deepEqual(chrome.seen.exceptions, []);
+}
+
 const tests = [
   ["counter: the clicks change the window, and the page never asks before it closes", testCounter],
   ["counter: it also works with WebGL2 in a browser without WebGPU", testWebGl],
@@ -1498,10 +1528,11 @@ const tests = [
   ["canvas: a rectangle, 2 filled paths, a line and a text show, and a new size draws again", testCanvas],
   ["drag and drop: a copy follows the mouse, and only a drop on the right kind gives a message", testDragDrop],
   ["board: a card moves with the mouse and with the keyboard, and the chart shows it", testBoard],
-  ["a feature that a browser does not have gives its typed error: the menus and the dialogs for a path", testMissing],
+  ["a feature that a browser does not have gives its typed error: the menus, a second window and the dialogs for a path", testMissing],
   ["file chooser: files, a cancel, a large file, a part and each error arrive, and the app works meanwhile", testChooser],
   ["dropped files and a folder arrive, and a saved file is a download with its Korean name", testDropAndSave],
   ["files: open, drop and save work, and the keys take nothing from a text field and the IME", testFiles],
+  ["notes: a second window gives 1 line in the console, and the list continues to work", testNotes],
   ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
   ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],

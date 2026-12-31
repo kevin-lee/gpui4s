@@ -49,6 +49,7 @@ addCommandAlias(
     "peopleJS/testFull",
     "boardJS/testFull",
     "filesJS/testFull",
+    "notesJS/testFull",
   ).mkString("all ", " ", ""),
 )
 addCommandAlias(
@@ -72,6 +73,7 @@ addCommandAlias(
     "peopleNative/testFull",
     "boardNative/testFull",
     "filesNative/testFull",
+    "notesNative/testFull",
   ).mkString("all ", " ", ""),
 )
 
@@ -94,6 +96,7 @@ addCommandAlias(
     "peopleJS/test",
     "boardJS/test",
     "filesJS/test",
+    "notesJS/test",
     "set ThisBuild / ProjectInfo.scalaJsUseWebAssembly := false",
   ).mkString("; ", "; ", ""),
 )
@@ -143,6 +146,8 @@ lazy val root = (project in file("."))
     boardNative,
     filesJs,
     filesNative,
+    notesJs,
+    notesNative,
     webTestJs,
   )
 
@@ -324,6 +329,24 @@ lazy val filesNative = files
   .settings(ShimBuild.settings)
   .dependsOn(testRuntimeNative % "test->test")
 
+/* An example with more windows: each open note has its own window. A browser has only 1 window.
+ * `sbt notesNative/run` and `sbt notesJS/webPage` work as for the counter.
+ */
+lazy val notes = exampleModule("notes", crossProject(JSPlatform, NativePlatform))
+  .settings(noPublish)
+  .dependsOn(runtime)
+
+lazy val notesJs = notes
+  .js
+  .settings(jsSettings)
+  .settings(ShimWebBuild.pageSettings)
+
+lazy val notesNative = notes
+  .native
+  .settings(nativeSettings)
+  .settings(ShimBuild.settings)
+  .dependsOn(testRuntimeNative % "test->test")
+
 /* The browser test of the `js/` backend and of the examples, with an app that only the test uses. It is not published.
  * `sbt testBrowser` runs it for both outputs of Scala.js.
  */
@@ -337,7 +360,7 @@ lazy val webTestJs = webTest
   .settings(ShimWebBuild.pageSettings)
   .settings(
     ShimWebBuild.browserTestSettings(
-      List("counterJS", "effectsJS", "todoJS", "peopleJS", "boardJS", "filesJS", "webTestJS")
+      List("counterJS", "effectsJS", "todoJS", "peopleJS", "boardJS", "filesJS", "notesJS", "webTestJS")
     )
   )
   .settings(Compile / mainClass := "gpui4s.web.test.WebTestMain".some)

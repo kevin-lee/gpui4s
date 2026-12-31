@@ -1,7 +1,8 @@
 package gpui4s.benchmark
 
 import cats.syntax.all.*
-import gpui4s.protocol.{CommandCodec, NodeId}
+import gpui4s.core.WindowOptions
+import gpui4s.protocol.{CommandCodec, NodeId, WindowId}
 import gpui4s.runtime.{Lists, RenderedTree}
 
 /** Measures `view`, the diff and the encoder, and prints a Markdown table. Section 5.5 of the design has the results.
@@ -33,6 +34,7 @@ object Benchmark {
     flatChildren()
     search()
     longList()
+    moreWindows()
   }
 
   private def rows(nodes: Int, rowMemo: RowMemo, change: Change): Unit = {
@@ -103,6 +105,32 @@ object Benchmark {
     print("virtual", "scroll by 10 rows")(
       Measure.run(() => CommandCodec.encode(rowsOf(virtual, next).toList.flatMap(_.commands)))
     )
+  }
+
+  /** `view`, the diff and the encoder for an app with 10,000 nodes in its main window, when 1 text changes there. All
+    * windows run for each change of the model, also the ones that do not change.
+    */
+  private def moreWindows(): Unit = {
+    val rows    = Rows.ofNodes(10000)
+    val changed = Rows.change(rows, Change.OneText)
+    for {
+      rowMemo <- RowMemo.values.toList
+      extra   <- List(none[Int], 1000.some, 10000.some)
+    } {
+      val others                                     = extra.map(Rows.ofNodes).toList
+      def views: List[RenderedTree.WindowView[Long]] = others.map { rows =>
+        RenderedTree.WindowView(WindowId(2L), WindowOptions.titled("extra"), Rows.view(rows, rowMemo))
+      }
+      val tree = RenderedTree.showWindows(RenderedTree.create(Rows.view(rows, rowMemo)).tree, views).tree
+      show(10000, rowMemo.show, extra.fold("1 window")(nodes => s"2 windows, the second has ${nodes.show} nodes"))(
+        "Scala",
+        Measure.run { () =>
+          val main  = RenderedTree.update(tree, Rows.view(changed, rowMemo))
+          val shown = if (others.isEmpty) List.empty else RenderedTree.showWindows(main.tree, views).commands
+          CommandCodec.encode(main.commands ::: shown)
+        },
+      )
+    }
   }
 
   private def rowsOf(tree: RenderedTree[Long], range: Lists.RowRange): Option[RenderedTree.Rendering[Long]] =
