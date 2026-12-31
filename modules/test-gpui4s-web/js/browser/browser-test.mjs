@@ -267,6 +267,8 @@ async function testQuit(chrome, { webTestJS }) {
   const end = async (app, savesLeft) => {
     await app.waitForEnd();
     assert.equal(await app.asks(), 0);
+    // The page keeps no listener for the keys and the IME.
+    assert.equal(await chrome.evaluate(`Object.keys(getEventListeners(window)).filter((name) => /^(key|composition)/.test(name)).length`), 0);
     // Late results change nothing.
     await finishSaves(chrome, savesLeft, true);
     await chrome.nextFrames();
@@ -611,6 +613,8 @@ async function testTextField(chrome, { webTestJS }) {
   );
   await chrome.compose("글");
   await app.waitForField("ab한글c", { head: 4, marked: "글" });
+  // The IME does not end its text for this key, so the click must not select all.
+  await chrome.pressWhileComposing("a", "KeyA");
   await chrome.click({ x: area.left + 2, y: (area.top + area.bottom) / 2 });
   await app.waitForField("ab한글c", { head: 0 });
   await chrome.nextFrames();
@@ -624,6 +628,19 @@ async function testTextField(chrome, { webTestJS }) {
   await chrome.commit("나");
   await app.waitForField("나ab한글c", { head: 1 });
   await app.waitForTexts("Model: 나ab한글c");
+
+  // The field uses these keys itself, and 1 press is enough for them too.
+  for (const name of ["a", "Process"]) {
+    await chrome.key("ArrowRight", { code: 39 });
+    await chrome.key("End", { code: 35 });
+    await app.waitForField("나ab한글c");
+    for (const text of ["ㄷ", "다"]) await chrome.compose(text);
+    await chrome.endWithCommand("다", name, "KeyA");
+    await app.waitForField("나ab한글c다", { anchor: 0, head: 7 });
+    await chrome.key("End", { code: 35 });
+    await chrome.key("Backspace", { code: 8 });
+    await app.waitForField("나ab한글c");
+  }
 
   // The mouse selects all with a move, and undo goes back step by step.
   const middle = (area.top + area.bottom) / 2;
@@ -714,7 +731,7 @@ async function testActions(chrome, { webTestJS }) {
     globalThis.browserKeys = [];
     window.addEventListener("keydown", (event) => setTimeout(() => {
       if (!event.defaultPrevented) browserKeys.push(event.key);
-    }));`;
+    }), { capture: true });`;
   const app = await openApp(chrome, `${webTestJS}?actions`, { before });
   await app.waitForTexts("Action test");
   const command = (key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
@@ -735,6 +752,12 @@ async function testActions(chrome, { webTestJS }) {
   await chrome.type("ㅎ");
   assert.deepEqual(await takeLog("4 actions with no focus", 4), ["save", "letter", "letter", "letter"]);
   assert.deepEqual(await takeBrowserKeys(), []);
+  // The IME can also have text that goes nowhere.
+  for (const name of ["s", "Process"]) {
+    await chrome.compose("글");
+    await chrome.endWithCommand("글", name, "KeyS");
+    assert.deepEqual(await takeLog(`${name} with no focus`, 1), ["save"]);
+  }
 
   // The field keeps its keys, and Command+S is none of them.
   await command("f");
@@ -746,13 +769,51 @@ async function testActions(chrome, { webTestJS }) {
   const keys = await takeBrowserKeys();
   assert.ok(!keys.includes("f") && !keys.includes("s"), `the browser used a key of an action: ${keys}`);
 
-  // The IME keeps all keys while its text is not finished.
+  // The IME keeps a key that does not end its text, also when the text ends later.
   for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
   await command("s");
   await chrome.key("Enter", { code: 13 });
   await chrome.commit("한");
   await command("s");
   assert.deepEqual(await takeLog("the IME finishes", 4), ["text n?ㅎㅎ", "text n?ㅎ하", "text n?ㅎ한", "save"]);
+  await chrome.compose("ㅋ");
+  await command("s");
+  await chrome.commit("ㅋ");
+  assert.deepEqual(await takeLog("the key went up before the end", 1), ["text n?ㅎ한ㅋ"]);
+
+  // A key with Command that ends the text calls its action 1 time, after the text. Firefox gives only its place.
+  for (const [name, before] of [["s", "n?ㅎ한ㅋ"], ["Process", "n?ㅎ한ㅋ글"]]) {
+    for (const text of ["ㄱ", "그", "글"]) await chrome.compose(text);
+    await chrome.endWithCommand("글", name, "KeyS");
+    const texts = ["ㄱ", "그", "글"].map((text) => `text ${before}${text}`);
+    assert.deepEqual(await takeLog(`${name} ends the syllable`, 4), [...texts, "save"]);
+  }
+  // The person still holds the key while the next text starts and ends.
+  await chrome.compose("ㅋ");
+  await chrome.pressWhileComposing("s", "KeyS");
+  await chrome.commit("ㅋ");
+  await chrome.compose("ㅎ");
+  await chrome.commit("ㅎ");
+  assert.deepEqual(await takeLog("1 key gives 1 action", 3), ["text n?ㅎ한ㅋ글글ㅋ", "save", "text n?ㅎ한ㅋ글글ㅋㅎ"]);
+  const endKeys = await takeBrowserKeys();
+  assert.ok(!endKeys.includes("s"), `the browser used a key of an action: ${endKeys}`);
+
+  // A text area of the page itself keeps its keys.
+  await chrome.evaluate(`void (() => {
+    globalThis.before = document.activeElement;
+    const own = document.createElement("textarea");
+    globalThis.ownKeys = [];
+    own.addEventListener("keydown", (event) => ownKeys.push([event.key, event.isComposing]));
+    document.body.append(own);
+    own.focus();
+  })()`);
+  for (const text of ["ㄱ", "그", "글"]) await chrome.compose(text);
+  await chrome.endWithCommand("글", "s", "KeyS");
+  assert.deepEqual(await takeBrowserKeys(), ["s"]);
+  assert.deepEqual(await chrome.evaluate("ownKeys"), [["s", true]]);
+  assert.equal(await chrome.evaluate(`document.activeElement.value`), "글");
+  await chrome.evaluate(`void (() => { document.activeElement.remove(); before.focus(); })()`);
+  assert.deepEqual(await eventLog(chrome), []);
 
   // The element with the focus comes first, and Enter with an action clicks nothing.
   await chrome.key("Tab", tab);
@@ -837,10 +898,8 @@ async function testPeople(chrome, { peopleJS }) {
   // The first note after the search field is the one of the new person.
   await chrome.key("Tab", tab);
   for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
-  await command("d", 68);
-  await chrome.commit("한");
   await app.waitForTexts("100001 of 100001 people", "한");
-  await command("d", 68);
+  await chrome.endWithCommand("한", "d", "KeyD");
   await app.waitForTexts("100000 of 100000 people", "Ada Kim 1");
   assert.ok(!(await app.texts()).includes("New person 100001"));
   assertNoProblem(chrome);
@@ -1404,8 +1463,8 @@ const testFiles = (chrome, { filesJS }) =>
     await chrome.nextFrames();
     await app.waitForTexts("os한", "Files: 3");
     assert.equal(chrome.seen.choosers.length, 0);
-    await chrome.commit("한");
-    await command("s");
+    // 1 press finishes the syllable and saves the file with the whole name.
+    await chrome.endWithCommand("한", "s", "KeyS");
     await app.waitForTexts("os한", "The browser downloads: os한.txt");
     const saved = "os한\n한글 파일.txt: 3 lines\ntwo words.txt: 1 line\ndownloads: a folder\n";
     assert.equal(await waitForDownload(downloads, "os한.txt"), saved);
@@ -1431,7 +1490,7 @@ const tests = [
   ["text field: the keys, the mouse, unfinished Korean text and undo work", testTextField],
   ["text field: fast typing loses no character while update is slow", testSlowTextField],
   ["text field and commands: copy, cut and paste work, also with no clipboard or no permission", testClipboard],
-  ["key bindings: the nearest element gets the action, and a text field and the IME keep their keys", testActions],
+  ["key bindings: the nearest element gets the action, a text field and the IME keep their keys, and Command+S ends a syllable", testActions],
   ["virtual list: 100000 rows, only the ones near the view are made, and a used row keeps its field", testVirtualList],
   ["people: a search, a new person and a removed person with the keyboard, in a list of 100000 rows", testPeople],
   ["popup, menu and tooltip: they show over the other elements, and a text field and the IME keep their keys", testPopups],

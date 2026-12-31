@@ -118,6 +118,13 @@ async function connect(socket) {
     if (exceptionDetails) throw new Error(`${expression}: ${JSON.stringify(exceptionDetails)}`);
     return result.value;
   };
+  // The command key is Meta on macOS, and Control on the other systems.
+  const commandBit = process.platform === "darwin" ? 4 : 2;
+  const compose = (text) =>
+    call("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+  const commit = (text) => call("Input.insertText", { text });
+  const pressWhileComposing = (key, place) =>
+    call("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: place, modifiers: commandBit });
   await call("Runtime.enable");
   await call("Page.enable");
 
@@ -160,8 +167,6 @@ async function connect(socket) {
      * own focus for the Tab key only when it knows the number.
      */
     key: async (key, { code = 0, text, shift = false, command = false, repeats = 0, edits = [] } = {}) => {
-      // The command key is Meta on macOS, and Control on the other systems.
-      const commandBit = process.platform === "darwin" ? 4 : 2;
       const event = { key, windowsVirtualKeyCode: code, modifiers: (shift ? 8 : 0) + (command ? commandBit : 0) };
       // `edits` are the names of what the browser itself does for the key, for example `paste`. On macOS, the menu of
       // Chrome does it, and a test has no menu.
@@ -179,10 +184,24 @@ async function connect(socket) {
         ]),
       ),
     /** What the Input Method Editor (IME) does while its text is not finished. */
-    compose: (text) =>
-      call("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length }),
+    compose,
     /** The IME finishes its text. */
-    commit: (text) => call("Input.insertText", { text }),
+    commit,
+    /**
+     * Presses a key with Command while the text of the IME is not finished, and does not release it. `place` is its place on the
+     * keyboard, for example `KeyS`. Firefox gives it the name `Process`.
+     */
+    pressWhileComposing,
+    /**
+     * What a browser does for a key with Command that ends a Korean syllable, in the order that Chrome and Firefox have
+     * with a real keyboard on macOS (issue #60). Chrome gives the same syllable again after the key.
+     */
+    endWithCommand: async (text, key, place) => {
+      await pressWhileComposing(key, place);
+      if (key !== "Process") await compose(text);
+      await commit(text);
+      await call("Input.dispatchKeyEvent", { type: "keyUp", key, code: place, modifiers: commandBit });
+    },
     /** The page can use the clipboard, also with no question to the person. */
     allowClipboard: async () => {
       await call("Emulation.setFocusEmulationEnabled", { enabled: true });
