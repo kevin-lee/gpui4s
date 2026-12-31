@@ -12,7 +12,4 @@ enum PlatformFeature derives Eq, Show {
 
   /** The menu bar of the platform. */
   case Menus
-
-  /** Files that a person drags into the window from another app. */
-  case OutsideFiles
 }

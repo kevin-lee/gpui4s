@@ -54,17 +54,39 @@ object UiImportSpec extends Properties {
       Menu("편집")(MenuItem.Standard("복사", MenuCommand.Copy)),
     )
 
-    private def countOf(result: Either[FileDialogError, Option[List[FilePath]]]): Int = result match {
-      case Right(files) => files.fold(0)(_.map(_.name.length).sum)
-      case Left(FileDialogError.Unavailable) => -1
+    private def countOf(result: Either[FileDialogError, Option[List[PickedFile]]]): Int = result match {
+      case Right(files) =>
+        files.fold(0)(
+          _.map(file =>
+            file.kind match {
+              case FileKind.File => file.name.length
+              case FileKind.Folder => 0
+            }
+          ).sum
+        )
+      case Left(FileDialogError.Unavailable | FileDialogError.NotAllowed) => -1
       case Left(FileDialogError.NotUnicode(_) | FileDialogError.Failed(_)) => -2
     }
 
     def dialogs: Cmd[Id, Int] = Cmd(
       Cmd.openFiles[Id, Int](OpenOptions.many.button("Import"))(countOf).actions ++
-        Cmd.openFolders[Id, Int](OpenOptions.one)(countOf).actions ++
-        Cmd.saveFile[Id, Int](SaveOptions.named("a.txt").in(FilePath("/tmp")))(_ => 1).actions
+        Cmd.openFolders[Id, Int](OpenOptions.one)((_: Either[FileDialogError, Option[List[FilePath]]]) => 1).actions ++
+        Cmd.saveFile[Id, Int](SaveOptions.named("a.txt").in(FilePath("/tmp")), FileContent.ofText("a"))(savedOf).actions
     )
+
+    private def savedOf(result: Either[FileSaveError, SaveResult]): Int = result match {
+      case Right(SaveResult.Saved(_) | SaveResult.Downloading(_)) => 1
+      case Right(SaveResult.Cancelled) => 0
+      case Left(FileSaveError.NoPlace(_) | FileSaveError.NotWritten(_, _)) => -1
+    }
+
+    def reads(file: PickedFile, limit: ByteCount): Cmd[Id, Int] = Cmd(
+      Cmd.readFile[Id, Int](file)(lengthOf).actions ++
+        Cmd.readFileUpTo[Id, Int](file, limit)(lengthOf).actions ++
+        Cmd.readFilePart[Id, Int](file, 1.mb, 2.mb)(lengthOf).actions
+    )
+
+    private def lengthOf(result: Either[FileReadError, FileContent]): Int = result.fold(_ => -1, _.length)
 
     private def outside: Element[Int] = div.onDrop(DragType.files)(files => files.length)
 

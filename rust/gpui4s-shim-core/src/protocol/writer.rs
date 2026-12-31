@@ -19,6 +19,12 @@ impl<A: Write> Write for Option<A> {
     }
 }
 
+impl Write for String {
+    fn write(&self, writer: &mut Writer) {
+        writer.string(self);
+    }
+}
+
 /// Collects the bytes of a batch.
 #[derive(Default)]
 pub(super) struct Writer {

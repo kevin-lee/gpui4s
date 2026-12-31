@@ -20,7 +20,6 @@ object DragDropSpec extends Properties {
   override def tests: List[Test] = List(
     example("DragType.files gets the paths of files from another app, next to other kinds", testFiles),
     example("files with no handler, or with a different kind of the same name, are reported", testFilesWithNoTarget),
-    example("without files from outside, the first target is reported one time", testMissingFiles),
     example("a drop gives the value of the dragged element to the target", testDrop),
     example("the value and the message go through map, a memo and a row of a list", testInside),
     example("a target gets the drop of the kind that it has a handler for", testKinds),
@@ -153,13 +152,22 @@ object DragDropSpec extends Properties {
     )
   }
 
-  private val file: FilePath = FilePath("/tmp/한글 파일.txt")
+  private def picked(path: String): PickedFile =
+    PickedFile(FilePlace.Path(FilePath(path)), ByteCount(1L), FileKind.File)
 
   private def dropFiles(app: App): Unit = app.targets.foreach { target =>
     app
       .backend
       .send(
-        List(Event.FilesDropped(target, List(file, FilePath("/b")), at(5, 6), Bounds(at(1, 2), 3.px, 4.px), Set.empty))
+        List(
+          Event.FilesDropped(
+            target,
+            List(picked("/tmp/한글 파일.txt"), picked("/b")),
+            at(5, 6),
+            Bounds(at(1, 2), 3.px, 4.px),
+            Set.empty
+          )
+        )
       )
   }
 
@@ -184,26 +192,6 @@ object DragDropSpec extends Properties {
         gone.errors.get ==== gone.targets.map(RuntimeError.HandlerNotFound(_)),
         same.errors.get ==== List(RuntimeError.DragTypesDiffer(DragType.files.name)),
         (gone.model, same.model) ==== (("".some, "".some)),
-      )
-    )
-  }
-
-  def testMissingFiles: Result = {
-    val backend = ReferenceBackend.without(Set(PlatformFeature.OutsideFiles))
-    // The list makes its rows later, and each row is a target.
-    val app     = startWith(backend)(
-      div(
-        div.onDrop(CardDrag)(_.toString),
-        virtualList(Vector(1, 2, 3), 20.px)(identity)(_ => div.onDrop(DragType.files)(_ => "files")),
-      )
-    )
-    val none    = startWith(ReferenceBackend.without(Set(PlatformFeature.OutsideFiles)))(div.onDrop(CardDrag)(_.show))
-    app.dropAll()
-    Result.all(
-      List(
-        app.targets.length ==== 4,
-        app.errors.get ==== List(RuntimeError.NotSupported(PlatformFeature.OutsideFiles)),
-        none.errors.get ==== List.empty,
       )
     )
   }

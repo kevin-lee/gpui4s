@@ -4,7 +4,8 @@ use gpui::MouseButton;
 
 use super::*;
 use crate::protocol::{
-    FlexFactor, Focusability, Modifiers, RowCount, RowIndex, TextRevision, TextUpdate,
+    FileId, FileKind, FilePlace, FileSize, FlexFactor, Focusability, Modifiers, PickedFile,
+    RowCount, RowIndex, TextRevision, TextUpdate,
 };
 
 const CARD: u64 = 10;
@@ -424,10 +425,20 @@ fn a_canvas_in_the_copy_tells_scala_no_size() {
 fn dropped_files(scala: &Scala) -> Vec<(u64, Vec<String>)> {
     (scala.events().into_iter())
         .filter_map(|event| match event {
-            Event::FilesDropped { target, files, .. } => Some((target.0, files)),
+            Event::FilesDropped { target, files, .. } => {
+                Some((target.0, files.into_iter().map(name_of).collect()))
+            }
             _ => None,
         })
         .collect()
+}
+
+/// The path, or the ID and the name in a browser.
+fn name_of(file: PickedFile) -> String {
+    match file.place {
+        FilePlace::Path { path } => path,
+        FilePlace::Browser { id, name } => format!("{}:{name}", id.0),
+    }
 }
 
 const FILES: &str = "gpui4s.files";
@@ -449,7 +460,15 @@ fn files_from_another_app_go_to_the_inner_target_that_accepts_them() {
 
     let event = Event::FilesDropped {
         target: NodeId(RIGHT),
-        files: files.map(str::to_owned).to_vec(),
+        files: files
+            .map(|path| PickedFile {
+                place: FilePlace::Path {
+                    path: path.to_owned(),
+                },
+                size: FileSize::default(),
+                kind: FileKind::File,
+            })
+            .to_vec(),
         position: Position {
             x: pixels(120.0),
             y: pixels(20.0),
@@ -543,5 +562,117 @@ fn the_drag_over_style_shows_for_files_only_on_a_target_that_accepts_them() {
     assert!(!is_green(&app));
     app.leave_with_files();
     assert!(!is_green(&app));
+    app.end();
+}
+
+fn browser_files() -> Vec<PickedFile> {
+    let file = |id, name: &str, kind| PickedFile {
+        place: FilePlace::Browser {
+            id: FileId(id),
+            name: name.to_owned(),
+        },
+        size: FileSize::new(id).unwrap(),
+        kind,
+    };
+    vec![
+        file(1, "한글 파일 1.txt", FileKind::File),
+        file(2, "폴더", FileKind::Folder),
+    ]
+}
+
+#[test]
+fn files_of_a_browser_arrive_with_the_drop() {
+    let (scala, app) = launch(vec![
+        drag_drop(INNER, None, &["card"]),
+        drag_drop(RIGHT, None, &[FILES]),
+    ]);
+    let step = |step, x, y| {
+        scala.shim.drag_files_in(step, x, y);
+        app.run_until_parked();
+    };
+    step(FilesDrag::Enter, 10.0, 100.0);
+    step(FilesDrag::Move, 110.0, 10.0);
+    assert_eq!(scala.events(), []);
+    let files = browser_files();
+    step(FilesDrag::Drop { files }, 120.0, 20.0);
+
+    let events = scala.events();
+    let [
+        Event::FilesDropped {
+            target,
+            files,
+            position,
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((target.0, files), (RIGHT, &browser_files()));
+    assert_eq!((position.x.value(), position.y.value()), (120.0, 20.0));
+    app.end();
+}
+
+#[test]
+fn files_of_a_browser_with_no_target_or_that_leave_send_nothing_and_are_not_in_the_next_drop() {
+    let (scala, app) = launch(vec![drag_drop(RIGHT, None, &[FILES])]);
+    let step = |step, x| {
+        scala.shim.drag_files_in(step, x, 100.0);
+        app.run_until_parked();
+    };
+    step(FilesDrag::Enter, 10.0);
+    let files = browser_files();
+    step(FilesDrag::Drop { files }, 10.0);
+    step(FilesDrag::Enter, 110.0);
+    step(FilesDrag::Leave, 110.0);
+    app.button_up(110.0, 100.0, MouseButton::Left);
+    assert_eq!(scala.events(), []);
+
+    app.drag_files(110.0, 100.0, &paths(&["/tmp/a"]));
+    app.drop_files(110.0, 100.0);
+    let expected = vec!["/tmp/a".to_owned()];
+    assert_eq!(dropped_files(&scala), [(RIGHT, expected)]);
+    app.end();
+}
+
+#[test]
+fn the_drag_over_style_shows_for_files_of_a_browser() {
+    let red = crate::protocol::Color {
+        red: 255,
+        green: 0,
+        blue: 0,
+        alpha: 255,
+    };
+    let (scala, app) = launch(vec![
+        drag_drop(RIGHT, None, &[FILES]),
+        style_in(
+            RIGHT,
+            StyleState::DragOver,
+            vec![StyleProperty::Background(red)],
+        ),
+    ]);
+    let is_red_after = |step| {
+        scala.shim.drag_files_in(step, 110.0, 100.0);
+        app.run_until_parked();
+        (app.painted_boxes().iter()).any(|(_, color)| *color == gpui::rgba(0xff0000ff).into())
+    };
+    assert!(!is_red_after(FilesDrag::Leave));
+    assert!(is_red_after(FilesDrag::Enter));
+    assert!(!is_red_after(FilesDrag::Leave));
+    app.end();
+}
+
+#[test]
+fn files_of_a_browser_go_to_the_place_of_the_drop_also_with_no_move_to_it() {
+    let (scala, app) = launch(vec![drag_drop(RIGHT, None, &[FILES])]);
+    scala.shim.drag_files_in(FilesDrag::Enter, 10.0, 100.0);
+    app.run_until_parked();
+    let files = browser_files();
+    scala
+        .shim
+        .drag_files_in(FilesDrag::Drop { files }, 110.0, 100.0);
+    app.run_until_parked();
+    let expected = vec!["1:한글 파일 1.txt".to_owned(), "2:폴더".to_owned()];
+    assert_eq!(dropped_files(&scala), [(RIGHT, expected)]);
     app.end();
 }

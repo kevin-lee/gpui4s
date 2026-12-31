@@ -89,6 +89,8 @@ object RuntimeSpec extends Properties {
       onApply().flatMap(_ => reference.apply(batch))
 
     override def wake(): Unit = reference.wake()
+
+    override def files: FileAccess = reference.files
   }
 
   final private case class App(backend: ReferenceBackend, errors: Errors, started: Either[StartError, Unit])

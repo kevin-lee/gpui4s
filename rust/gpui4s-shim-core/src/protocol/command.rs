@@ -386,7 +386,8 @@ pub enum Command {
     SetMenus {
         menus: Vec<Menu>,
     },
-    /// Shows the dialog that opens files or folders. The event `PathsChosen` has the answer.
+    /// Shows the dialog that opens files or folders. The event `FilesChosen` has the answer for files, and `PathsChosen`
+    /// the one for folders.
     ChoosePaths {
         request: RequestId,
         kind: PathKind,

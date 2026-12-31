@@ -24,8 +24,14 @@ enum AppFunction derives Eq, Show {
   /** The function that `Cmd.readClipboard` gets. */
   case ReadClipboardToMsg
 
-  /** The function that `Cmd.openFiles`, `Cmd.openFolders` or `Cmd.saveFile` gets. */
+  /** The function that `Cmd.openFiles`, `Cmd.openFolders` or `Cmd.chooseSavePath` gets. */
   case FileDialogToMsg
+
+  /** The function that `Cmd.readFile`, `Cmd.readFileUpTo` or `Cmd.readFilePart` gets. */
+  case ReadFileToMsg
+
+  /** The function that `Cmd.saveFile` gets. */
+  case SaveFileToMsg
 }
 
 /** Why an app did not start.
@@ -152,8 +158,6 @@ object RuntimeError {
         s"The image $address cannot show: $message"
       case RuntimeError.NotSupported(PlatformFeature.Menus) =>
         "This platform has no menu bar, so the menus of the app do not show"
-      case RuntimeError.NotSupported(PlatformFeature.OutsideFiles) =>
-        "On this platform, an app gets no files that a person drags into the window from another app"
       case RuntimeError.EffectFailed(cause) => s"An effect failed: ${cause.toString}"
     }
   }

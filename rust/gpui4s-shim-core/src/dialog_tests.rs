@@ -5,7 +5,11 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use super::*;
-use crate::protocol::{OpenOptions, PathCount, PathKind, PathsResult, SaveOptions};
+use crate::dialogs::OnFiles;
+use crate::protocol::{
+    FileId, FileKind, FilePlace, FileSize, FilesResult, OpenOptions, PathCount, PathKind,
+    PathsResult, PickedFile, SaveOptions,
+};
 
 fn choose(request: u64, kind: PathKind, count: PathCount, label: Option<&str>) -> Command {
     Command::ChoosePaths {
@@ -37,7 +41,32 @@ fn answer(request: u64, result: PathsResult) -> Event {
 
 fn chosen(paths: &[&str]) -> PathsResult {
     PathsResult::Chosen {
-        paths: paths.iter().map(|&path| path.to_owned()).collect(),
+        items: paths.iter().map(|&path| path.to_owned()).collect(),
+    }
+}
+
+fn files_answer(request: u64, result: FilesResult) -> Event {
+    Event::FilesChosen {
+        request: RequestId(request),
+        result,
+    }
+}
+
+fn file(path: &str, size: u64, kind: FileKind) -> PickedFile {
+    PickedFile {
+        place: FilePlace::Path {
+            path: path.to_owned(),
+        },
+        size: FileSize::new(size).unwrap(),
+        kind,
+    }
+}
+
+/// Files that do not exist, so they have the size 0.
+fn chosen_files(paths: &[&str]) -> FilesResult {
+    let items = paths.iter().map(|path| file(path, 0, FileKind::File));
+    FilesResult::Chosen {
+        items: items.collect(),
     }
 }
 
@@ -62,7 +91,7 @@ fn a_dialog_gives_the_paths_with_korean_text_and_spaces() {
 
     assert!(options.files && !options.directories && options.multiple);
     assert_eq!(options.prompt.as_deref(), Some("Import"));
-    assert_eq!(scala.events(), [answer(1, chosen(&paths))]);
+    assert_eq!(scala.events(), [files_answer(1, chosen_files(&paths))]);
     app.end();
 }
 
@@ -89,7 +118,11 @@ fn a_cancelled_dialog_and_one_with_no_path_are_cancelled() {
     assert!(app.choose_paths(Some(Vec::new())).is_some());
     assert!(app.choose_new_path(None).is_some());
 
-    let cancelled = [1, 2, 3].map(|request| answer(request, PathsResult::Cancelled));
+    let cancelled = [
+        files_answer(1, FilesResult::Cancelled),
+        files_answer(2, FilesResult::Cancelled),
+        answer(3, PathsResult::Cancelled),
+    ];
     assert_eq!(scala.events(), cancelled);
     app.end();
 }
@@ -123,10 +156,12 @@ fn a_path_that_is_not_unicode_is_an_error_with_a_replacement_character() {
     app.choose_paths(Some(vec!["/tmp/a".into(), wrong.clone()]));
     app.choose_new_path(Some(wrong));
 
-    let error = PathsResult::NotUnicode {
-        path: "/tmp/\u{fffd}.txt".to_owned(),
-    };
-    assert_eq!(scala.events(), [answer(1, error.clone()), answer(2, error)]);
+    let path = "/tmp/\u{fffd}.txt".to_owned();
+    let expected = [
+        files_answer(1, FilesResult::NotUnicode { path: path.clone() }),
+        answer(2, PathsResult::NotUnicode { path }),
+    ];
+    assert_eq!(scala.events(), expected);
     app.end();
 }
 
@@ -160,7 +195,7 @@ fn the_app_works_while_a_dialog_is_open() {
 
     app.choose_paths(None);
     let last = scala.events().pop();
-    assert_eq!(last, Some(answer(1, PathsResult::Cancelled)));
+    assert_eq!(last, Some(files_answer(1, FilesResult::Cancelled)));
     app.end();
 }
 
@@ -185,5 +220,100 @@ fn a_dialog_from_inside_a_click_opens_and_an_answer_after_the_end_changes_nothin
 
     assert!(app.close_window());
     app.choose_new_path(None);
+    app.end();
+}
+
+#[test]
+fn a_file_has_its_size_and_a_folder_is_a_folder() {
+    let folder = std::env::temp_dir().join(format!("gpui4s 한글 {}", std::process::id()));
+    let text = folder.join("한글 파일.txt");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&text, "하나\n").unwrap();
+    let (scala, app) = app_with(&[choose(1, PathKind::Files, PathCount::Many, None)]);
+    app.choose_paths(Some(vec![text.clone(), folder.clone()]));
+
+    let items = vec![
+        file(text.to_str().unwrap(), 7, FileKind::File),
+        file(folder.to_str().unwrap(), 0, FileKind::Folder),
+    ];
+    assert_eq!(
+        scala.events(),
+        [files_answer(1, FilesResult::Chosen { items })]
+    );
+    app.end();
+    std::fs::remove_file(text).unwrap();
+    std::fs::remove_dir(folder).unwrap();
+}
+
+/// A file chooser as in a browser. The test answers it with the functions in the list.
+type OpenChoosers = Rc<RefCell<Vec<(OpenOptions, OnFiles)>>>;
+
+fn app_with_chooser() -> (Scala, TestApp, OpenChoosers) {
+    let scala = Scala::new(&button_app(), no_reaction);
+    let open: OpenChoosers = Rc::default();
+    scala.shim.use_file_chooser(Rc::new({
+        let open = open.clone();
+        move |options, answer| open.borrow_mut().push((options, answer))
+    }));
+    let app = TestApp::launch(&scala.shim);
+    scala.forget();
+    (scala, app, open)
+}
+
+#[test]
+fn a_file_chooser_takes_the_place_of_the_dialog_for_files() {
+    let (scala, mut app, open) = app_with_chooser();
+    send(
+        &scala,
+        &app,
+        &[choose(1, PathKind::Files, PathCount::Many, None)],
+    );
+    assert!(!app.has_open_dialog());
+    let (options, answer) = open.borrow_mut().pop().expect("the chooser is open");
+    assert_eq!(options.count, PathCount::Many);
+
+    // The app works while the chooser is open.
+    assert!(app.click(button_of(&scala, NodeId(0)), Modifiers::none()));
+    assert_eq!(scala.clicks().len(), 1);
+    scala.forget();
+
+    let items = vec![PickedFile {
+        place: FilePlace::Browser {
+            id: FileId(1),
+            name: "한글 파일.txt".to_owned(),
+        },
+        size: FileSize::new(3).unwrap(),
+        kind: FileKind::File,
+    }];
+    let result = FilesResult::Chosen { items };
+    answer(result.clone());
+    app.run_until_parked();
+    assert_eq!(scala.events(), [files_answer(1, result)]);
+    app.end();
+}
+
+#[test]
+fn a_file_chooser_can_answer_before_it_returns() {
+    let scala = Scala::new(&button_app(), no_reaction);
+    (scala.shim).use_file_chooser(Rc::new(|_options, answer| answer(FilesResult::NotAllowed)));
+    let app = TestApp::launch(&scala.shim);
+    scala.forget();
+    send(
+        &scala,
+        &app,
+        &[choose(1, PathKind::Files, PathCount::One, None)],
+    );
+    assert_eq!(scala.events(), [files_answer(1, FilesResult::NotAllowed)]);
+    app.end();
+}
+
+#[test]
+fn with_a_file_chooser_the_other_dialogs_are_unavailable() {
+    let (scala, app, open) = app_with_chooser();
+    let folders = choose(1, PathKind::Folders, PathCount::One, None);
+    send(&scala, &app, &[folders, choose_save(2, None)]);
+    assert!(!app.has_open_dialog() && !app.has_save_dialog() && open.borrow().is_empty());
+    let expected = [1, 2].map(|request| answer(request, PathsResult::Unavailable));
+    assert_eq!(scala.events(), expected);
     app.end();
 }

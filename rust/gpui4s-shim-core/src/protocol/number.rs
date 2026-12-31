@@ -23,6 +23,40 @@ pub struct TextRevision(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(pub u64);
 
+/// The ID of a file that a person selected or dropped in a browser. The page makes it, because a browser gives
+/// no path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId(pub u64);
+
+/// The size of a file in bytes. A `Long` of Scala has it, so it is at most `i64::MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileSize(u64);
+
+impl FileSize {
+    pub const MAX: u64 = i64::MAX as u64;
+
+    pub fn new(value: u64) -> Option<Self> {
+        (value <= Self::MAX).then_some(Self(value))
+    }
+
+    pub fn value(self) -> u64 {
+        self.0
+    }
+}
+
+impl Read for FileSize {
+    fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        let position = reader.position();
+        Self::new(reader.u64()?).ok_or_else(|| Reader::out_of_range(NumberKind::FileSize, position))
+    }
+}
+
+impl Write for FileSize {
+    fn write(&self, writer: &mut Writer) {
+        writer.u64(self.0);
+    }
+}
+
 macro_rules! id_codec {
     ($($name:ident),*) => {$(
         impl Read for $name {
@@ -39,7 +73,7 @@ macro_rules! id_codec {
     )*};
 }
 
-id_codec!(NodeId, WindowId, ImageId, TextRevision, RequestId);
+id_codec!(NodeId, WindowId, ImageId, TextRevision, RequestId, FileId);
 
 /// Makes a type for the `f32` values that `$accepts` accepts. NaN and infinity are never valid.
 macro_rules! finite_number {

@@ -3,7 +3,7 @@
 //
 // Run it:  node browser-test.mjs <JavaScript | WebAssembly> <folder for screenshots> <project>=<folder of its page> ...
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { startServer } from "../../../../examples/web/server.mjs";
@@ -1211,82 +1211,211 @@ async function testStartFailed(chrome, { webTestJS }) {
 }
 
 const noMenus = "This platform has no menu bar, so the menus of the app do not show";
-const noFiles = "On this platform, an app gets no files that a person drags into the window from another app";
 
-/** The page `?missing`: a dialog answers at once, and the other features of the desktop give 1 error at their first use. */
+const pressCommand = (chrome, key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
+
+/** Waits for the lines that the test app wrote, and takes them away. */
+const waitForEvents = async (chrome, ...expected) => assert.deepEqual(await takeEvents(chrome, expected.length), expected);
+
+async function takeEvents(chrome, count) {
+  const events = () => chrome.evaluate("gpui4sTest.events");
+  await waitFor(`the log has ${count} lines`, async () => (await events()).length >= count, async () => JSON.stringify(await events()));
+  await chrome.nextFrames();
+  return chrome.evaluate("gpui4sTest.events.splice(0)");
+}
+
+/** Calls `use` with a new folder for files, and removes the folder after it. */
+async function withFolder(use) {
+  const folder = await mkdtemp(path.join(os.tmpdir(), "gpui4s-browser-files-"));
+  try {
+    await use(folder);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+/** The next file chooser. The browser opens it only for a click or a key. */
+async function nextChooser(chrome) {
+  await waitFor("the file chooser opens", () => chrome.seen.choosers.length > 0);
+  return chrome.seen.choosers.shift();
+}
+
+const dropFiles = async (chrome, place, files) => {
+  const data = { items: [], files, dragOperationsMask: 1 };
+  for (const type of ["dragEnter", "dragOver", "drop"]) await chrome.dropFiles(type, place, data);
+};
+
+/** A download has a different name until it is complete. */
+const waitForDownload = (folder, name) =>
+  waitFor(
+    `the download ${name}`,
+    async () => (await readdir(folder)).includes(name) && (await readFile(path.join(folder, name), "utf8")),
+    async () => JSON.stringify(await readdir(folder)),
+  );
+
+/** The page `?missing`: 2 dialogs answer at once, and the menus give 1 error at their first use. */
 async function testMissing(chrome, { webTestJS }) {
   const app = await openApp(chrome, `${webTestJS}?missing`);
-  await app.waitForTexts("Missing test");
-  const command = (key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
-  const waitForLog = async (...expected) => {
-    const log = () => chrome.evaluate("gpui4sTest.events");
-    await waitFor(`the log is ${expected}`, async () => (await log()).length >= expected.length, async () => JSON.stringify(await log()));
-    await chrome.nextFrames();
-    assert.deepEqual(await chrome.evaluate("gpui4sTest.events.splice(0)"), expected);
-  };
-  // The app starts with the standard menus and with no target for files.
+  await app.waitForTexts("Missing test 0");
+  // The app starts with the standard menus.
   assert.deepEqual(await app.errors(), []);
 
-  await command("e");
-  await waitForLog("files Left(Unavailable)");
-  await command("d");
-  await waitForLog("folders Left(Unavailable)");
-  await command("s");
-  await waitForLog("save Left(Unavailable)");
+  await pressCommand(chrome, "d");
+  await waitForEvents(chrome, "folders Left(Unavailable)");
+  await pressCommand(chrome, "s");
+  await waitForEvents(chrome, "save Left(Unavailable)");
   assert.deepEqual(await app.errors(), []);
 
-  await command("m");
-  await waitForLog("menus 1");
-  assert.deepEqual(await app.errors(), [noMenus]);
-  await command("m");
-  await waitForLog("menus 2");
-  assert.deepEqual(await app.errors(), [noMenus]);
-
-  await command("t");
-  await waitForLog("target true");
-  assert.deepEqual(await app.errors(), [noMenus, noFiles]);
-  await command("t");
-  await waitForLog("target false");
-  await command("t");
-  await waitForLog("target true");
-  assert.deepEqual(await app.errors(), [noMenus, noFiles]);
-
-  // The page stays when a person drops a real file on it, and the app gets no message.
-  const data = { items: [], files: [process.argv[1]], dragOperationsMask: 1 };
-  for (const type of ["dragEnter", "dragOver", "drop"]) await chrome.dropFiles(type, { x: 200, y: 200 }, data);
-  await chrome.nextFrames();
-  await command("m");
-  await waitForLog("menus 3");
+  for (const count of [1, 2]) {
+    await pressCommand(chrome, "m");
+    await waitForEvents(chrome, `menus ${count}`);
+    assert.deepEqual(await app.errors(), [noMenus]);
+  }
   assert.equal(chrome.seen.loads, 1);
   assertNoProblem(chrome);
 }
 
-/** The example with dialogs, menus and files from outside, from the same source as on the desktop. */
-async function testFiles(chrome, { filesJS }) {
-  const app = await openApp(chrome, filesJS);
-  await app.waitForTexts("Name of the list", "No files yet", "Drop text files here");
-  const command = (key) => chrome.key(key, { code: key.toUpperCase().charCodeAt(0), command: true });
-  await command("o");
-  await app.waitForTexts("Open: this platform has no file dialogs");
-  await command("s");
-  await app.waitForTexts("Save: this platform has no file dialogs");
+/** The page `?files`: the file chooser and each kind of read. */
+const testChooser = (chrome, { webTestJS }) =>
+  withFolder(async (folder) => {
+    const [korean, large, gone, changed] = ["한글 파일 1.txt", "large file.bin", "gone.txt", "changed.txt"].map((name) => path.join(folder, name));
+    await writeFile(korean, "하나\n둘");
+    // It has 3 GB with no content on the disk, and Chrome cannot read it as a whole.
+    const size = 3 * 1024 ** 3;
+    await writeFile(large, "");
+    await truncate(large, size);
+    for (const file of [gone, changed]) await writeFile(file, "abc");
 
-  // The keys of the menu items take nothing from the text field and from the IME.
-  await chrome.key("Tab", tab);
-  await chrome.type("os");
-  await app.waitForTexts("os");
-  for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
-  await command("o");
-  await chrome.nextFrames();
-  await app.waitForTexts("os한", "Save: this platform has no file dialogs");
-  await chrome.commit("한");
-  await command("o");
-  await app.waitForTexts("os한", "Open: this platform has no file dialogs");
-  await app.saveScreenshot("files");
-  // Both come at the start, in the order of the commands for the backend.
-  assert.deepEqual(chrome.seen.console.filter((line) => line.includes("[gpui4s]")), [`[gpui4s] ${noFiles}`, `[gpui4s] ${noMenus}`]);
-  assert.deepEqual(chrome.seen.exceptions, []);
-}
+    await chrome.interceptFileChooser({ cancels: false });
+    const app = await openApp(chrome, `${webTestJS}?files`);
+    await app.waitForTexts("File test");
+    // The app asks for files at its start, with no click before.
+    await waitForEvents(chrome, "open NotAllowed");
+    assert.equal(chrome.seen.choosers.length, 0);
+
+    await pressCommand(chrome, "e");
+    const chooser = await nextChooser(chrome);
+    assert.equal(chooser.mode, "selectMultiple");
+    // The app works while the file chooser is open.
+    await pressCommand(chrome, "k");
+    await waitForEvents(chrome, "click");
+    await chrome.selectFiles(chooser, [korean, large]);
+    await waitForEvents(chrome, `opened 한글 파일 1.txt|10|File large file.bin|${size}|File`);
+
+    await pressCommand(chrome, "l");
+    await waitForEvents(chrome, "error large file.bin: TooLarge(size = 3221225472, limit = 10)", "read 한글 파일 1.txt: 하나\n둘");
+    await pressCommand(chrome, "r");
+    await waitForEvents(chrome, "error large file.bin: TooLarge(size = 3221225472, limit = 67108864)", "read 한글 파일 1.txt: 하나\n둘");
+    // The last 4 bytes of each file, which can arrive in each order. They have a line break and 1 Korean syllable of 3 bytes.
+    await pressCommand(chrome, "b");
+    assert.deepEqual((await takeEvents(chrome, 2)).sort(), ["read large file.bin: \0\0\0\0", "read 한글 파일 1.txt: \n둘"]);
+
+    await pressCommand(chrome, "e");
+    await chrome.selectFiles(await nextChooser(chrome), [gone, changed]);
+    await waitForEvents(chrome, "opened gone.txt|3|File changed.txt|3|File");
+    await rm(gone);
+    await writeFile(changed, "abcdef");
+    await pressCommand(chrome, "r");
+    const unreadable = (await takeEvents(chrome, 2)).map((line) => line.split(":")[0]).sort();
+    assert.deepEqual(unreadable, ["unreadable changed.txt", "unreadable gone.txt"]);
+
+    // 1 click or key opens 1 file chooser.
+    await pressCommand(chrome, "d");
+    await waitForEvents(chrome, "open NotAllowed");
+    await chrome.selectFiles(await nextChooser(chrome), [korean]);
+    await waitForEvents(chrome, "opened 한글 파일 1.txt|10|File");
+
+    await chrome.interceptFileChooser({ cancels: true });
+    await pressCommand(chrome, "e");
+    await waitForEvents(chrome, "cancelled");
+    assert.deepEqual(await app.errors(), []);
+    assertNoProblem(chrome);
+  });
+
+/** The page `?files`: a drop of files and of a folder, and a download. */
+const testDropAndSave = (chrome, { webTestJS }) =>
+  withFolder(async (folder) => {
+    const file = path.join(folder, "한글 파일 1.txt");
+    const directory = path.join(folder, "새 폴더");
+    const downloads = path.join(folder, "downloads");
+    await writeFile(file, "하나");
+    await mkdir(directory);
+    await mkdir(downloads);
+    const app = await openApp(chrome, `${webTestJS}?files`);
+    await app.waitForTexts("File test");
+    await waitForEvents(chrome, "open NotAllowed");
+    const boxes = async (color) => (await findBoxes(chrome, await chrome.screenshot(), color)).filter(({ pixels }) => pixels > 1000);
+    const [target] = await waitFor("the target shows", async () => { const found = await boxes(green); return found.length === 1 && found; });
+    const place = { x: target.left + 20, y: target.top + 20 };
+    const data = { items: [], files: [file], dragOperationsMask: 1 };
+
+    // The target has another color while files are over it.
+    await chrome.dropFiles("dragEnter", { x: 600, y: 400 }, data);
+    await chrome.dropFiles("dragOver", place, data);
+    await waitFor("the target is red", async () => (await boxes(red)).length === 1);
+    await chrome.dropFiles("dragOver", { x: 600, y: 400 }, data);
+    await waitFor("the target is green again", async () => (await boxes(green)).length === 1);
+    // A drop beside the target gives no message, and the page stays.
+    await chrome.dropFiles("drop", { x: 600, y: 400 }, data);
+
+    await dropFiles(chrome, place, [file, directory]);
+    await waitForEvents(chrome, "dropped 한글 파일 1.txt|6|File 새 폴더|0|Folder");
+    await waitFor("the target is green after the drop", async () => (await boxes(green)).length === 1);
+    await pressCommand(chrome, "r");
+    await waitForEvents(chrome, "error 새 폴더: IsFolder", "read 한글 파일 1.txt: 하나");
+
+    await chrome.allowDownloads(downloads);
+    await pressCommand(chrome, "s");
+    await waitForEvents(chrome, "saved Downloading(name = 한글 목록 1.txt)");
+    assert.equal(await waitForDownload(downloads, "한글 목록 1.txt"), "하나\n둘");
+    assert.equal(chrome.seen.loads, 1);
+    assert.deepEqual(await app.errors(), []);
+    assertNoProblem(chrome);
+  });
+
+/** The example with dialogs, menus and files from outside, from the same source as on the desktop. */
+const testFiles = (chrome, { filesJS }) =>
+  withFolder(async (folder) => {
+    const [korean, english] = ["한글 파일.txt", "two words.txt"].map((name) => path.join(folder, name));
+    await writeFile(korean, "하나\n둘\n셋");
+    await writeFile(english, "one\n");
+    const downloads = path.join(folder, "downloads");
+    await mkdir(downloads);
+    await chrome.allowDownloads(downloads);
+    await chrome.interceptFileChooser({ cancels: false });
+    const app = await openApp(chrome, filesJS);
+    await app.waitForTexts("Name of the list", "No files yet", "Drop text files here");
+    const command = (key) => pressCommand(chrome, key);
+
+    // A click on the button "Open" opens the file chooser too.
+    await chrome.click({ x: 40, y: 75 });
+    await chrome.selectFiles(await nextChooser(chrome), [korean]);
+    await app.waitForTexts("Files: 1", "한글 파일.txt: 3 lines");
+    await dropFiles(chrome, { x: 200, y: 300 }, [english, downloads]);
+    await app.waitForTexts("Files: 3", "한글 파일.txt: 3 lines", "two words.txt: 1 line", "downloads: a folder");
+    await app.saveScreenshot("files");
+
+    // The keys of the actions take nothing from the text field and from the IME.
+    await chrome.click({ x: 100, y: 36 });
+    await chrome.type("os");
+    await app.waitForTexts("os");
+    for (const text of ["ㅎ", "하", "한"]) await chrome.compose(text);
+    await command("o");
+    await chrome.nextFrames();
+    await app.waitForTexts("os한", "Files: 3");
+    assert.equal(chrome.seen.choosers.length, 0);
+    await chrome.commit("한");
+    await command("s");
+    await app.waitForTexts("os한", "The browser downloads: os한.txt");
+    const saved = "os한\n한글 파일.txt: 3 lines\ntwo words.txt: 1 line\ndownloads: a folder\n";
+    assert.equal(await waitForDownload(downloads, "os한.txt"), saved);
+
+    await chrome.interceptFileChooser({ cancels: true });
+    await command("o");
+    await app.waitForTexts("Open: cancelled");
+    assert.deepEqual(chrome.seen.console.filter((line) => line.includes("[gpui4s]")), [`[gpui4s] ${noMenus}`]);
+    assert.deepEqual(chrome.seen.exceptions, []);
+  });
 
 const tests = [
   ["counter: the clicks change the window, and the page never asks before it closes", testCounter],
@@ -1310,8 +1439,10 @@ const tests = [
   ["canvas: a rectangle, 2 filled paths, a line and a text show, and a new size draws again", testCanvas],
   ["drag and drop: a copy follows the mouse, and only a drop on the right kind gives a message", testDragDrop],
   ["board: a card moves with the mouse and with the keyboard, and the chart shows it", testBoard],
-  ["a feature that a browser does not have gives its typed error: dialogs, menus and files from outside", testMissing],
-  ["files: the dialogs show their error, and the keys of the menu take nothing from a text field and the IME", testFiles],
+  ["a feature that a browser does not have gives its typed error: the menus and the dialogs for a path", testMissing],
+  ["file chooser: files, a cancel, a large file, a part and each error arrive, and the app works meanwhile", testChooser],
+  ["dropped files and a folder arrive, and a saved file is a download with its Korean name", testDropAndSave],
+  ["files: open, drop and save work, and the keys take nothing from a text field and the IME", testFiles],
   ["img and svg show their colors and sizes, and an image that cannot show gives 1 error", testImages],
   ["to-do list: the picture and the icons show, and an icon has the color of its button", testTodoImages],
   ["each wrong call and a Rust panic give a typed error", testErrors],

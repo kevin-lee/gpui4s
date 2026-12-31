@@ -231,9 +231,12 @@ object ProtocolGens {
 
   def genFilePaths: Gen[List[FilePath]] = Gen.list(genFilePath, Range.linear(0, 4))
 
-  def genPathsResult: Gen[Either[FileDialogError, Option[List[FilePath]]]] =
+  def genPickedFiles: Gen[List[PickedFile]] = Gen.list(genPickedFile, Range.linear(0, 4))
+
+  def genDialogResult[A](genChosen: Gen[A]): Gen[Either[FileDialogError, Option[A]]] =
     Gen.choice1(
-      genFilePaths.option.map(paths => Right(paths)),
+      genChosen.option.map(chosen => Right(chosen)),
+      Gen.constant(Left(FileDialogError.NotAllowed)),
       Gen.constant(Left(FileDialogError.Unavailable)),
       genText.map(path => Left(FileDialogError.NotUnicode(path))),
       genText.map(reason => Left(FileDialogError.Failed(reason))),
@@ -304,7 +307,7 @@ object ProtocolGens {
       } yield Event.Dropped(target, source, position, Bounds(origin, width, height), modifiers),
       for {
         target    <- genNodeId
-        files     <- genFilePaths
+        files     <- genPickedFiles
         position  <- genPosition
         origin    <- genPosition
         width     <- genPixels
@@ -313,8 +316,12 @@ object ProtocolGens {
       } yield Event.FilesDropped(target, files, position, Bounds(origin, width, height), modifiers),
       for {
         request <- genRequestId
-        result  <- genPathsResult
+        result  <- genDialogResult(genFilePaths)
       } yield Event.PathsChosen(request, result),
+      for {
+        request <- genRequestId
+        result  <- genDialogResult(genPickedFiles)
+      } yield Event.FilesChosen(request, result),
       for {
         node   <- genNodeId
         action <- genText

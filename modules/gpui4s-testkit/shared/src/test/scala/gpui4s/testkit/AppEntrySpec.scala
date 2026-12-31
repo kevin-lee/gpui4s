@@ -57,6 +57,8 @@ object AppEntrySpec extends Properties {
     override def apply(batch: Array[Byte]): Either[BackendError, Unit] = ().asRight
 
     override def wake(): Unit = ()
+
+    override def files: FileAccess = ReferenceBackend.create().files
   }
 
   private def newSeen: AtomicReference[List[Seen]] = new AtomicReference(List.empty[Seen])

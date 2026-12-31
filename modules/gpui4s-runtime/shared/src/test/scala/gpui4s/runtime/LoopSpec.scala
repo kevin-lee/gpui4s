@@ -69,7 +69,10 @@ object LoopSpec extends Properties {
 
   def testEffectsAfterClose: Result = {
     val closed  = Inbound.Events[Int](Batch(List(Event.WindowClosed(Loop.MainWindow)), List.empty).asRight)
-    val effects = List(Inbound.EffectDone(() => 7), Inbound.EffectFailed[Int](new RuntimeException("late")))
+    val effects = List(
+      Inbound.EffectDone(() => 7, AppFunction.AttemptToMsg),
+      Inbound.EffectFailed[Int](new RuntimeException("late"))
+    )
     summary(
       Loop.start(simple, window, noExtras).map(started => Loop.pass(simple, noExtras, started.state, closed :: effects))
     ) ====
@@ -104,7 +107,7 @@ object LoopSpec extends Properties {
         val _ = calls.incrementAndGet()
         text(model.length.show)
       }
-      val inbound = List.fill(count)(Inbound.EffectDone(() => 1))
+      val inbound = List.fill(count)(Inbound.EffectDone(() => 1, AppFunction.AttemptToMsg))
       val models  = Loop
         .start(counted, window, noExtras)
         .map(started => Loop.pass(counted, noExtras, started.state, inbound).state.model)

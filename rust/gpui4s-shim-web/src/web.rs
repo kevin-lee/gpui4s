@@ -11,6 +11,7 @@ use js_sys::{Function, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 use crate::boundary::{Boundary, Status};
+use crate::files;
 use crate::platform::{self, Font, StartProblem};
 
 /// The functions that Scala gives to `setCallbacks`.
@@ -90,7 +91,10 @@ fn new_shim(callbacks: Callbacks) -> Rc<Shim> {
         Rc::new(|| {}),
         Rc::new(move |request: &[u8]| call(&on_request, "request", request)),
         // The page owns the event loop, so there is no loop to end.
-        Rc::new(|_cx| ask_before_unload(false)),
+        Rc::new(|_cx| {
+            ask_before_unload(false);
+            files::disconnect();
+        }),
         // No other part of a browser can ask the app to end.
         Rc::new(|_ends| {}),
     )
@@ -130,6 +134,7 @@ pub fn start(config: &[u8]) -> i32 {
         let shim = new_shim(boundary.callbacks()?);
         apply_to(&shim, config)?;
         boundary.mark_started();
+        files::connect(&shim);
         let gpui = platform::start(
             font(),
             {
@@ -172,6 +177,13 @@ pub fn apply(batch: &[u8]) -> i32 {
         shim.show_soon();
         Ok(())
     })
+}
+
+/// The `File` object of the browser for the ID in a picked file, or `undefined` for an unknown ID. Scala reads the
+/// content from it, so the bytes do not go through the shim.
+#[wasm_bindgen(js_name = fileOf)]
+pub fn file_of(id: f64) -> JsValue {
+    files::file_of(id)
 }
 
 /// The reason of the last batch that the shim rejected.

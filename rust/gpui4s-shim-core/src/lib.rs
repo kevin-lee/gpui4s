@@ -18,7 +18,7 @@
 
 mod actions;
 pub mod app;
-mod dialogs;
+pub mod dialogs;
 mod drag;
 mod drawing;
 mod editor;

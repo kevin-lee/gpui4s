@@ -71,4 +71,5 @@ private[protocol] enum EventCode(val code: Int) {
   case ImageFailed extends EventCode(0x0040)
   case ClipboardRead extends EventCode(0x0050)
   case PathsChosen extends EventCode(0x0060)
+  case FilesChosen extends EventCode(0x0061)
 }

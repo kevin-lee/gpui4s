@@ -63,22 +63,31 @@ object FileDialogSpec extends Properties {
     app
   }
 
-  private def message(result: Either[FileDialogError, Option[List[FilePath]]]): String = result match {
+  private def message(result: Either[FileDialogError, Option[List[String]]]): String = result match {
     case Right(None) => "cancelled"
-    case Right(Some(paths)) => paths.map(_.name).mkString("+")
+    case Right(Some(names)) => names.mkString("+")
     case Left(FileDialogError.Unavailable) => "unavailable"
+    case Left(FileDialogError.NotAllowed) => "not allowed"
     case Left(FileDialogError.NotUnicode(path)) => s"not unicode $path"
     case Left(FileDialogError.Failed(reason)) => s"failed $reason"
   }
 
-  private val open: Cmd[Id, String] = Cmd.openFiles(OpenOptions.many.button("가져오기"))(message)
-  private val save: Cmd[Id, String] =
-    Cmd.saveFile(SaveOptions.named("a.txt").in(FilePath("/tmp")))(result => message(result.map(_.map(List(_)))))
+  private val open: Cmd[Id, String]    =
+    Cmd.openFiles(OpenOptions.many.button("가져오기"))(result => message(result.map(_.map(_.map(_.name)))))
+  private val folders: Cmd[Id, String] =
+    Cmd.openFolders(OpenOptions.one)(result => message(result.map(_.map(_.map(_.name)))))
+  private val save: Cmd[Id, String]    =
+    Cmd.chooseSavePath(SaveOptions.named("a.txt").in(FilePath("/tmp")))(result =>
+      message(result.map(_.map(path => List(path.name))))
+    )
 
   private val file: FilePath = FilePath("/tmp/한글 파일.txt")
 
+  private def picked(path: String): PickedFile =
+    PickedFile(FilePlace.Path(FilePath(path)), ByteCount(1L), FileKind.File)
+
   def testOptions: Result = {
-    val app = start("open" -> open, "folders" -> Cmd.openFolders(OpenOptions.one)(message), "save" -> save)
+    val app = start("open" -> open, "folders" -> folders, "save" -> save)
     List("open", "folders", "save").foreach(app.run(_))
     Result.all(
       List(
@@ -95,17 +104,18 @@ object FileDialogSpec extends Properties {
   def testAnswers: Result = {
     val app     = start("open" -> open)
     val answers = List(
-      Right(Some(List(file, FilePath("/b")))),
+      Right(Some(List(picked(file.value), picked("/b")))),
       Right(None),
       Left(FileDialogError.Unavailable),
       Left(FileDialogError.NotUnicode("/tmp/\ufffd")),
       Left(FileDialogError.Failed("no dialog")),
+      Left(FileDialogError.NotAllowed),
     )
     answers.foreach { answer =>
       app.run("open")
-      app.backend.answerDialog(answer)
+      app.backend.answerFiles(answer)
     }
-    val lines   = "한글 파일.txt+b; cancelled; unavailable; not unicode /tmp/\ufffd; failed no dialog"
+    val lines   = "한글 파일.txt+b; cancelled; unavailable; not unicode /tmp/\ufffd; failed no dialog; not allowed"
     Result.all(List(app.log ==== List(lines), app.errors.get ==== List.empty, app.backend.dialogs ==== List.empty))
   }
 
@@ -126,7 +136,7 @@ object FileDialogSpec extends Properties {
     List("open", "save", "other").foreach(app.run(_))
     val working = app.log
     app.backend.send(List(Event.PathsChosen(RequestId(2L), Right(Some(List(FilePath("/second")))))))
-    app.backend.send(List(Event.PathsChosen(RequestId(1L), Right(Some(List(FilePath("/first")))))))
+    app.backend.send(List(Event.FilesChosen(RequestId(1L), Right(Some(List(picked("/first")))))))
     Result.all(
       List(working ==== List("other"), app.log ==== List("other; second; first"), app.errors.get ==== List.empty)
     )
@@ -134,17 +144,17 @@ object FileDialogSpec extends Properties {
 
   def testUnknown: Result = {
     val app    = start("open" -> open, "read" -> Cmd.readClipboard(_ => "clipboard"))
-    val answer = Event.PathsChosen(RequestId(1L), Right(None))
+    val answer = Event.FilesChosen(RequestId(1L), Right(None))
     app.run("open")
     app.backend.send(List(answer, answer))
     app.run("read")
-    app.backend.send(List(Event.PathsChosen(RequestId(2L), Right(None))))
+    app.backend.send(List(Event.PathsChosen(RequestId(2L), Right(None)), Event.FilesChosen(RequestId(2L), Right(None))))
     // The wrong answer does not take the question away.
     app.backend.answerClipboard(Right(None))
     Result.all(
       List(
         app.log ==== List("cancelled; clipboard"),
-        app.errors.get.reverse ==== List(1L, 2L).map(id => RuntimeError.UnknownRequest(RequestId(id))),
+        app.errors.get.reverse ==== List(1L, 2L, 2L).map(id => RuntimeError.UnknownRequest(RequestId(id))),
       )
     )
   }
@@ -152,7 +162,7 @@ object FileDialogSpec extends Properties {
   def testThrows: Result = {
     val app = start("open" -> Cmd.openFiles(OpenOptions.one)(_ => sys.error("toMsg")))
     app.run("open")
-    app.backend.answerDialog(Right(None))
+    app.backend.answerFiles(Right(None))
     app.run("other")
     Result.all(
       List(
@@ -167,7 +177,7 @@ object FileDialogSpec extends Properties {
     val app = start("open" -> open)
     app.run("open")
     app.backend.send(List(Event.WindowClosed(WindowId(1L))))
-    app.backend.answerDialog(Right(None))
+    app.backend.answerFiles(Right(None))
     Result.all(List(app.log ==== List(""), app.errors.get ==== List.empty))
   }
 

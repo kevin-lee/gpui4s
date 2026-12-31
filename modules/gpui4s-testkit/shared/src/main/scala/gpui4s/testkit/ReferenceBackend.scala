@@ -3,20 +3,9 @@ package gpui4s.testkit
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.{
-  CanvasSize,
-  ClipboardError,
-  CloseQuestion,
-  FileDialogError,
-  FilePath,
-  OpenOptions,
-  Paint,
-  Pixels,
-  PlatformFeature,
-  SaveOptions
-}
+import gpui4s.core.*
 import gpui4s.protocol.*
-import gpui4s.runtime.{Backend, BackendError}
+import gpui4s.runtime.{Backend, BackendError, FileAccess, FileSaving}
 
 import java.util.concurrent.atomic.AtomicReference
 import scala.annotation.tailrec
@@ -41,6 +30,12 @@ enum FileDialog derives Eq, Show {
   }
 }
 
+/** A file that `Cmd.readFile` or `Cmd.readFilePart` reads now. */
+final case class FileRead(file: PickedFile, range: ReadRange) derives Eq, Show
+
+/** A file that `Cmd.saveFile` writes now. */
+final case class FileWrite(path: FilePath, content: FileContent) derives Eq, Show
+
 /** A backend that keeps a [[ReferenceTree]] in place of a window. A test sends events to it and reads the tree.
   * The commands and the events go through the codecs, as in a real backend.
   *
@@ -58,6 +53,7 @@ final class ReferenceBackend private (
   state: AtomicReference[ReferenceBackend.State],
   wakeSignal: AtomicReference[Promise[Unit]],
   override val missing: Set[PlatformFeature],
+  saves: ReferenceBackend.Saves,
 ) extends Backend {
 
   override def protocolVersion: Int = ProtocolVersion.Current
@@ -170,11 +166,66 @@ final class ReferenceBackend private (
   /** The file dialogs that are open, the first one first. */
   def dialogs: List[FileDialog] = state.get.dialogs
 
-  /** Answers the first open file dialog. `None` cancels it. It does nothing when no dialog is open. */
-  def answerDialog(result: Either[FileDialogError, Option[List[FilePath]]]): Unit =
-    state.getAndUpdate(current => current.copy(dialogs = current.dialogs.drop(1))).dialogs.headOption.foreach {
-      dialog => send(List(Event.PathsChosen(dialog.request, result)))
+  /** Answers the first open dialog, when it is one for folders or for the place of a new file. `None` cancels it. It does
+    * nothing for another dialog, or when no dialog is open.
+    */
+  def answerDialog(result: Either[FileDialogError, Option[List[FilePath]]]): Unit = closeDialog {
+    case FileDialog.OpenFolders(id, _) => Event.PathsChosen(id, result)
+    case FileDialog.SaveFile(id, _) => Event.PathsChosen(id, result)
+  }
+
+  /** The same as [[answerDialog]] for a dialog for files. */
+  def answerFiles(result: Either[FileDialogError, Option[List[PickedFile]]]): Unit = closeDialog {
+    case FileDialog.OpenFiles(id, _) => Event.FilesChosen(id, result)
+  }
+
+  private def closeDialog(answer: PartialFunction[FileDialog, Event]): Unit =
+    dialogs.headOption.flatMap(answer.lift).foreach { event =>
+      val _ = state.updateAndGet(current => current.copy(dialogs = current.dialogs.drop(1)))
+      send(List(event))
     }
+
+  /** It keeps each read and each write until a test answers it. */
+  override val files: FileAccess = new FileAccess {
+    override def read(file: PickedFile, range: ReadRange)(onDone: Either[FileReadError, FileContent] => Unit): Unit = {
+      val _ =
+        state.updateAndGet(current => current.copy(reads = current.reads ::: List((FileRead(file, range), onDone))))
+    }
+
+    override val saving: FileSaving = saves match {
+      case ReferenceBackend.Saves.WithDialog =>
+        FileSaving.ToPath { (path, content, onDone) =>
+          val write = FileWrite(path, content)
+          val _     = state.updateAndGet(current => current.copy(writes = current.writes ::: List((write, onDone))))
+        }
+      case ReferenceBackend.Saves.AsDownload =>
+        FileSaving.Download { (name, content) =>
+          val _ = state.updateAndGet(current => current.copy(downloads = current.downloads ::: List((name, content))))
+          ().asRight
+        }
+    }
+  }
+
+  /** The files that the app reads now, the first one first. */
+  def reads: List[FileRead] = state.get.reads.map { case (read, _) => read }
+
+  /** Answers the first read. The app gets the result with [[runWake]]. It does nothing when no read waits. */
+  def answerRead(result: Either[FileReadError, FileContent]): Unit =
+    state.getAndUpdate(current => current.copy(reads = current.reads.drop(1))).reads.headOption.foreach {
+      case (_, onDone) => onDone(result)
+    }
+
+  /** The files that the app writes now, the first one first. */
+  def writes: List[FileWrite] = state.get.writes.map { case (write, _) => write }
+
+  /** Answers the first write, as [[answerRead]] does for a read. */
+  def answerWrite(result: Either[FileSaveError, Unit]): Unit =
+    state.getAndUpdate(current => current.copy(writes = current.writes.drop(1))).writes.headOption.foreach {
+      case (_, onDone) => onDone(result)
+    }
+
+  /** The names and the contents of the downloads, the first one first. */
+  def downloads: List[(String, FileContent)] = state.get.downloads
 
   /** Asks for the rows of a virtual list, as the shim does while it draws. The runtime answers before this function
     * returns.
@@ -266,7 +317,15 @@ object ReferenceBackend {
     clipboard: Clipboard,
     sized: Set[NodeId],
     dialogs: List[FileDialog],
+    reads: List[(FileRead, Either[FileReadError, FileContent] => Unit)],
+    writes: List[(FileWrite, Either[FileSaveError, Unit] => Unit)],
+    downloads: List[(String, FileContent)],
   )
+
+  private enum Saves {
+    case WithDialog
+    case AsDownload
+  }
 
   /** @param requests the questions that wait for an answer */
   final private case class Clipboard(text: Option[String], requests: List[RequestId])
@@ -315,8 +374,13 @@ object ReferenceBackend {
   /** A backend with all features, as on the desktop. */
   def create(): ReferenceBackend = without(Set.empty)
 
-  /** A backend that does not have these features. A browser has none of them. */
-  def without(missing: Set[PlatformFeature]): ReferenceBackend =
+  /** A backend as in a browser: it has no menus, and a saved file is a download. */
+  def browser(): ReferenceBackend = make(Set(PlatformFeature.Menus), Saves.AsDownload)
+
+  /** A backend that does not have these features. */
+  def without(missing: Set[PlatformFeature]): ReferenceBackend = make(missing, Saves.WithDialog)
+
+  private def make(missing: Set[PlatformFeature], saves: Saves): ReferenceBackend =
     new ReferenceBackend(
       new AtomicReference(
         State(
@@ -329,9 +393,13 @@ object ReferenceBackend {
           Clipboard(none, List.empty),
           Set.empty,
           List.empty,
+          List.empty,
+          List.empty,
+          List.empty,
         )
       ),
       new AtomicReference(Promise[Unit]()),
       missing,
+      saves,
     )
 }

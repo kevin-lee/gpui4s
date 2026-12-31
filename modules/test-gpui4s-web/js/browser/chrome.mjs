@@ -77,7 +77,7 @@ export async function startChrome() {
 
 async function connect(socket) {
   /** What the page did since `open`. */
-  const seen = { console: [], exceptions: [], dialogs: [], loads: 0 };
+  const seen = { console: [], exceptions: [], dialogs: [], choosers: [], loads: 0 };
   const pending = new Map();
   let lastId = 0;
   let script;
@@ -101,6 +101,8 @@ async function connect(socket) {
       seen.exceptions.push(exception?.description ?? text);
     } else if (method === "Page.javascriptDialogOpening") {
       seen.dialogs.push(params.type);
+    } else if (method === "Page.fileChooserOpened") {
+      seen.choosers.push(params);
     } else if (method === "Page.loadEventFired") {
       seen.loads++;
     }
@@ -129,7 +131,7 @@ async function connect(socket) {
       // The old page ends first, so none of its lines can come after the reset.
       await call("Page.navigate", { url: "about:blank" });
       await waitFor("the old page is gone", async () => (await evaluate("location.href")) === "about:blank");
-      Object.assign(seen, { console: [], exceptions: [], dialogs: [], loads: 0 });
+      Object.assign(seen, { console: [], exceptions: [], dialogs: [], choosers: [], loads: 0 });
       await call("Page.navigate", { url });
       await waitFor("the page loads", () => seen.loads === 1);
     },
@@ -146,6 +148,12 @@ async function connect(socket) {
     drag: ({ x, y }) => call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 }),
     /** What Chrome does for files from another app. `type` is `dragEnter`, `dragOver` or `drop`. */
     dropFiles: (type, { x, y }, data) => call("Input.dispatchDragEvent", { type, x, y, data }),
+    /** The file chooser never shows. With `cancels`, it is cancelled at once. Else the test selects files. */
+    interceptFileChooser: ({ cancels }) => call("Page.setInterceptFileChooserDialog", { enabled: true, cancel: cancels }),
+    /** Selects files in a file chooser from `seen.choosers`. */
+    selectFiles: ({ backendNodeId }, files) => call("DOM.setFileInputFiles", { backendNodeId, files }),
+    /** Puts the downloads into a folder. */
+    allowDownloads: (folder) => call("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: folder }),
     /** A positive `y` shows what is below, as in a browser. */
     wheel: ({ x, y }, deltaY) => call("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY }),
     /** Presses and releases a key. `key` is the name of the browser, and `code` its number on Windows. Chrome moves its

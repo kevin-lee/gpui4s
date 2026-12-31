@@ -15,7 +15,8 @@ enum PathCount derives Eq, Show {
   * Cmd.openFiles(OpenOptions.many.button("Import"))(Msg.Opened(_))
   * }}}
   *
-  * GPUI has no filter for the types of files and no folder for the start, so the app must check what it gets.
+  * GPUI has no filter for the types of files and no folder for the start, so the app must check what it gets. A browser
+  * ignores the label of the button.
   *
   * @param buttonLabel the label of the button that ends the dialog. `None` gives the one of the platform
   * @author Kevin Lee
@@ -32,7 +33,8 @@ object OpenOptions {
   }
 }
 
-/** What the dialog of `Cmd.saveFile` shows first: `SaveOptions.named("cards.txt")`.
+/** What the dialog of `Cmd.saveFile` and `Cmd.chooseSavePath` shows first: `SaveOptions.named("cards.txt")`. A browser
+  * uses only the name.
   *
   * @param folder the folder at the start. `None` gives the one of the platform
   * @param name   the name in the field. `None` gives the one of the platform
@@ -49,10 +51,10 @@ object SaveOptions {
   }
 }
 
-/** Why a file dialog gives no path. A person who cancels the dialog is not an error. */
+/** Why a file dialog gives no file. A person who cancels the dialog is not an error. */
 enum FileDialogError derives Eq, Show {
 
-  /** The platform has no file dialogs, for example a browser. */
+  /** The platform does not have this dialog. A browser has none for folders, and none that gives the path of a new file. */
   case Unavailable
 
   /** The path is not valid Unicode, so a `FilePath` cannot have it. `path` shows a replacement character for each wrong
@@ -62,4 +64,9 @@ enum FileDialogError derives Eq, Show {
 
   /** The platform could not show the dialog. `reason` is its text. */
   case Failed(reason: String)
+
+  /** The browser refused the dialog, because the person did not click or press a key shortly before, or because a dialog
+    * already used that click.
+    */
+  case NotAllowed
 }

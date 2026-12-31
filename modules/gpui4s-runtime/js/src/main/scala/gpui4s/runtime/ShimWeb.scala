@@ -2,7 +2,7 @@ package gpui4s.runtime
 
 import scala.scalajs.js
 import scala.scalajs.js.annotation.{JSImport, JSName}
-import scala.scalajs.js.typedarray.Uint8Array
+import scala.scalajs.js.typedarray.{ArrayBuffer, Uint8Array}
 
 /** The functions of the Rust shim `gpui4s-shim-web` (`rust/gpui4s-shim-web/src/web.rs`).
   *
@@ -38,6 +38,23 @@ private[gpui4s] object ShimWeb extends js.Object {
   /** The reason of the last rejected batch. */
   def lastError(): String = js.native
 
+  /** The file with the ID in a `PickedFile`. */
+  def fileOf(id: Double): js.UndefOr[BrowserFile] = js.native
+
+  /** Starts a download. The browser gets a copy of the bytes. */
+  def downloadFile(name: String, bytes: Uint8Array): Unit = js.native
+
+}
+
+/** The functions of the type `File` of a browser that [[BrowserFiles]] uses. */
+@js.native
+private[gpui4s] trait BrowserFile extends js.Object {
+  val size: Double = js.native
+
+  /** The part from `start` to `end`, which is not in it. It reads nothing. */
+  def slice(start: Double, end: Double): BrowserFile = js.native
+
+  def arrayBuffer(): js.Promise[ArrayBuffer] = js.native
 }
 
 /** The functions of [[ShimWeb]] that work after it is loaded. A test can give other ones to [[WebBackend]].
@@ -51,6 +68,8 @@ private[gpui4s] trait ShimWebFunctions {
   def start(config: Uint8Array): Int
   def applyBatch(batch: Uint8Array): Int
   def lastError(): String
+  def fileOf(id: Double): js.UndefOr[BrowserFile]
+  def downloadFile(name: String, bytes: Uint8Array): Unit
 }
 private[gpui4s] object ShimWebFunctions {
 
@@ -63,5 +82,8 @@ private[gpui4s] object ShimWebFunctions {
     override def start(config: Uint8Array): Int     = ShimWeb.start(config)
     override def applyBatch(batch: Uint8Array): Int = ShimWeb.applyBatch(batch)
     override def lastError(): String                = ShimWeb.lastError()
+
+    override def fileOf(id: Double): js.UndefOr[BrowserFile]         = ShimWeb.fileOf(id)
+    override def downloadFile(name: String, bytes: Uint8Array): Unit = ShimWeb.downloadFile(name, bytes)
   }
 }

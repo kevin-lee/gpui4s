@@ -5,7 +5,7 @@ use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
 use super::command::{
     Command, Focusability, KeyBinding, Shortcut, code as command_code, focusability,
 };
-use super::dialog::PathsResult;
+use super::dialog::{MIN_FILE_BYTES, read_files_result, read_paths_result};
 use super::error::{CodeKind, ProtocolError};
 use super::event::{
     ClickSource, ClipboardResult, Event, HoverEvent, KeyPress, Keystroke, Modifiers, MouseButton,
@@ -83,12 +83,6 @@ impl Write for Focusability {
                 writer.i32(*index);
             }
         }
-    }
-}
-
-impl Write for String {
-    fn write(&self, writer: &mut Writer) {
-        writer.string(self);
     }
 }
 
@@ -530,7 +524,7 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         },
         event_code::FILES_DROPPED => Event::FilesDropped {
             target: NodeId::read(reader)?,
-            files: reader.list(4)?,
+            files: reader.list(MIN_FILE_BYTES)?,
             position: Position::read(reader)?,
             origin: Position::read(reader)?,
             width: Pixels::read(reader)?,
@@ -562,7 +556,11 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         },
         event_code::PATHS_CHOSEN => Event::PathsChosen {
             request: RequestId::read(reader)?,
-            result: PathsResult::read(reader)?,
+            result: read_paths_result(reader)?,
+        },
+        event_code::FILES_CHOSEN => Event::FilesChosen {
+            request: RequestId::read(reader)?,
+            result: read_files_result(reader)?,
         },
         _ => return Ok(None),
     };

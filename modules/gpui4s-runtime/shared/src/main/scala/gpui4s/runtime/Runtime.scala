@@ -16,6 +16,9 @@ import scala.collection.immutable.Queue
   */
 object Runtime {
 
+  /** The name of a download when the app gives none. */
+  private val DownloadName: String = "download"
+
   /* Scala.js has no `Thread.threadId`, and `getId` is deprecated on Scala Native. A thread is equal only to itself. */
   private given threadEq: Eq[Thread] = Eq.fromUniversalEquals
 
@@ -193,19 +196,42 @@ object Runtime {
     private def run(action: Cmd.Action[F, Msg], work: Option[WorkId]): Unit = action match {
       case Cmd.Action.Effect(effect, _) =>
         start(effect, work) {
-          case Right(msg) => Inbound.EffectDone(() => msg)
+          case Right(msg) => Inbound.EffectDone(() => msg, AppFunction.AttemptToMsg)
           case Left(cause) => Inbound.EffectFailed(cause)
         }
       case Cmd.Action.Attempt(effect, toMsg, _) =>
-        start(effect, work)(result => Inbound.EffectDone(() => toMsg(result)))
+        start(effect, work)(result => Inbound.EffectDone(() => toMsg(result), AppFunction.AttemptToMsg))
       case Cmd.Action.Focus(handle) => focus(handle)
       case Cmd.Action.ReadClipboard(toMsg) => ask(Requests.Question.Clipboard(toMsg))(Command.ReadClipboard(_))
       case Cmd.Action.WriteClipboard(text) => sendWhileRunning(List(Command.WriteClipboard(text)))
       case Cmd.Action.OpenFiles(options, toMsg) =>
-        ask(Requests.Question.Paths(toMsg))(Command.ChoosePaths(_, PathKind.Files, options))
+        ask(Requests.Question.Files(toMsg))(Command.ChoosePaths(_, PathKind.Files, options))
       case Cmd.Action.OpenFolders(options, toMsg) =>
         ask(Requests.Question.Paths(toMsg))(Command.ChoosePaths(_, PathKind.Folders, options))
-      case Cmd.Action.SaveFile(options, toMsg) =>
+      case Cmd.Action.ReadFile(file, range, toMsg) =>
+        val done = once(work)((result: Either[FileReadError, FileContent]) =>
+          Inbound.EffectDone(() => toMsg(result), AppFunction.ReadFileToMsg)
+        )
+        file.kind match {
+          case FileKind.Folder => done(FileReadError.IsFolder.asLeft)
+          case FileKind.File => backend.files.read(file, range)(done)
+        }
+      case Cmd.Action.SaveFile(options, content, toMsg, onClose) =>
+        backend.files.saving match {
+          case FileSaving.ToPath(_) =>
+            ask(Requests.Question.Save(content, toMsg, onClose))(Command.ChooseSavePath(_, options))
+          case FileSaving.Download(give) =>
+            val name = options.name.getOrElse(Runtime.DownloadName)
+            saved(work, toMsg)(give(name, content).as(SaveResult.Downloading(name)))
+        }
+      case Cmd.Action.WriteFile(path, content, toMsg, _) =>
+        val done = saved(work, toMsg)
+        backend.files.saving match {
+          case FileSaving.ToPath(write) => write(path, content, result => done(result.as(SaveResult.Saved(path))))
+          // It asks for no path, so no `WriteFile` comes.
+          case FileSaving.Download(_) => done(FileSaveError.NotWritten(path.name, "The platform has no paths").asLeft)
+        }
+      case Cmd.Action.ChooseSavePath(options, toMsg) =>
         // The answer has at most 1 path.
         ask(Requests.Question.Paths(result => toMsg(result.map(_.flatMap(_.headOption)))))(
           Command.ChooseSavePath(_, options)
@@ -227,15 +253,24 @@ object Runtime {
     private def start[A](effect: () => F[A], work: Option[WorkId])(
       toInbound: Either[Throwable, A] => Inbound[Msg]
     ): Unit = {
-      val isDone                                     = new AtomicBoolean(false)
-      def onDone(result: Either[Throwable, A]): Unit =
-        if (isDone.compareAndSet(false, true)) putResult(toInbound(result), work) else ()
-
+      val onDone = once(work)(toInbound)
       Either.catchNonFatal(UnsafeRun[F].unsafeRunAsync(effect())(onDone)) match {
         case Right(()) => ()
         case Left(cause) => onDone(cause.asLeft)
       }
     }
+
+    /** Handles the first call of the result, and ignores each other one. */
+    private def once[A](work: Option[WorkId])(toInbound: A => Inbound[Msg]): A => Unit = {
+      val isDone = new AtomicBoolean(false)
+      result => if (isDone.compareAndSet(false, true)) putResult(toInbound(result), work) else ()
+    }
+
+    private def saved(
+      work: Option[WorkId],
+      toMsg: Either[FileSaveError, SaveResult] => Msg,
+    ): Either[FileSaveError, SaveResult] => Unit =
+      once(work)(result => Inbound.EffectDone(() => toMsg(result), AppFunction.SaveFileToMsg))
 
     /** The backend has the commands of the pass already, so it knows the node. */
     private def focus(handle: FocusHandle): Unit = phase match {

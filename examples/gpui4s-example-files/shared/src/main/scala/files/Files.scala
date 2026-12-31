@@ -1,19 +1,27 @@
 package files
 
+import cats.Id
 import cats.syntax.all.*
 import gpui4s.core.FlexFactor
 import gpui4s.ui.*
 
 /** A list of text files. A person opens them with File > Open or drags them into the window, and saves the list with
-  * File > Save As. The model, the messages and the functions do not know how a platform reads and writes a file.
+  * File > Save As. The whole app is the same on the desktop and in a browser. A browser has no menu bar, so a person uses
+  * the buttons and the keys there.
   *
   * @author Kevin Lee
   * @since 2026-12-31
   */
 object Files {
 
-  /** @param lines the number of lines, or the reason why the app could not read the file */
-  final case class Entry(path: FilePath, lines: Either[String, Int])
+  /** What the app knows about the content of a file. */
+  enum Content {
+    case Reading
+    case Lines(count: Int)
+    case Failed(reason: String)
+  }
+
+  final case class Entry(file: PickedFile, content: Content)
 
   /** If a file dialog is open. The app wants only one at a time. */
   enum Dialog {
@@ -29,12 +37,11 @@ object Files {
   enum Msg {
     case ChangeTitle(title: String)
     case Open
-    case Opened(result: Either[FileDialogError, Option[List[FilePath]]])
-    case Add(paths: List[FilePath])
-    case Read(entries: List[Entry])
+    case Opened(result: Either[FileDialogError, Option[List[PickedFile]]])
+    case Add(files: List[PickedFile])
+    case Read(file: PickedFile, result: Either[FileReadError, FileContent])
     case SaveAs
-    case SaveTo(result: Either[FileDialogError, Option[FilePath]])
-    case Saved(path: FilePath, result: Either[Throwable, Unit])
+    case Saved(result: Either[FileSaveError, SaveResult])
     case Clear
     case Click
   }
@@ -66,72 +73,97 @@ object Files {
     Menu.window,
   )
 
-  /** @param read  gives the text of a file. It runs slow work, so it must not use the User Interface (UI) thread
-    * @param write writes a text into a file. A close asks the person first while it runs
-    */
-  def update[F[*]](
-    read: List[FilePath] => F[List[Entry]],
-    write: (FilePath, String) => F[Unit],
-  )(msg: Msg, model: Model): (Model, Cmd[F, Msg]) = msg match {
+  /** The app runs no effect of its own, so it needs only `Id`. */
+  def program: Program[Id, Model, Msg] =
+    Program(init = (initial, Cmd.none), update = update, view = view, subscriptions = _ => Sub.none)
+
+  def update(msg: Msg, model: Model): (Model, Cmd[Id, Msg]) = msg match {
     case Msg.ChangeTitle(title) => (model.copy(title = title), Cmd.none)
     case Msg.Click => (model.copy(clicks = model.clicks + 1), Cmd.none)
     case Msg.Clear => (model.copy(entries = List.empty, status = initial.status), Cmd.none)
     case Msg.Open => dialog(model)(Cmd.openFiles(OpenOptions.many)(Msg.Opened(_)))
-    case Msg.SaveAs => dialog(model)(Cmd.saveFile(SaveOptions.named(fileName(model)))(Msg.SaveTo(_)))
+    case Msg.SaveAs =>
+      dialog(model)(
+        Cmd
+          .saveFile(SaveOptions.named(fileName(model)), FileContent.ofText(textOf(model)))(Msg.Saved(_))
+          .askBeforeClose
+      )
     case Msg.Opened(result) =>
       val closed = model.copy(dialog = Dialog.Closed)
       result match {
-        case Right(Some(paths)) => add(paths, closed)(read)
+        case Right(Some(files)) => add(files, closed)
         case Right(None) => (closed.copy(status = "Open: cancelled"), Cmd.none)
-        case Left(error) => (closed.copy(status = s"Open: ${reasonOf(error)}"), Cmd.none)
+        case Left(error) => (closed.copy(status = s"Open: ${dialogReason(error)}"), Cmd.none)
       }
-    case Msg.Add(paths) => add(paths, model)(read)
-    case Msg.Read(entries) =>
-      val known = entries.map(_.path)
-      val all   = model.entries.filterNot(entry => known.contains(entry.path)) ::: entries
-      (model.copy(entries = all, status = s"Files: ${all.length.show}"), Cmd.none)
-    case Msg.SaveTo(result) =>
-      val closed = model.copy(dialog = Dialog.Closed)
-      result match {
-        case Right(Some(path)) =>
-          (closed.copy(status = "Saving"), Cmd.attempt(write(path, textOf(model)))(Msg.Saved(path, _)).askBeforeClose)
-        case Right(None) => (closed.copy(status = "Save: cancelled"), Cmd.none)
-        case Left(error) => (closed.copy(status = s"Save: ${reasonOf(error)}"), Cmd.none)
-      }
-    case Msg.Saved(path, Right(())) => (model.copy(status = s"Saved: ${path.name}"), Cmd.none)
-    case Msg.Saved(path, Left(cause)) =>
-      (model.copy(status = s"Not saved: ${path.name}: ${cause.getMessage}"), Cmd.none)
+    case Msg.Add(files) => add(files, model)
+    case Msg.Read(file, result) =>
+      val content = result.fold(
+        error => Content.Failed(readReason(error)),
+        content => Content.Lines(countLines(content.text)),
+      )
+      val entries = model.entries.map(entry => if (entry.file === file) entry.copy(content = content) else entry)
+      (withEntries(model, entries), Cmd.none)
+    case Msg.Saved(result) => (model.copy(dialog = Dialog.Closed, status = savedText(result)), Cmd.none)
   }
 
-  private def dialog[F[*]](model: Model)(cmd: Cmd[F, Msg]): (Model, Cmd[F, Msg]) = model.dialog match {
+  private def dialog(model: Model)(cmd: Cmd[Id, Msg]): (Model, Cmd[Id, Msg]) = model.dialog match {
     case Dialog.Open => (model, Cmd.none)
     case Dialog.Closed => (model.copy(dialog = Dialog.Open), cmd)
   }
 
-  private def add[F[*]](paths: List[FilePath], model: Model)(
-    read: List[FilePath] => F[List[Entry]]
-  ): (Model, Cmd[F, Msg]) =
-    (
-      model.copy(status = "Reading"),
-      Cmd.attempt(read(paths)) {
-        case Right(entries) => Msg.Read(entries)
-        case Left(cause) => Msg.Read(paths.map(Entry(_, cause.getMessage.asLeft)))
-      },
-    )
+  /** What makes 2 files the same one for a person. A browser gives no path, so there it is the name. */
+  private def placeOf(file: PickedFile): String = file.path.fold(file.name)(_.value)
 
-  private def reasonOf(error: FileDialogError): String = error match {
-    case FileDialogError.Unavailable => "this platform has no file dialogs"
+  /** A file that comes again replaces its first entry. */
+  private def add(files: List[PickedFile], model: Model): (Model, Cmd[Id, Msg]) = {
+    val places = files.map(placeOf)
+    val others = model.entries.filterNot(entry => places.contains(placeOf(entry.file)))
+    (
+      withEntries(model, others ::: files.map(Entry(_, Content.Reading))),
+      files.map(file => Cmd.readFile[Id, Msg](file)(Msg.Read(file, _))).combineAll,
+    )
+  }
+
+  private def withEntries(model: Model, entries: List[Entry]): Model = {
+    val isReading = entries.exists(_.content match {
+      case Content.Reading => true
+      case Content.Lines(_) | Content.Failed(_) => false
+    })
+    model.copy(entries = entries, status = if (isReading) "Reading" else s"Files: ${entries.length.show}")
+  }
+
+  private def dialogReason(error: FileDialogError): String = error match {
+    case FileDialogError.Unavailable => "this platform does not have this dialog"
     case FileDialogError.NotUnicode(path) => s"the path is not valid Unicode: $path"
     case FileDialogError.Failed(reason) => reason
+    case FileDialogError.NotAllowed => "the browser allows it only after a click or a key"
+  }
+
+  private def readReason(error: FileReadError): String = error match {
+    case FileReadError.TooLarge(size, limit) => s"${size.value.show} bytes are more than ${limit.value.show}"
+    case FileReadError.IsFolder => "a folder"
+    case FileReadError.NotReadable(_) => "cannot be read"
+  }
+
+  private def savedText(result: Either[FileSaveError, SaveResult]): String = result match {
+    case Right(SaveResult.Cancelled) => "Save: cancelled"
+    case Right(SaveResult.Saved(path)) => s"Saved: ${path.name}"
+    case Right(SaveResult.Downloading(name)) => s"The browser downloads: $name"
+    case Left(FileSaveError.NoPlace(error)) => s"Save: ${dialogReason(error)}"
+    case Left(FileSaveError.NotWritten(name, reason)) => s"Not saved: $name: $reason"
   }
 
   private[files] def fileName(model: Model): String =
     s"${if (model.title.isEmpty) "files" else model.title}.txt"
 
-  private def lineOf(entry: Entry): String = entry.lines match {
-    case Right(1) => s"${entry.path.name}: 1 line"
-    case Right(count) => s"${entry.path.name}: ${count.show} lines"
-    case Left(reason) => s"${entry.path.name}: $reason"
+  private def lineOf(entry: Entry): String = {
+    val content = entry.content match {
+      case Content.Reading => "reading"
+      case Content.Lines(1) => "1 line"
+      case Content.Lines(count) => s"${count.show} lines"
+      case Content.Failed(reason) => reason
+    }
+    s"${entry.file.name}: $content"
   }
 
   /** What "Save As" writes. */

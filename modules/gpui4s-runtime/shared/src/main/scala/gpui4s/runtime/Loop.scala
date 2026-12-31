@@ -35,8 +35,8 @@ private[gpui4s] enum EndReason derives Eq, Show {
 private[gpui4s] enum Inbound[Msg] {
   case Events(batch: Either[ProtocolError, Batch[Event]])
 
-  /** The result of an effect. The app's function can throw, so the pass calls it. */
-  case EffectDone(toMsg: () => Msg)
+  /** The result of an effect or of a file. The app's function can throw, so the pass calls it. */
+  case EffectDone(toMsg: () => Msg, function: AppFunction)
   case EffectFailed(cause: Throwable)
 
   /** An effect with `askBeforeClose` is done. It comes directly after the result of that effect. */
@@ -294,7 +294,7 @@ private[gpui4s] object Loop {
 
   private enum Signal[Msg] {
     case OfEvent(event: Event)
-    case OfEffect(toMsg: () => Msg)
+    case OfEffect(toMsg: () => Msg, function: AppFunction)
     case OfEffectFailure(cause: Throwable)
     case OfWorkDone(id: WorkId)
     case OfError(error: RuntimeError)
@@ -306,7 +306,7 @@ private[gpui4s] object Loop {
       Option
         .when(skipped.nonEmpty)(Signal.OfError[Msg](RuntimeError.MessagesSkipped(skipped)))
         .toList ::: events.map(Signal.OfEvent(_))
-    case Inbound.EffectDone(toMsg) => List(Signal.OfEffect(toMsg))
+    case Inbound.EffectDone(toMsg, function) => List(Signal.OfEffect(toMsg, function))
     case Inbound.EffectFailed(cause) => List(Signal.OfEffectFailure(cause))
     case Inbound.WorkDone(id) => List(Signal.OfWorkDone(id))
   }
@@ -317,13 +317,10 @@ private[gpui4s] object Loop {
   ): Progress[F, Model, Msg] = (progress.phase, signal) match {
     case (_, Signal.OfError(error)) => fail(progress, error)
     case (_, Signal.OfWorkDone(id)) => progress.copy(work = progress.work.done(id))
-    case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_) | Signal.OfEffectFailure(_)) => progress
+    case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_, _) | Signal.OfEffectFailure(_)) => progress
     case (Phase.Starting | Phase.Running, Signal.OfEvent(event)) => handleEvent(program, tree, progress, event)
-    case (Phase.Starting | Phase.Running, Signal.OfEffect(toMsg)) =>
-      Either.catchNonFatal(toMsg()) match {
-        case Right(msg) => update(program, progress, msg)
-        case Left(cause) => fail(progress, RuntimeError.AppFailed(AppFunction.AttemptToMsg, cause))
-      }
+    case (Phase.Starting | Phase.Running, Signal.OfEffect(toMsg, function)) =>
+      callApp(program, progress, function)(toMsg())
     case (Phase.Starting | Phase.Running, Signal.OfEffectFailure(cause)) =>
       fail(progress, RuntimeError.EffectFailed(cause))
   }
@@ -380,12 +377,25 @@ private[gpui4s] object Loop {
     case Event.ClipboardRead(request, result) =>
       answerQuestion(program, progress, request, result, AppFunction.ReadClipboardToMsg) {
         case Requests.Question.Clipboard(toMsg) => toMsg.some
-        case Requests.Question.Paths(_) => none
+        case Requests.Question.Files(_) | Requests.Question.Paths(_) | Requests.Question.Save(_, _, _) => none
+      }
+    case Event.FilesChosen(request, result) =>
+      answerQuestion(program, progress, request, result, AppFunction.FileDialogToMsg) {
+        case Requests.Question.Files(toMsg) => toMsg.some
+        case Requests.Question.Clipboard(_) | Requests.Question.Paths(_) | Requests.Question.Save(_, _, _) => none
       }
     case Event.PathsChosen(request, result) =>
-      answerQuestion(program, progress, request, result, AppFunction.FileDialogToMsg) {
-        case Requests.Question.Paths(toMsg) => toMsg.some
-        case Requests.Question.Clipboard(_) => none
+      progress.requests.take(request) {
+        case Requests.Question.Save(content, toMsg, onClose) => (content, toMsg, onClose).some
+        case Requests.Question.Clipboard(_) | Requests.Question.Files(_) | Requests.Question.Paths(_) => none
+      } match {
+        case Some((requests, (content, toMsg, onClose))) =>
+          placeChosen(program, progress.copy(requests = requests), result, content, toMsg, onClose)
+        case None =>
+          answerQuestion(program, progress, request, result, AppFunction.FileDialogToMsg) {
+            case Requests.Question.Paths(toMsg) => toMsg.some
+            case Requests.Question.Clipboard(_) | Requests.Question.Files(_) | Requests.Question.Save(_, _, _) => none
+          }
       }
     case Event.WindowOpened(MainWindow) =>
       progress.phase match {
@@ -405,6 +415,35 @@ private[gpui4s] object Loop {
       fail(progress.copy(phase = Phase.Ended(EndReason.StartFailed(failure))), RuntimeError.StartFailed(failure))
   }
 
+  /** With a place, `Cmd.saveFile` continues and writes the content. */
+  private def placeChosen[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    progress: Progress[F, Model, Msg],
+    result: Either[FileDialogError, Option[List[FilePath]]],
+    content: FileContent,
+    toMsg: Either[FileSaveError, SaveResult] => Msg,
+    onClose: Cmd.OnClose,
+  ): Progress[F, Model, Msg] = {
+    def finish(result: Either[FileSaveError, SaveResult]): Progress[F, Model, Msg] =
+      callApp(program, progress, AppFunction.SaveFileToMsg)(toMsg(result))
+
+    result.map(_.flatMap(_.headOption)) match {
+      case Right(Some(path)) =>
+        progress.copy(cmd = progress.cmd |+| Cmd(Chain.one(Cmd.Action.WriteFile(path, content, toMsg, onClose))))
+      case Right(None) => finish(SaveResult.Cancelled.asRight)
+      case Left(error) => finish(FileSaveError.NoPlace(error).asLeft)
+    }
+  }
+
+  private def callApp[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    progress: Progress[F, Model, Msg],
+    function: AppFunction,
+  )(toMsg: => Msg): Progress[F, Model, Msg] = Either.catchNonFatal(toMsg) match {
+    case Right(msg) => update(program, progress, msg)
+    case Left(cause) => fail(progress, RuntimeError.AppFailed(function, cause))
+  }
+
   private def answerQuestion[F[*], Model, Msg, A](
     program: Program[F, Model, Msg],
     progress: Progress[F, Model, Msg],
@@ -414,11 +453,7 @@ private[gpui4s] object Loop {
   )(select: Requests.Question[Msg] => Option[A => Msg]): Progress[F, Model, Msg] =
     progress.requests.take(request)(select) match {
       case Some((requests, toMsg)) =>
-        val answered = progress.copy(requests = requests)
-        Either.catchNonFatal(toMsg(answer)) match {
-          case Right(msg) => update(program, answered, msg)
-          case Left(cause) => fail(answered, RuntimeError.AppFailed(function, cause))
-        }
+        callApp(program, progress.copy(requests = requests), function)(toMsg(answer))
       case None => fail(progress, RuntimeError.UnknownRequest(request))
     }
 

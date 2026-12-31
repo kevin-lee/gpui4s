@@ -1,5 +1,5 @@
 use super::command::EventKind;
-use super::dialog::{PathsResult, write_paths};
+use super::dialog::{FilesResult, PathsResult, PickedFile};
 use super::number::{
     ClickCount, ImageId, Lines, NodeId, Pixels, RequestId, RowCount, RowIndex, TextRevision,
     WindowId,
@@ -252,7 +252,7 @@ pub enum Event {
     /// are the same as in `Dropped`.
     FilesDropped {
         target: NodeId,
-        files: Vec<String>,
+        files: Vec<PickedFile>,
         position: Position,
         origin: Position,
         width: Pixels,
@@ -288,10 +288,15 @@ pub enum Event {
         request: RequestId,
         result: ClipboardResult,
     },
-    /// The answer to `ChoosePaths` and to `ChooseSavePath`.
+    /// The answer to `ChoosePaths` for folders and to `ChooseSavePath`.
     PathsChosen {
         request: RequestId,
         result: PathsResult,
+    },
+    /// The answer to `ChoosePaths` for files.
+    FilesChosen {
+        request: RequestId,
+        result: FilesResult,
     },
 }
 
@@ -321,6 +326,7 @@ pub(super) mod code {
     pub const IMAGE_FAILED: u16 = 0x0040;
     pub const CLIPBOARD_READ: u16 = 0x0050;
     pub const PATHS_CHOSEN: u16 = 0x0060;
+    pub const FILES_CHOSEN: u16 = 0x0061;
 }
 
 /// The first byte of the payload of [`Event::StartFailed`].
@@ -421,7 +427,8 @@ impl Event {
             | Event::CloseDelayed
             | Event::ImageFailed { .. }
             | Event::ClipboardRead { .. }
-            | Event::PathsChosen { .. } => None,
+            | Event::PathsChosen { .. }
+            | Event::FilesChosen { .. } => None,
         }
     }
 
@@ -563,7 +570,7 @@ impl Event {
                 modifiers,
             } => writer.message(code::FILES_DROPPED, |payload| {
                 target.write(payload);
-                write_paths(files, payload);
+                payload.list(files);
                 position.write(payload);
                 origin.write(payload);
                 width.write(payload);
@@ -613,6 +620,12 @@ impl Event {
             }
             Event::PathsChosen { request, result } => {
                 writer.message(code::PATHS_CHOSEN, |payload| {
+                    request.write(payload);
+                    result.write(payload);
+                });
+            }
+            Event::FilesChosen { request, result } => {
+                writer.message(code::FILES_CHOSEN, |payload| {
                     request.write(payload);
                     result.write(payload);
                 });

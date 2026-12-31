@@ -307,7 +307,7 @@ lazy val boardNative = board
   .dependsOn(testRuntimeNative % "test->test")
 
 /* An example with file dialogs, menus of the platform and files that a person drags in from another app.
- * `sbt filesNative/run` and `sbt filesJS/webPage` work as for the counter. In a browser it shows the typed errors.
+ * `sbt filesNative/run` and `sbt filesJS/webPage` work as for the counter. A browser has no menus.
  */
 lazy val files = exampleModule("files", crossProject(JSPlatform, NativePlatform))
   .settings(noPublish)

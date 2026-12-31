@@ -48,6 +48,8 @@ enum CodeKind derives Eq, Show {
   case PathKind
   case PathCount
   case PathsResult
+  case FilePlace
+  case FileKind
   case MenuItem
   case MenuMark
   case MenuCommand
@@ -66,6 +68,7 @@ enum NumberKind derives Eq, Show {
   case RowIndex
   case RowCount
   case Millis
+  case FileSize
 }
 
 /** Why a decoder could not read a batch. A `position` is the number of bytes before the wrong part.
