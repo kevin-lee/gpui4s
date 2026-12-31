@@ -29,6 +29,7 @@ mod layers;
 mod list;
 mod menus;
 mod motion;
+mod placement;
 pub mod protocol;
 pub mod question;
 mod text_field;

@@ -268,16 +268,23 @@ arbitrary! {
         any::<(ImageId, ImageSource)>()
             .prop_map(|(id, source)| Command::AddImage { id, source }),
         any::<ImageId>().prop_map(|id| Command::RemoveImage { id }),
-        any::<(WindowId, String, Pixels, Pixels, NodeId)>().prop_map(
-            |(id, title, width, height, root_node)| Command::OpenWindow {
+        any::<(WindowId, bool, String, Pixels, Pixels, Option<(Pixels, Pixels)>, NodeId)>().prop_map(
+            |(id, is_main, title, width, height, minimum, root_node)| Command::OpenWindow {
                 id,
-                options: WindowOptions { title, width, height },
+                role: if is_main { WindowRole::Main } else { WindowRole::Extra },
+                options: WindowOptions {
+                    title,
+                    width,
+                    height,
+                    minimum: minimum.map(|(width, height)| WindowSize { width, height }),
+                },
                 root_node,
             }
         ),
         any::<WindowId>().prop_map(|id| Command::CloseWindow { id }),
         any::<(WindowId, String)>()
             .prop_map(|(id, title)| Command::SetWindowTitle { id, title }),
+        any::<WindowId>().prop_map(|id| Command::BringWindowToFront { id }),
         Just(Command::Quit),
         any::<[String; 4]>().prop_map(|[message, detail, wait_label, quit_label]| {
             Command::SetCloseQuestion {
@@ -375,6 +382,8 @@ arbitrary! {
             .prop_map(|(request, result)| Event::FilesChosen { request, result }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
         any::<WindowId>().prop_map(|id| Event::WindowClosed { id }),
+        any::<WindowId>().prop_map(|id| Event::WindowCloseRequested { id }),
+        any::<(WindowId, String)>().prop_map(|(id, message)| Event::WindowNotOpened { id, message }),
         any::<(WindowId, String)>().prop_map(|(id, message)| Event::StartFailed {
             failure: StartFailure::WindowNotOpened { id, message },
         }),

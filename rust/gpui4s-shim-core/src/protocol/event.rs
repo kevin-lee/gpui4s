@@ -272,6 +272,15 @@ pub enum Event {
     WindowClosed {
         id: WindowId,
     },
+    /// A person wants to close a window that is not the main one. It stays open until Scala closes it.
+    WindowCloseRequested {
+        id: WindowId,
+    },
+    /// A window that is not the main one did not open. The app continues. `message` is the text of GPUI.
+    WindowNotOpened {
+        id: WindowId,
+        message: String,
+    },
     /// The start of the app failed. It answers no command, and the app has nothing to show.
     StartFailed {
         failure: StartFailure,
@@ -321,6 +330,8 @@ pub(super) mod code {
     pub const FILES_DROPPED: u16 = 0x0011;
     pub const WINDOW_OPENED: u16 = 0x0020;
     pub const WINDOW_CLOSED: u16 = 0x0021;
+    pub const WINDOW_CLOSE_REQUESTED: u16 = 0x0022;
+    pub const WINDOW_NOT_OPENED: u16 = 0x0023;
     pub const START_FAILED: u16 = 0x0030;
     pub const CLOSE_DELAYED: u16 = 0x0031;
     pub const IMAGE_FAILED: u16 = 0x0040;
@@ -423,6 +434,8 @@ impl Event {
             | Event::CanvasResized { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
+            | Event::WindowCloseRequested { .. }
+            | Event::WindowNotOpened { .. }
             | Event::StartFailed { .. }
             | Event::CloseDelayed
             | Event::ImageFailed { .. }
@@ -591,6 +604,15 @@ impl Event {
             }
             Event::WindowClosed { id } => {
                 writer.message(code::WINDOW_CLOSED, |payload| id.write(payload));
+            }
+            Event::WindowCloseRequested { id } => {
+                writer.message(code::WINDOW_CLOSE_REQUESTED, |payload| id.write(payload));
+            }
+            Event::WindowNotOpened { id, message } => {
+                writer.message(code::WINDOW_NOT_OPENED, |payload| {
+                    id.write(payload);
+                    payload.string(message);
+                });
             }
             Event::StartFailed { failure } => {
                 writer.message(code::START_FAILED, |payload| match failure {

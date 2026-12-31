@@ -8,7 +8,7 @@ use super::*;
 use crate::protocol::{
     AbsoluteLength, ChildIndex, ClickCount, ClickSource, Command, DefiniteLength, Display,
     EventKind, FlexDirection, Length, Listeners, NodeId, NodeKind, Pixels, Position, StyleProperty,
-    StyleState, decode_events, encode_commands,
+    StyleState, WindowRole, decode_events, encode_commands,
 };
 use crate::test_support::TestApp;
 
@@ -36,6 +36,8 @@ mod menu;
 mod motion;
 #[path = "mouse_tests.rs"]
 mod mouse;
+#[path = "windows_tests.rs"]
+mod windows;
 
 fn pixels(value: f32) -> Pixels {
     Pixels::new(value).expect("valid pixels")
@@ -101,10 +103,16 @@ fn stop_listening(id: u64) -> Command {
 fn open(window: u64, root: u64) -> Command {
     Command::OpenWindow {
         id: WindowId(window),
+        role: if window == 1 {
+            WindowRole::Main
+        } else {
+            WindowRole::Extra
+        },
         options: crate::protocol::WindowOptions {
             title: format!("window {window}"),
             width: pixels(300.0),
             height: pixels(200.0),
+            minimum: None,
         },
         root_node: NodeId(root),
     }
@@ -686,7 +694,11 @@ fn a_quit_of_the_process_sends_window_closed_and_does_not_end_the_loop_again() {
 fn an_app_with_2_windows_ends_after_the_last_one() {
     let mut config = button_app();
     config.extend([create(9, NodeKind::Div), open(2, 9)]);
-    let scala = Scala::new(&config, no_reaction);
+    // The extra window closes only when Scala closes it.
+    let scala = Scala::new(&config, |event| match event {
+        Event::WindowCloseRequested { id } => vec![Command::CloseWindow { id: *id }],
+        _ => vec![],
+    });
     let app = TestApp::launch(&scala.shim);
     assert_eq!(app.window_count(), 2);
 
@@ -695,7 +707,7 @@ fn an_app_with_2_windows_ends_after_the_last_one() {
     app.close_window();
 
     assert_eq!(scala.ends.get(), 1);
-    assert_eq!(scala.events().len(), 4);
+    assert_eq!(scala.events().len(), 5);
     app.end();
 }
 

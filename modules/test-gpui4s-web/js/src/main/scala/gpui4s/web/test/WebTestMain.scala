@@ -55,7 +55,7 @@ object WebTestMain {
     val config                               = CommandCodec.encode(
       List(
         Command.CreateNode(NodeId(1L), NodeKind.Div),
-        Command.OpenWindow(WindowId(1L), WindowOptions.titled("checks"), NodeId(1L)),
+        Command.OpenWindow(WindowId(1L), WindowRole.Main, WindowOptions.titled("checks"), NodeId(1L)),
       )
     )
     val valid                                = CommandCodec.encode(List(Command.SetWindowTitle(WindowId(1L), "new")))

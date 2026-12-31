@@ -85,6 +85,7 @@ object CmdSpec extends Properties {
       (s"saveFile ${options.show} ${content.text}", onClose.some)
     case Cmd.Action.WriteFile(path, content, _, onClose) => (s"writeFile ${path.show} ${content.text}", onClose.some)
     case Cmd.Action.Quit() => ("quit", none)
+    case Cmd.Action.BringToFront(window) => (window.show, none)
     case Cmd.Action.QuitNow() => ("quitNow", none)
   }
 
@@ -110,10 +111,10 @@ object CmdSpec extends Properties {
     val results: Chain[Option[Int]] = (cmd |+| attempted).actions.map {
       case Cmd.Action.Effect(run, _) => run().toOption
       case Cmd.Action.Attempt(run, toMsg, _) => toMsg(run().toEither).some
-      case Cmd.Action.Focus(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() | Cmd.Action.ReadClipboard(_) |
-           Cmd.Action.WriteClipboard(_) | Cmd.Action.OpenFiles(_, _) | Cmd.Action.OpenFolders(_, _) |
-           Cmd.Action.ChooseSavePath(_, _) | Cmd.Action.ReadFile(_, _, _) | Cmd.Action.SaveFile(_, _, _, _) |
-           Cmd.Action.WriteFile(_, _, _, _) =>
+      case Cmd.Action.Focus(_) | Cmd.Action.BringToFront(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() |
+           Cmd.Action.ReadClipboard(_) | Cmd.Action.WriteClipboard(_) | Cmd.Action.OpenFiles(_, _) |
+           Cmd.Action.OpenFolders(_, _) | Cmd.Action.ChooseSavePath(_, _) | Cmd.Action.ReadFile(_, _, _) |
+           Cmd.Action.SaveFile(_, _, _, _) | Cmd.Action.WriteFile(_, _, _, _) =>
         none
     }
     Result.all(List(before ==== 0, results.toList ==== List(Some(1), Some(2))))

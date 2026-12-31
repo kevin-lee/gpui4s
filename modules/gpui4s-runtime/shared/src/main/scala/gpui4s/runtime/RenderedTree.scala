@@ -9,12 +9,13 @@ import scala.annotation.tailrec
 
 /** The tree that the backend has now, with the ID of each node.
   *
-  * @param node   the root. The protocol cannot change the root of a window, so a root that is a text goes into a `Div`
+  * @param node   the root of the main window. The protocol cannot change the root of a window, so a root that is a text goes into a `Div`
   * @param nextId the ID of the next node. An ID is never used again
   * @param images the images that the nodes show
   * @param fields the text in the window for each text field
   * @param lists  the rows of the virtual lists
   * @param canvases the functions and the drawings of the canvases
+  * @param extras the roots of the extra windows, in the order of the app
   * @author Kevin Lee
   * @since 2026-12-29
   */
@@ -25,6 +26,7 @@ final private[gpui4s] case class RenderedTree[Msg](
   fields: Fields,
   lists: Lists,
   canvases: Canvases,
+  extras: List[RenderedTree.ExtraRoot[Msg]],
 )
 
 /** The diff: it compares an element with the tree of the backend, and gives the commands that change the tree.
@@ -36,27 +38,39 @@ private[gpui4s] object RenderedTree {
   /** The new tree, the commands that make it, and the problems of the element. */
   final case class Rendering[Msg](tree: RenderedTree[Msg], commands: List[Command], errors: List[RuntimeError])
 
-  extension [Msg](tree: RenderedTree[Msg]) {
-    def root: NodeId                                = tree.node.id
-    def handlers(id: NodeId): Option[Handlers[Msg]] = tree.node.handlers(id, tree.lists)
+  final case class ExtraRoot[Msg](window: WindowId, node: Rendered[Msg])
 
-    def focusTarget(handle: FocusHandle): Option[NodeId] = tree.node.focusTarget(handle, tree.lists)
+  /** What an extra window must show. The options count only for a new window. */
+  final case class WindowView[Msg](window: WindowId, options: WindowOptions, element: Element[Msg])
+
+  extension [Msg](tree: RenderedTree[Msg]) {
+    def root: NodeId = tree.node.id
+
+    /** The main window first, and then the others. */
+    def handlers(id: NodeId): Option[Handlers[Msg]] =
+      tree.node.handlers(id, tree.lists).orElse(tree.extras.collectFirstSome(_.node.handlers(id, tree.lists)))
+
+    /** The main window first, and then the others. */
+    def focusTarget(handle: FocusHandle): Option[NodeId] =
+      tree
+        .node
+        .focusTarget(handle, tree.lists)
+        .orElse(tree.extras.collectFirstSome(_.node.focusTarget(handle, tree.lists)))
   }
 
   private val Root: NodeId = NodeId(1L)
 
-  /** Makes a tree for the first element. The caller opens a window with the root.
+  /** Makes a tree for the first element of the main window. The caller opens a window with the root.
     *
     * It calls the functions of the memos, and they can throw.
     */
-  def create[Msg](element: Element[Msg]): Rendering[Msg] =
-    renderRoot(
-      none,
-      element,
-      Out(Root.value + 1L, List.empty, List.empty, Images.empty, Fields.empty, Lists.empty, Canvases.empty)
-    )
+  def create[Msg](element: Element[Msg]): Rendering[Msg] = {
+    val out   = Out(Root.value + 1L, List.empty, List.empty, Images.empty, Fields.empty, Lists.empty, Canvases.empty)
+    val built = renderRoot(none[Rendered[Msg]], Root, element, out)
+    toRendering(built.node, List.empty, List(built.node), List.empty, built.out)
+  }
 
-  /** Changes the tree to show `element`.
+  /** Changes the tree to show `element` in the main window. The extra windows stay as they are.
     *
     * A child with a key matches the child that had the same key. A child with no key matches by its position among the
     * children with no key. A node keeps its ID when the matching element has the same kind. If not, the node is removed
@@ -64,8 +78,36 @@ private[gpui4s] object RenderedTree {
     *
     * It calls the function of a memo only when no equal memo was at its place. The functions can throw.
     */
-  def update[Msg](tree: RenderedTree[Msg], element: Element[Msg]): Rendering[Msg] =
-    renderRoot(tree.node.some, element, outOf(tree))
+  def update[Msg](tree: RenderedTree[Msg], element: Element[Msg]): Rendering[Msg] = {
+    val built = renderRoot(tree.node.some, Root, element, outOf(tree))
+    toRendering(built.node, tree.extras, List(built.node), tree.extras.map(_.node), built.out)
+  }
+
+  /** Makes the extra windows show `views`: it opens a window that the backend does not have, and closes one that is not
+    * in the list. The main window stays as it is.
+    *
+    * It calls the functions of the memos, and they can throw.
+    */
+  def showWindows[Msg](tree: RenderedTree[Msg], views: List[WindowView[Msg]]): Rendering[Msg] = {
+    val removed        = tree.extras.filterNot(root => views.exists(_.window === root.window))
+    // A window must close before its root can go away.
+    val closed         = removed.foldLeft(outOf(tree)) { (out, root) =>
+      release(List(root.node), out).add(List(Command.CloseWindow(root.window), Command.RemoveNode(root.node.id)))
+    }
+    val (out, visible) = views.mapAccumulate(closed) { (out, view) =>
+      tree.extras.find(_.window === view.window) match {
+        case Some(root) =>
+          val built = renderRoot(root.node.some, root.node.id, view.element, out)
+          (built.out, ExtraRoot(view.window, built.node))
+        case None =>
+          val id    = NodeId(out.nextId)
+          val built = renderRoot(none[Rendered[Msg]], id, view.element, out.copy(nextId = out.nextId + 1L))
+          val open  = Command.OpenWindow(view.window, WindowRole.Extra, view.options, id)
+          (built.out.add(List(open)), ExtraRoot(view.window, built.node))
+      }
+    }
+    toRendering(tree.node, visible, visible.map(_.node), List(tree.node), out)
+  }
 
   /** Gives a virtual list the rows that the backend needs now. All other nodes stay as they are.
     *
@@ -84,7 +126,7 @@ private[gpui4s] object RenderedTree {
       val out                = fillRows(list, entry, range, keep, outOf(tree))
       val (images, removals) = out.images.settle
       Rendering(
-        RenderedTree(tree.node, out.nextId, images, out.fields, out.lists, out.canvases),
+        RenderedTree(tree.node, out.nextId, images, out.fields, out.lists, out.canvases, tree.extras),
         out.commands reverse_::: removals,
         out.errors.reverse,
       )
@@ -364,12 +406,13 @@ private[gpui4s] object RenderedTree {
     case Parent[P, Q, R](open: Open[P, Q, R], waiting: List[Planned[P]], done: List[Rendered[P]]) extends Outer[P, R]
   }
 
-  private def renderRoot[Msg](old: Option[Rendered[Msg]], element: Element[Msg], out: Out): Rendering[Msg] =
+  /** @param id the ID of a new root. An old one keeps its ID */
+  private def renderRoot[Msg](old: Option[Rendered[Msg]], id: NodeId, element: Element[Msg], out: Out): Built[Msg] =
     resolve(peel(element, identityOf[Msg], none).core, old, Layers.End()) match {
-      case Resolved.Reused(rendered) => toRendering(rendered, out)
+      case Resolved.Reused(rendered) => Built(rendered, out)
       case Resolved.Changed(core, _, layers) =>
         /* The old root is always a `Div`, also when the element is something else. */
-        openRoot(rootOf(core), old.map(withoutMemos), layers, out)
+        openRoot(id, rootOf(core), old.map(withoutMemos), layers, out)
     }
 
   private def rootOf[A](core: NodeCore[A]): NodeCore[A] = core match {
@@ -402,28 +445,42 @@ private[gpui4s] object RenderedTree {
     )
 
   private def openRoot[A, Msg](
+    id: NodeId,
     core: NodeCore[A],
     old: Option[Rendered[Any]],
     layers: Layers[A, Msg],
     out: Out,
-  ): Rendering[Msg] = {
-    val visit = new Planned.Visit(Root, core, old, none, layers)
+  ): Built[Msg] = {
+    val visit = new Planned.Visit(id, core, old, none, layers)
     enter(visit, Outer.Window(), out) match {
-      case Entered.Leaf(rendered, next) => toRendering(rendered, next)
-      case Entered.Inside(open, waiting, next) =>
-        val built = run(open, waiting, List.empty, next)
-        toRendering(built.node, built.out)
+      case Entered.Leaf(rendered, next) => Built(rendered, next)
+      case Entered.Inside(open, waiting, next) => run(open, waiting, List.empty, next)
     }
   }
 
-  /** An image goes last, because no node shows it then. */
-  private def toRendering[Msg](node: Rendered[Msg], visited: Out): Rendering[Msg] = {
-    val out                = visited.fields.due.foldLeft(visited) { (out, id) =>
-      node.fieldText(id, out.lists).fold(out.copy(fields = out.fields.remove(id)))(showText(id, _, out))
+  /** An image goes last, because no node shows it then.
+    *
+    * @param visited the roots with a new `view`. A field in them shows the text of the model again
+    * @param others  the roots that stay as they are. The text that a person typed in them has no answer yet
+    */
+  private def toRendering[Msg](
+    main: Rendered[Msg],
+    extras: List[ExtraRoot[Msg]],
+    visited: List[Rendered[Msg]],
+    others: List[Rendered[Msg]],
+    made: Out,
+  ): Rendering[Msg] = {
+    val out                = made.fields.due.foldLeft(made) { (out, id) =>
+      visited.collectFirstSome(_.fieldText(id, out.lists)) match {
+        case Some(text) => showText(id, text, out)
+        case None =>
+          if (others.exists(_.fieldText(id, out.lists).isDefined)) out
+          else out.copy(fields = out.fields.remove(id))
+      }
     }
     val (images, removals) = out.images.settle
     Rendering(
-      RenderedTree(node, out.nextId, images, out.fields, out.lists, out.canvases),
+      RenderedTree(main, out.nextId, images, out.fields, out.lists, out.canvases, extras),
       out.commands reverse_::: removals,
       out.errors.reverse,
     )

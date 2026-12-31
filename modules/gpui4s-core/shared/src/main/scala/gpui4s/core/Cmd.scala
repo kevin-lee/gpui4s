@@ -34,6 +34,9 @@ object Cmd {
     /** Gives the focus of the keyboard to the element with this handle. */
     case Focus[F[*], Msg](handle: FocusHandle) extends Action[F, Msg]
 
+    /** Puts a window before the other ones of the app. */
+    case BringToFront[F[*], Msg](window: WindowTarget) extends Action[F, Msg]
+
     /** Asks for the text in the clipboard. */
     case ReadClipboard[F[*], Msg](toMsg: Either[ClipboardError, Option[String]] => Msg) extends Action[F, Msg]
 
@@ -100,8 +103,20 @@ object Cmd {
 
   /** Gives the focus of the keyboard to the element that has this handle after the update, and scrolls it into view.
     * When no element has it, `onError` gets the problem, and the focus stays where it is.
+    *
+    * Each window has its own focus, and the command does not bring the window of the element to the front. When several
+    * windows show the handle, the main one gets it, and then the first one in the list of the app.
     */
   def focus[F[*], Msg](handle: FocusHandle): Cmd[F, Msg] = Cmd(Chain.one(Action.Focus(handle)))
+
+  /** Puts the extra window with this key before the other windows of the app, and gives it the keyboard. When no window
+    * has the key after the update, `onError` gets the problem. A new window comes to the front without it.
+    */
+  def bringToFront[F[*], Msg, K: ToKey](key: K): Cmd[F, Msg] =
+    Cmd(Chain.one(Action.BringToFront(WindowTarget.Extra(summon[ToKey[K]].toKey(key)))))
+
+  /** The same as [[bringToFront]] for the main window. */
+  def bringMainToFront[F[*], Msg]: Cmd[F, Msg] = Cmd(Chain.one(Action.BringToFront(WindowTarget.Main)))
 
   /** Asks for the text in the clipboard. `None` means that the clipboard has no text. A person can paste into a `textField`
     * without this command.
@@ -214,6 +229,7 @@ object Cmd {
       case Action.Effect(run, _) => Action.Effect(run, OnClose.Ask)
       case Action.Attempt(run, toMsg, _) => Action.Attempt(run, toMsg, OnClose.Ask)
       case Action.Focus(handle) => Action.Focus(handle)
+      case Action.BringToFront(window) => Action.BringToFront(window)
       case Action.ReadClipboard(toMsg) => Action.ReadClipboard(toMsg)
       case Action.WriteClipboard(text) => Action.WriteClipboard(text)
       case Action.OpenFiles(options, toMsg) => Action.OpenFiles(options, toMsg)

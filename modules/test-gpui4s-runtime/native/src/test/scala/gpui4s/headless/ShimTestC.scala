@@ -27,6 +27,23 @@ object ShimTestC {
   @name("g4s_test_wake_count")
   def wakeCount(): CUnsignedInt = extern
 
+  /** All later functions are for this window, and it becomes the active one. */
+  @name("g4s_test_select_window")
+  @blocking
+  def selectWindow(window: CLongLong): CInt = extern
+
+  /** The number of open windows. */
+  @name("g4s_test_window_count")
+  def windowCount(): CInt = extern
+
+  /** The window that was active last, or 0. */
+  @name("g4s_test_active_window")
+  def activeWindow(): CLongLong = extern
+
+  /** The number of frames that the window drew. */
+  @name("g4s_test_frames")
+  def frames(window: CLongLong): CUnsignedInt = extern
+
   /** Clicks the center of the node. */
   @name("g4s_test_click")
   @blocking

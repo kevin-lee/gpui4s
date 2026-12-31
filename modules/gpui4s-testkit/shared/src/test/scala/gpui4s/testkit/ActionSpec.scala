@@ -56,6 +56,7 @@ object ActionSpec extends Properties {
       CloseQuestion.default,
       keyBindings,
       _ => List.empty,
+      _ => List.empty,
       app.backend,
     ) { error =>
       val _ = app.errors.updateAndGet(error :: _)

@@ -22,7 +22,7 @@ object Runtime {
   /* Scala.js has no `Thread.threadId`, and `getId` is deprecated on Scala Native. A thread is equal only to itself. */
   private given threadEq: Eq[Thread] = Eq.fromUniversalEquals
 
-  /** Opens a window and runs the app in it.
+  /** Opens the main window and runs the app in it.
     *
     * On the desktop it returns when the app ends, and on the web it returns at once, as [[Backend.start]] does.
     *
@@ -34,6 +34,7 @@ object Runtime {
     * @param closeQuestion the text of that question
     * @param keyBindings   the keys of the actions for the model
     * @param menus         the menus of the platform for the model
+    * @param windows       the extra windows for the model
     * @param onError gets each problem that occurs after the start, on the User Interface (UI) thread. It gets the
     *                duplicate keys of the first view before the backend starts. A failed start that
     *                the backend reports with an event goes to `onError` too, because on the web this function can
@@ -45,6 +46,7 @@ object Runtime {
     closeQuestion: CloseQuestion,
     keyBindings: Model => List[KeyBinding],
     menus: Model => List[Menu],
+    windows: Model => List[AppWindow[Msg]],
     backend: Backend,
   )(onError: RuntimeError => Unit): Either[StartError, Unit] =
     for {
@@ -53,7 +55,7 @@ object Runtime {
              (),
              StartError.WrongProtocolVersion(ProtocolVersion.Current, backend.protocolVersion),
            )
-      extras = Loop.Extras(keyBindings, menus)
+      extras = Loop.Extras(keyBindings, menus, windows)
       first  <- Loop.start(program, window, extras).leftMap(StartError.ViewFailed(_))
       result <- {
         val runner   = new Runner(program, closeQuestion, extras, backend, onError, new AtomicReference(first.state))
@@ -88,7 +90,7 @@ object Runtime {
   final private class Runner[F[*]: UnsafeRun, Model, Msg](
     program: Program[F, Model, Msg],
     closeQuestion: CloseQuestion,
-    extras: Loop.Extras[Model],
+    extras: Loop.Extras[Model, Msg],
     backend: Backend,
     onError: RuntimeError => Unit,
     state: AtomicReference[LoopState[Model, Msg]],
@@ -110,6 +112,8 @@ object Runtime {
       val adapted = MissingFeatures.adapt(backend.missing, reported.get, commands)
       reported.set(adapted.reported)
       report(adapted.errors)
+      // The same call of `drain` handles them, or the first event after the start.
+      adapted.refused.foreach(id => put(Inbound.WindowRefused(id)))
       adapted.commands
     }
 
@@ -202,6 +206,7 @@ object Runtime {
       case Cmd.Action.Attempt(effect, toMsg, _) =>
         start(effect, work)(result => Inbound.EffectDone(() => toMsg(result), AppFunction.AttemptToMsg))
       case Cmd.Action.Focus(handle) => focus(handle)
+      case Cmd.Action.BringToFront(window) => bringToFront(window)
       case Cmd.Action.ReadClipboard(toMsg) => ask(Requests.Question.Clipboard(toMsg))(Command.ReadClipboard(_))
       case Cmd.Action.WriteClipboard(text) => sendWhileRunning(List(Command.WriteClipboard(text)))
       case Cmd.Action.OpenFiles(options, toMsg) =>
@@ -280,6 +285,22 @@ object Runtime {
           case None => reportOne(RuntimeError.FocusTargetNotFound(handle))
         }
       case Phase.Ended(_) => ()
+    }
+
+    private def bringToFront(window: WindowTarget): Unit = window match {
+      case WindowTarget.Main => sendWhileRunning(List(Command.BringWindowToFront(Loop.MainWindow)))
+      case WindowTarget.Extra(key) =>
+        state.get.windows.ofKey(key) match {
+          case Some(Windows.Entry(_, id, _, _, Windows.Status.Shown)) =>
+            sendWhileRunning(List(Command.BringWindowToFront(id)))
+          // The app got an error for this window.
+          case Some(Windows.Entry(_, _, _, _, Windows.Status.Gone)) => ()
+          case None =>
+            phase match {
+              case Phase.Starting | Phase.Running => reportOne(RuntimeError.WindowNotFound(key))
+              case Phase.Ended(_) => ()
+            }
+        }
     }
 
     /** Sends a question to the backend. Its answer is an event with the same ID. */

@@ -52,6 +52,16 @@ enum TextUpdate derives Eq, Show {
   case Replace
 }
 
+/** What the close button of a window does. */
+enum WindowRole derives Eq, Show {
+
+  /** It closes the window, after the question before a close when one is set. */
+  case Main
+
+  /** It sends `WindowCloseRequested`, and the window stays open until `CloseWindow`. */
+  case Extra
+}
+
 /** What a person can select in a dialog. */
 enum PathKind derives Eq, Show {
   case Files
@@ -145,9 +155,12 @@ enum Command derives Eq, Show {
 
   /** Replaces what a canvas shows. */
   case SetDrawing(id: NodeId, paints: List[Paint])
-  case OpenWindow(id: WindowId, options: WindowOptions, rootNode: NodeId)
+  case OpenWindow(id: WindowId, role: WindowRole, options: WindowOptions, rootNode: NodeId)
   case CloseWindow(id: WindowId)
   case SetWindowTitle(id: WindowId, title: String)
+
+  /** Puts the window before the other ones of the app, and gives it the keyboard. */
+  case BringWindowToFront(id: WindowId)
 
   /** Ends the app at once, also while a question is set. */
   case Quit

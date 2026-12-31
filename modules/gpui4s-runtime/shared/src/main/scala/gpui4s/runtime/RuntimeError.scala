@@ -18,6 +18,9 @@ enum AppFunction derives Eq, Show {
   /** The function that gives the menus of the platform. */
   case Menus
 
+  /** The function that gives the extra windows, or a memo in one of them. */
+  case Windows
+
   /** The function that `Cmd.attempt` gets. */
   case AttemptToMsg
 
@@ -111,6 +114,17 @@ enum RuntimeError {
   /** `Cmd.focus` got a handle that no element has, for example because `view` does not show the element now. */
   case FocusTargetNotFound(handle: FocusHandle)
 
+  /** `Cmd.bringToFront` got a key that no window in the list of the app has. */
+  case WindowNotFound(key: Key)
+
+  /** An extra window did not open. The app also gets the `onClose` message of the window. */
+  case WindowNotOpened(key: Key, message: String)
+
+  /** 2 or more extra windows have the same key. Only the first one opens. The runtime reports it when the duplicate
+    * appears, and not again while it stays.
+    */
+  case DuplicateWindow(key: Key)
+
   /** A person dropped an element on another one, and both have a `DragType` with this name, but not the same object. Make
     * one `val` for each kind, and use it on both sides.
     */
@@ -158,6 +172,12 @@ object RuntimeError {
         s"The image $address cannot show: $message"
       case RuntimeError.NotSupported(PlatformFeature.Menus) =>
         "This platform has no menu bar, so the menus of the app do not show"
+      case RuntimeError.NotSupported(PlatformFeature.MoreWindows) =>
+        "This platform allows only 1 window, so the extra windows of the app do not open"
+      case RuntimeError.WindowNotFound(key) => s"No window has the key ${key.show}, so none comes to the front"
+      case RuntimeError.WindowNotOpened(key, message) => s"The window with the key ${key.show} did not open: $message"
+      case RuntimeError.DuplicateWindow(key) =>
+        s"2 or more windows have the key ${key.show}. Only the first one opens"
       case RuntimeError.EffectFailed(cause) => s"An effect failed: ${cause.toString}"
     }
   }

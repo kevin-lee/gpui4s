@@ -103,6 +103,7 @@ object CloseSpec extends Properties {
       question,
       _ => List.empty,
       _ => List.empty,
+      _ => List.empty,
       app.backend
     ) { error =>
       val _ = app.allErrors.updateAndGet(error :: _)

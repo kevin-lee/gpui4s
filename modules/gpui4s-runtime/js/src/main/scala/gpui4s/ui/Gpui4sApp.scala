@@ -18,6 +18,9 @@ import scala.scalajs.concurrent.JSExecutionContext
   * `main` returns before the window opens, and the browser owns the event loop. The window is a canvas with the size of
   * the body of the page, so the size in `window` has no effect. The title becomes the title of the page.
   *
+  * A page has only 1 window. When `windows` gives more, `onError` gets `RuntimeError.NotSupported` one time, and the app
+  * gets the `onClose` message of each one.
+  *
   * A page cannot close its own tab. After `Cmd.quit` and `Cmd.quitNow`, the app ends and its canvas goes away. The other
   * HTML of the page stays. The page must load again to start the app again.
   *

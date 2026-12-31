@@ -199,7 +199,7 @@ object ReferencePresentation {
     )
 }
 
-final case class ReferenceWindow(title: String, width: Pixels, height: Pixels, root: NodeId) derives Eq, Show
+final case class ReferenceWindow(role: WindowRole, options: WindowOptions, root: NodeId) derives Eq, Show
 
 /** The state of an app. */
 enum AppState derives Eq, Show {
@@ -452,18 +452,22 @@ object ReferenceTree {
 
       case Command.RemoveImage(id) => tree.image(id).map(_ => tree.copy(images = tree.images - id))
 
-      case Command.OpenWindow(id, WindowOptions(title, width, height), root) =>
+      case Command.OpenWindow(id, role, options, root) =>
         for {
           _ <- tree.node(root)
           _ <- tree.free(root)
           _ <- Either.cond(!tree.windows.contains(id), (), ReferenceError.DuplicateWindow(id))
-        } yield tree.copy(windows = tree.windows.updated(id, ReferenceWindow(title, width, height, root)))
+        } yield tree.copy(windows = tree.windows.updated(id, ReferenceWindow(role, options, root)))
 
       case Command.CloseWindow(id) =>
         tree.window(id).map(_ => tree.copy(windows = tree.windows - id))
 
       case Command.SetWindowTitle(id, title) =>
-        tree.window(id).map(window => tree.copy(windows = tree.windows.updated(id, window.copy(title = title))))
+        tree.window(id).map { window =>
+          tree.copy(windows = tree.windows.updated(id, window.copy(options = window.options.copy(title = title))))
+        }
+
+      case Command.BringWindowToFront(id) => tree.window(id).map(_ => tree)
 
       case Command.Quit => tree.copy(app = AppState.Quit).asRight
 
@@ -518,8 +522,7 @@ object ReferenceTree {
           Command.SetRows(id, count, height, indexes)
       }
       val windows  = tree.windows.toList.sortBy { case (id, _) => id.value }.map {
-        case (id, ReferenceWindow(title, width, height, root)) =>
-          Command.OpenWindow(id, WindowOptions(title, width, height), root)
+        case (id, ReferenceWindow(role, options, root)) => Command.OpenWindow(id, role, options, root)
       }
       val question = tree.closeQuestion.map(Command.SetCloseQuestion(_)).toList
       val quit     = tree.app match {

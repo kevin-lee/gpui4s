@@ -314,8 +314,22 @@ object FixtureSpec extends Properties {
     "write-clipboard"           -> List(Command.WriteClipboard("é\n한글")),
     "read-clipboard"            -> List(Command.ReadClipboard(RequestId(-1L))),
     "open-window"               -> List(
-      Command.OpenWindow(window(1), WindowOptions("Counter 카운터", Pixels(480f), Pixels(320f)), node(7))
+      Command.OpenWindow(
+        window(1),
+        WindowRole.Main,
+        WindowOptions("Counter 카운터", Pixels(480f), Pixels(320f)),
+        node(7),
+      )
     ),
+    "open-extra-window"         -> List(
+      Command.OpenWindow(
+        window(2),
+        WindowRole.Extra,
+        WindowOptions("메모", Pixels(480f), Pixels(320f)).minSize(Pixels(200f), Pixels(100.5f)),
+        node(8),
+      )
+    ),
+    "bring-window-to-front"     -> List(Command.BringWindowToFront(window(2))),
     "close-window"              -> List(Command.CloseWindow(window(1))),
     "set-window-title"          -> List(Command.SetWindowTitle(window(1), "New title")),
     "quit"                      -> List(Command.Quit),
@@ -355,13 +369,13 @@ object FixtureSpec extends Properties {
   private def position(x: Float, y: Float): Position = Position(Pixels.unsafeFrom(x), Pixels.unsafeFrom(y))
 
   private lazy val eventCases: List[(String, List[Event])] = List(
-    "empty-batch"      -> List.empty,
-    "click-sources"    -> List(
+    "empty-batch"            -> List.empty,
+    "click-sources"          -> List(
       click(ClickSource.Mouse, 160f, 100.5f, 1),
       click(ClickSource.Keyboard, 0f, -0f, 1),
       click(ClickSource.Touch, -1.5f, 2.25f, Int.MaxValue),
     ),
-    "click-modifiers"  -> List(
+    "click-modifiers"        -> List(
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Control),
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Alt),
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Shift),
@@ -369,18 +383,18 @@ object FixtureSpec extends Properties {
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.Function),
       click(ClickSource.Mouse, 1f, 2f, 2, ModifierKey.values.toList*),
     ),
-    "mouse-down"       -> MouseButton
+    "mouse-down"             -> MouseButton
       .values
       .toList
       .map(Event.MouseDown(node(1), _, position(1.5f, -2f), Set(ModifierKey.Shift), ClickCount(2))),
-    "mouse-up"         -> MouseButton
+    "mouse-up"               -> MouseButton
       .values
       .toList
       .map(Event.MouseUp(node(2), _, position(3f, 4f), Set.empty, ClickCount(1))),
-    "mouse-move"       -> (None :: MouseButton.values.toList.map(Some(_)))
+    "mouse-move"             -> (None :: MouseButton.values.toList.map(Some(_)))
       .map(Event.MouseMove(node(1), position(5f, 6f), _, Set(ModifierKey.Shift))),
-    "hover"            -> List(Event.Hover(node(1), HoverEvent.Entered), Event.Hover(node(1), HoverEvent.Left)),
-    "scroll"           -> List(
+    "hover"                  -> List(Event.Hover(node(1), HoverEvent.Entered), Event.Hover(node(1), HoverEvent.Left)),
+    "scroll"                 -> List(
       Event.Scroll(
         node(1),
         position(7f, 8f),
@@ -389,37 +403,39 @@ object FixtureSpec extends Properties {
       ),
       Event.Scroll(node(1), position(7f, 8f), ScrollDelta.InLines(Lines(0f), Lines(-3f)), Set.empty),
     ),
-    "key-down"         -> List(
+    "key-down"               -> List(
       Event.KeyDown(node(1), Keystroke(KeyName("a"), Some("A"), Set(ModifierKey.Shift)), KeyPress.New),
       Event.KeyDown(node(1), Keystroke(KeyName("ㅎ"), Some("한"), Set.empty), KeyPress.Held),
       Event.KeyDown(node(1), Keystroke(KeyName.Enter, None, Set.empty), KeyPress.New),
       Event.KeyDown(node(1), Keystroke(KeyName(""), Some(""), Set.empty), KeyPress.New),
     ),
-    "key-up"           -> List(
+    "key-up"                 -> List(
       Event.KeyUp(node(2), Keystroke(KeyName("a"), Some("A"), Set(ModifierKey.Shift))),
       Event.KeyUp(node(2), Keystroke(KeyName.Up, None, Set.empty)),
     ),
-    "focus"            -> List(Event.Focus(node(1))),
-    "blur"             -> List(Event.Blur(node(1))),
-    "window-opened"    -> List(Event.WindowOpened(window(1))),
-    "window-closed"    -> List(Event.WindowClosed(window(-1L))),
-    "start-failed"     -> List(
+    "focus"                  -> List(Event.Focus(node(1))),
+    "blur"                   -> List(Event.Blur(node(1))),
+    "window-opened"          -> List(Event.WindowOpened(window(1))),
+    "window-closed"          -> List(Event.WindowClosed(window(-1L))),
+    "window-close-requested" -> List(Event.WindowCloseRequested(window(2))),
+    "window-not-opened"      -> List(Event.WindowNotOpened(window(2), "창이 없음")),
+    "start-failed"           -> List(
       Event.StartFailed(StartFailure.WindowNotOpened(window(1), "no display")),
       Event.StartFailed(StartFailure.FontNotLoaded("not a font: 글꼴")),
     ),
-    "close-delayed"    -> List(Event.CloseDelayed),
-    "image-failed"     -> List(Event.ImageFailed(ImageId(9L), "not an image: 그림")),
-    "text-changed"     -> List(
+    "close-delayed"          -> List(Event.CloseDelayed),
+    "image-failed"           -> List(Event.ImageFailed(ImageId(9L), "not an image: 그림")),
+    "text-changed"           -> List(
       Event.TextChanged(node(8), TextRevision(1L), "하"),
       Event.TextChanged(node(8), TextRevision(-1L), ""),
     ),
-    "rows-needed"      -> List(
+    "rows-needed"            -> List(
       Event.RowsNeeded(node(9), RowIndex(40), RowCount(25), List(node(12), node(-1))),
       Event.RowsNeeded(node(9), RowIndex(0), RowCount(Int.MaxValue), List.empty),
     ),
-    "action-called"    -> List(Event.ActionCalled(node(1), Action("검색"))),
-    "dismissed"        -> List(Event.Dismissed(node(1))),
-    "dropped"          -> List(
+    "action-called"          -> List(Event.ActionCalled(node(1), Action("검색"))),
+    "dismissed"              -> List(Event.Dismissed(node(1))),
+    "dropped"                -> List(
       Event.Dropped(
         node(1),
         node(-1),
@@ -428,7 +444,7 @@ object FixtureSpec extends Properties {
         Set(ModifierKey.Alt),
       )
     ),
-    "files-dropped"    -> List(
+    "files-dropped"          -> List(
       Event.FilesDropped(
         node(1),
         pickedFiles,
@@ -444,7 +460,7 @@ object FixtureSpec extends Properties {
         Set.empty,
       ),
     ),
-    "paths-chosen"     -> List(
+    "paths-chosen"           -> List(
       Right(None),
       Right(Some(List(FilePath("/tmp/한글 파일.txt"), FilePath("/tmp/b")))),
       Left(FileDialogError.Unavailable),
@@ -452,7 +468,7 @@ object FixtureSpec extends Properties {
       Left(FileDialogError.Failed("no dialog")),
       Left(FileDialogError.NotAllowed),
     ).map(Event.PathsChosen(RequestId(1L), _)),
-    "files-chosen"     -> List(
+    "files-chosen"           -> List(
       Right(None),
       Right(Some(pickedFiles)),
       Left(FileDialogError.Unavailable),
@@ -460,14 +476,14 @@ object FixtureSpec extends Properties {
       Left(FileDialogError.Failed("no dialog")),
       Left(FileDialogError.NotAllowed),
     ).map(Event.FilesChosen(RequestId(1L), _)),
-    "canvas-resized"   -> List(Event.CanvasResized(node(1), Pixels(320.5f), Pixels(0f))),
-    "clipboard-read"   -> List(
+    "canvas-resized"         -> List(Event.CanvasResized(node(1), Pixels(320.5f), Pixels(0f))),
+    "clipboard-read"         -> List(
       Right(None),
       Right(Some("é\n한글")),
       Left(ClipboardError.Unavailable),
       Left(ClipboardError.Denied("not allowed")),
     ).map(Event.ClipboardRead(RequestId(1L), _)),
-    "several-messages" -> List(
+    "several-messages"       -> List(
       Event.WindowOpened(window(1)),
       click(ClickSource.Mouse, 3f, 4f, 1),
       Event.WindowClosed(window(1)),
@@ -540,6 +556,7 @@ object FixtureSpec extends Properties {
     "unknown-arc-size"            -> ProtocolError.UnknownCode(CodeKind.ArcSize, 2L, 48),
     "unknown-arc-direction"       -> ProtocolError.UnknownCode(CodeKind.ArcDirection, 2L, 49),
     "unknown-text-align"          -> ProtocolError.UnknownCode(CodeKind.TextAlign, 3L, 43),
+    "unknown-window-role"         -> ProtocolError.UnknownCode(CodeKind.WindowRole, 2L, 26),
     "unknown-path-kind"           -> ProtocolError.UnknownCode(CodeKind.PathKind, 2L, 26),
     "unknown-path-count"          -> ProtocolError.UnknownCode(CodeKind.PathCount, 2L, 27),
     "unknown-menu-item"           -> ProtocolError.UnknownCode(CodeKind.MenuItem, 4L, 30),

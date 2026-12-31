@@ -83,6 +83,8 @@ enum MenuCommand derives Eq, Show {
   case SelectAll
   case Minimize
   case Zoom
+
+  /** The same as the close button of the window: an extra window sends its `onClose` message. */
   case CloseWindow
 }
 

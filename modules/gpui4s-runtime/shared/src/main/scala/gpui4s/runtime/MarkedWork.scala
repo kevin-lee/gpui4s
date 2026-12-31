@@ -67,9 +67,10 @@ private[gpui4s] object MarkedWork {
             val id = WorkId(work.nextId)
             (work.copy(nextId = work.nextId + 1L, running = work.running + id), (action, id.some))
           case Cmd.Action.Effect(_, Cmd.OnClose.Ignore) | Cmd.Action.Attempt(_, _, Cmd.OnClose.Ignore) |
-               Cmd.Action.Focus(_) | Cmd.Action.ReadClipboard(_) | Cmd.Action.WriteClipboard(_) |
-               Cmd.Action.OpenFiles(_, _) | Cmd.Action.OpenFolders(_, _) | Cmd.Action.ChooseSavePath(_, _) |
-               Cmd.Action.ReadFile(_, _, _) | Cmd.Action.WriteFile(_, _, _, Cmd.OnClose.Ignore) |
+               Cmd.Action.Focus(_) | Cmd.Action.BringToFront(_) | Cmd.Action.ReadClipboard(_) |
+               Cmd.Action.WriteClipboard(_) | Cmd.Action.OpenFiles(_, _) | Cmd.Action.OpenFolders(_, _) |
+               Cmd.Action.ChooseSavePath(_, _) | Cmd.Action.ReadFile(_, _, _) |
+               Cmd.Action.WriteFile(_, _, _, Cmd.OnClose.Ignore) |
                // The dialog for the place is no work. `WriteFile` is.
                Cmd.Action.SaveFile(_, _, _, _) | Cmd.Action.Quit() | Cmd.Action.QuitNow() =>
             (work, (action, none))

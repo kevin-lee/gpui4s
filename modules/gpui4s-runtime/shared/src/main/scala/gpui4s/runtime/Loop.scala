@@ -39,6 +39,9 @@ private[gpui4s] enum Inbound[Msg] {
   case EffectDone(toMsg: () => Msg, function: AppFunction)
   case EffectFailed(cause: Throwable)
 
+  /** The platform allows no extra window. */
+  case WindowRefused(id: WindowId)
+
   /** An effect with `askBeforeClose` is done. It comes directly after the result of that effect. */
   case WorkDone(id: WorkId)
 }
@@ -51,6 +54,7 @@ final private[gpui4s] case class LoopState[Model, Msg](
   requests: Requests[Msg],
   keyBindings: List[KeyBinding],
   menus: List[Menu],
+  windows: Windows[Msg],
 )
 
 /** The Model-View-Update (MVU) loop as pure functions. [[Runtime]] does the side effects that they describe.
@@ -59,11 +63,15 @@ final private[gpui4s] case class LoopState[Model, Msg](
   */
 private[gpui4s] object Loop {
 
-  /** The first version has one window for each app. */
+  /** The window that the app has from its start to its end. */
   val MainWindow: WindowId = WindowId(1L)
 
   /** What an app gives for each model beside the view. */
-  final case class Extras[Model](keyBindings: Model => List[KeyBinding], menus: Model => List[Menu])
+  final case class Extras[Model, Msg](
+    keyBindings: Model => List[KeyBinding],
+    menus: Model => List[Menu],
+    windows: Model => List[AppWindow[Msg]],
+  )
 
   /** The result of a pass.
     *
@@ -90,16 +98,27 @@ private[gpui4s] object Loop {
   def start[F[*], Model, Msg](
     program: Program[F, Model, Msg],
     window: WindowOptions,
-    extras: Extras[Model],
+    extras: Extras[Model, Msg],
   ): Either[Throwable, Started[Model, Msg]] = {
     val (model, _) = program.init
     // The functions of the memos are a part of `view`, and `create` calls them.
     Either.catchNonFatal(RenderedTree.create(program.view(model))).map { rendering =>
       val bound = bind(List.empty, List.empty, extras, model)
+      val shown = showWindows(rendering.tree, Windows.empty, extras, model)
+      val open  = Command.OpenWindow(MainWindow, WindowRole.Main, window, rendering.tree.root)
       Started(
-        LoopState(Phase.Starting, model, rendering.tree, MarkedWork.empty, Requests.empty, bound.bindings, bound.menus),
-        rendering.commands ::: Command.OpenWindow(MainWindow, window, rendering.tree.root) :: bound.commands,
-        rendering.errors ::: bound.errors,
+        LoopState(
+          Phase.Starting,
+          model,
+          shown.tree,
+          MarkedWork.empty,
+          Requests.empty,
+          bound.bindings,
+          bound.menus,
+          shown.windows,
+        ),
+        rendering.commands ::: open :: shown.commands ::: bound.commands,
+        rendering.errors ::: shown.errors ::: bound.errors,
       )
     }
   }
@@ -111,11 +130,48 @@ private[gpui4s] object Loop {
     errors: List[RuntimeError],
   )
 
+  final private case class ShownWindows[Msg](
+    tree: RenderedTree[Msg],
+    windows: Windows[Msg],
+    commands: List[Command],
+    errors: List[RuntimeError],
+  )
+
+  /** Opens, changes and closes the extra windows for the model. When a function of the app throws, all of them stay as
+    * they are.
+    */
+  private def showWindows[Model, Msg](
+    tree: RenderedTree[Msg],
+    windows: Windows[Msg],
+    extras: Extras[Model, Msg],
+    model: Model,
+  ): ShownWindows[Msg] =
+    Either.catchNonFatal {
+      val wanted = extras.windows(model)
+      if (wanted.isEmpty && windows.isEmpty) {
+        // Most apps have 1 window.
+        ShownWindows(tree, windows, List.empty, List.empty)
+      } else {
+        val plan      = windows.plan(wanted)
+        val rendering = RenderedTree.showWindows(tree, plan.views)
+        ShownWindows(
+          rendering.tree,
+          plan.windows,
+          rendering.commands ::: plan.titles,
+          plan.errors ::: rendering.errors,
+        )
+      }
+    } match {
+      case Right(shown) => shown
+      case Left(cause) =>
+        ShownWindows(tree, windows, List.empty, List(RuntimeError.AppFailed(AppFunction.Windows, cause)))
+    }
+
   /** The key bindings and the menus for the model. When a function of the app throws, the earlier ones stay. */
-  private def bind[Model](
+  private def bind[Model, Msg](
     oldBindings: List[KeyBinding],
     oldMenus: List[Menu],
-    extras: Extras[Model],
+    extras: Extras[Model, Msg],
     model: Model,
   ): Bound = {
     val bindings = Either.catchNonFatal(extras.keyBindings(model))
@@ -140,14 +196,14 @@ private[gpui4s] object Loop {
     case item @ (MenuItem.Separator | MenuItem.Call(_, _, _) | MenuItem.Standard(_, _)) => List(item)
   })
 
-  /** Handles everything that waits: `update` runs for each message, and then `view`, `keyBindings` and `menus` run one
-    * time.
+  /** Handles everything that waits: `update` runs for each message, and then `view`, `keyBindings`, `menus` and
+    * `windows` run one time.
     *
     * All events of a pass use the handlers of the tree that the user saw.
     */
   def pass[F[*], Model, Msg](
     program: Program[F, Model, Msg],
-    extras: Extras[Model],
+    extras: Extras[Model, Msg],
     state: LoopState[Model, Msg],
     inbound: List[Inbound[Msg]],
   ): Step[F, Model, Msg] = {
@@ -161,6 +217,7 @@ private[gpui4s] object Loop {
       Map.empty,
       state.tree.fields,
       state.requests,
+      state.windows,
     )
     val progress = inbound.flatMap(signals).foldLeft(start)(handle(program, state.tree))
     // The window shows what a person typed, also when `view` fails.
@@ -171,17 +228,30 @@ private[gpui4s] object Loop {
       tree = tree,
       work = progress.work,
       requests = progress.requests,
+      windows = progress.windows,
     )
     (progress.phase, progress.rendered) match {
-      case (Phase.Ended(_), _) | (_, Rendered.Same) =>
+      case (Phase.Ended(_), _) =>
+        // The extra windows are open when the main one goes away.
+        val closesOthers = state.phase match {
+          case Phase.Starting | Phase.Running => !progress.windows.isEmpty
+          case Phase.Ended(_) => false
+        }
+        Step(next, if (closesOthers) List(Command.Quit) else List.empty, progress.cmd, progress.errors.toList)
+      case (Phase.Starting | Phase.Running, Rendered.Same) =>
         Step(next, List.empty, progress.cmd, progress.errors.toList)
       case (Phase.Starting | Phase.Running, Rendered.Old) =>
         val bound = bind(state.keyBindings, state.menus, extras, progress.model)
         val ready = next.copy(keyBindings = bound.bindings, menus = bound.menus)
         Either.catchNonFatal(RenderedTree.update(tree, program.view(progress.model))) match {
           case Right(rendering) =>
-            val errors = progress.errors.toList ::: rendering.errors ::: bound.errors
-            Step(ready.copy(tree = rendering.tree), rendering.commands ::: bound.commands, progress.cmd, errors)
+            val shown = showWindows(rendering.tree, progress.windows, extras, progress.model)
+            Step(
+              ready.copy(tree = shown.tree, windows = shown.windows),
+              rendering.commands ::: shown.commands ::: bound.commands,
+              progress.cmd,
+              progress.errors.toList ::: rendering.errors ::: shown.errors ::: bound.errors,
+            )
           case Left(cause) =>
             val error = RuntimeError.AppFailed(AppFunction.View, cause)
             Step(ready, bound.commands, progress.cmd, progress.errors.append(error).toList ::: bound.errors)
@@ -290,6 +360,7 @@ private[gpui4s] object Loop {
     handlers: Map[NodeId, Handlers[Msg]],
     fields: Fields,
     requests: Requests[Msg],
+    windows: Windows[Msg],
   )
 
   private enum Signal[Msg] {
@@ -297,6 +368,7 @@ private[gpui4s] object Loop {
     case OfEffect(toMsg: () => Msg, function: AppFunction)
     case OfEffectFailure(cause: Throwable)
     case OfWorkDone(id: WorkId)
+    case OfRefusedWindow(id: WindowId)
     case OfError(error: RuntimeError)
   }
 
@@ -309,6 +381,7 @@ private[gpui4s] object Loop {
     case Inbound.EffectDone(toMsg, function) => List(Signal.OfEffect(toMsg, function))
     case Inbound.EffectFailed(cause) => List(Signal.OfEffectFailure(cause))
     case Inbound.WorkDone(id) => List(Signal.OfWorkDone(id))
+    case Inbound.WindowRefused(id) => List(Signal.OfRefusedWindow(id))
   }
 
   private def handle[F[*], Model, Msg](program: Program[F, Model, Msg], tree: RenderedTree[Msg])(
@@ -317,7 +390,12 @@ private[gpui4s] object Loop {
   ): Progress[F, Model, Msg] = (progress.phase, signal) match {
     case (_, Signal.OfError(error)) => fail(progress, error)
     case (_, Signal.OfWorkDone(id)) => progress.copy(work = progress.work.done(id))
-    case (Phase.Ended(_), Signal.OfEvent(_) | Signal.OfEffect(_, _) | Signal.OfEffectFailure(_)) => progress
+    case (
+           Phase.Ended(_),
+           Signal.OfEvent(_) | Signal.OfEffect(_, _) | Signal.OfEffectFailure(_) | Signal.OfRefusedWindow(_)
+         ) =>
+      progress
+    case (Phase.Starting | Phase.Running, Signal.OfRefusedWindow(id)) => windowGone(program, progress, id)
     case (Phase.Starting | Phase.Running, Signal.OfEvent(event)) => handleEvent(program, tree, progress, event)
     case (Phase.Starting | Phase.Running, Signal.OfEffect(toMsg, function)) =>
       callApp(program, progress, function)(toMsg())
@@ -409,11 +487,50 @@ private[gpui4s] object Loop {
     case Event.ImageFailed(id, message) =>
       // An image that went away in the meantime needs no report.
       tree.images.sourceOf(id).fold(progress)(source => fail(progress, RuntimeError.ImageFailed(source, message)))
-    case Event.WindowOpened(id) => fail(progress, RuntimeError.UnknownWindow(id))
-    case Event.WindowClosed(id) => fail(progress, RuntimeError.UnknownWindow(id))
+    case Event.WindowOpened(id) => ifKnown(progress, id)(progress)
+    case Event.WindowClosed(id) => ifKnown(progress, id)(windowGone(program, progress, id))
+    case Event.WindowCloseRequested(id) =>
+      ifKnown(progress, id)(
+        shownWindow(progress, id).fold(progress)(window => update(program, progress, window.onClose))
+      )
+    case Event.WindowNotOpened(id, message) =>
+      ifKnown(progress, id) {
+        val failed = shownWindow(progress, id).fold(progress) { window =>
+          fail(progress, RuntimeError.WindowNotOpened(window.key, message))
+        }
+        windowGone(program, failed, id)
+      }
     case Event.StartFailed(failure) =>
       fail(progress.copy(phase = Phase.Ended(EndReason.StartFailed(failure))), RuntimeError.StartFailed(failure))
   }
+
+  /** An event for a window that the runtime closed in the meantime changes nothing. */
+  private def ifKnown[F[*], Model, Msg](progress: Progress[F, Model, Msg], id: WindowId)(
+    known: => Progress[F, Model, Msg]
+  ): Progress[F, Model, Msg] =
+    if (progress.windows.isKnown(id)) known else fail(progress, RuntimeError.UnknownWindow(id))
+
+  private def shownWindow[F[*], Model, Msg](
+    progress: Progress[F, Model, Msg],
+    id: WindowId,
+  ): Option[Windows.Entry[Msg]] =
+    progress.windows.ofId(id).filter(_.status === Windows.Status.Shown)
+
+  /** An extra window went away, and the app did not ask for it. The app gets the message, so its model can drop the window
+    * too. `view` runs also when `update` throws, because the nodes of the window must go away.
+    */
+  private def windowGone[F[*], Model, Msg](
+    program: Program[F, Model, Msg],
+    progress: Progress[F, Model, Msg],
+    id: WindowId,
+  ): Progress[F, Model, Msg] =
+    shownWindow(progress, id).fold(progress) { window =>
+      update(
+        program,
+        progress.copy(windows = progress.windows.gone(id), rendered = Rendered.Old),
+        window.onClose,
+      )
+    }
 
   /** With a place, `Cmd.saveFile` continues and writes the content. */
   private def placeChosen[F[*], Model, Msg](

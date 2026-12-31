@@ -3,7 +3,7 @@
 
 use super::codec::{Batch, COMMAND_MAGIC, EVENT_MAGIC, decode, encode};
 use super::command::{
-    Command, Focusability, KeyBinding, Shortcut, code as command_code, focusability,
+    Command, Focusability, KeyBinding, Shortcut, WindowSize, code as command_code, focusability,
 };
 use super::dialog::{MIN_FILE_BYTES, read_files_result, read_paths_result};
 use super::error::{CodeKind, ProtocolError};
@@ -20,6 +20,13 @@ use super::number::{
 use super::reader::{Read, Reader, Result};
 use super::style::{AbsoluteLength, Color, DefiniteLength, Length};
 use super::writer::{Write, Writer};
+
+impl Write for WindowSize {
+    fn write(&self, writer: &mut Writer) {
+        self.width.write(writer);
+        self.height.write(writer);
+    }
+}
 
 pub fn encode_commands(commands: &[Command]) -> Vec<u8> {
     encode(COMMAND_MAGIC, commands, write_command)
@@ -268,13 +275,16 @@ fn write_command(command: &Command, writer: &mut Writer) {
         }
         Command::OpenWindow {
             id,
+            role,
             options,
             root_node,
         } => writer.message(command_code::OPEN_WINDOW, |payload| {
             id.write(payload);
+            role.write(payload);
             payload.string(&options.title);
             options.width.write(payload);
             options.height.write(payload);
+            options.minimum.write(payload);
             root_node.write(payload);
         }),
         Command::CloseWindow { id } => {
@@ -284,6 +294,11 @@ fn write_command(command: &Command, writer: &mut Writer) {
             writer.message(command_code::SET_WINDOW_TITLE, |payload| {
                 id.write(payload);
                 payload.string(title);
+            });
+        }
+        Command::BringWindowToFront { id } => {
+            writer.message(command_code::BRING_WINDOW_TO_FRONT, |payload| {
+                id.write(payload);
             });
         }
         Command::Quit => writer.message(command_code::QUIT, |_payload| ()),
@@ -541,6 +556,13 @@ fn read_event(code: u16, reader: &mut Reader<'_>) -> Result<Option<Event>> {
         },
         event_code::WINDOW_CLOSED => Event::WindowClosed {
             id: WindowId::read(reader)?,
+        },
+        event_code::WINDOW_CLOSE_REQUESTED => Event::WindowCloseRequested {
+            id: WindowId::read(reader)?,
+        },
+        event_code::WINDOW_NOT_OPENED => Event::WindowNotOpened {
+            id: WindowId::read(reader)?,
+            message: reader.string()?,
         },
         event_code::START_FAILED => Event::StartFailed {
             failure: read_start_failure(reader)?,

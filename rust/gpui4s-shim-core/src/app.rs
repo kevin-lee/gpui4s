@@ -24,6 +24,10 @@
 //! answer the close button at once, with no call to Scala. The question is a dialog of the platform
 //! that does not block, so the app continues behind it. GPUI cannot close the dialog from code, so it
 //! stays open until a person answers, also when the work ends before that.
+//!
+//! An app can have more windows. The main one is the app: its close button ends the app, and the question before
+//! a close is always in it. The close button of an extra window only asks Scala. The focus, the popups and the
+//! waiting events belong to one window. A menu item is for the window that was active last.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -34,9 +38,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context,
-    EntityId, ExternalPaths, FileDropEvent, IntoElement, Keystroke, KeystrokeEvent, Modifiers,
-    PlatformInput, Point, PromptButton, PromptLevel, Render, Size, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
+    DisplayId, EntityId, ExternalPaths, FileDropEvent, IntoElement, Keystroke, KeystrokeEvent,
+    Modifiers, PlatformInput, Point, PromptButton, PromptLevel, Render, Size, TitlebarOptions,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use crate::OnAppEnd;
@@ -53,12 +57,16 @@ use crate::images;
 use crate::layers::MAX_LAYERS;
 use crate::list::needed_rows;
 use crate::menus;
+use crate::placement::beside;
+#[cfg(any(test, feature = "drawn-texts"))]
+use std::collections::BTreeMap;
+
 #[cfg(any(test, feature = "drawn-texts"))]
 use crate::protocol::Paint;
 use crate::protocol::{
     ClipboardResult, Event, EventKind, FilesResult, ImageId, Layer, MenuCommand, NodeId,
     PathsResult, PickedFile, Placement, RequestId, RowCount, RowIndex, StartFailure, WindowId,
-    encode_events,
+    WindowRole, encode_events,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::text_field::FieldInput;
@@ -95,6 +103,7 @@ const QUIT_NOW: usize = 1;
 
 struct OpenWindow {
     id: WindowId,
+    role: WindowRole,
     handle: AnyWindowHandle,
     view: EntityId,
 }
@@ -102,8 +111,8 @@ struct OpenWindow {
 #[derive(Default)]
 struct State {
     tree: RetainedTree,
-    /// A batch changed the tree, and the windows do not show it yet.
-    redraw: bool,
+    /// A batch changed the tree, and these windows do not show it yet.
+    redraw: Redraw,
     /// The number of batches that changed what a window shows.
     revision: u64,
     /// The window commands that wait for a GPUI context.
@@ -112,6 +121,12 @@ struct State {
     /// The mouse moves and the scroll events that wait for the next frame, and the changes of the
     /// focus that wait until GPUI finished its draw.
     waiting: Vec<Event>,
+    /// The nodes that get the focus when GPUI opened their window.
+    focus_after_opening: HashMap<WindowId, NodeId>,
+    /// The windows whose next frame sends the waiting events.
+    awaited_frames: HashSet<gpui::WindowId>,
+    /// The window that a person used last. It stays when another app becomes active.
+    active_window: Option<WindowId>,
     /// The number of windows that GPUI opens now.
     opening: usize,
     ended: bool,
@@ -139,13 +154,41 @@ struct State {
     /// The size of each canvas, as Scala knows it.
     canvas_sizes: HashMap<NodeId, Size<gpui::Pixels>>,
     #[cfg(any(test, feature = "drawn-texts"))]
-    drawn_texts: Vec<String>,
+    drawn_texts: BTreeMap<WindowId, Vec<String>>,
     #[cfg(any(test, feature = "drawn-texts"))]
-    drawn_focus: Option<NodeId>,
+    drawn_focus: BTreeMap<WindowId, NodeId>,
+    /// The number of frames of each window.
+    #[cfg(any(test, feature = "test-support"))]
+    frames_drawn: BTreeMap<WindowId, usize>,
     #[cfg(any(test, feature = "drawn-texts"))]
     drawn_images: HashSet<ImageId>,
     #[cfg(any(test, feature = "test-support"))]
     wake_count: u32,
+}
+
+/// The windows that must draw again.
+#[derive(Debug, Default)]
+struct Redraw {
+    all: bool,
+    windows: HashSet<WindowId>,
+}
+
+impl Redraw {
+    fn is_empty(&self) -> bool {
+        !self.all && self.windows.is_empty()
+    }
+
+    fn has(&self, window: WindowId) -> bool {
+        self.all || self.windows.contains(&window)
+    }
+
+    /// `None` is all windows.
+    fn add(&mut self, windows: Option<HashSet<WindowId>>) {
+        match windows {
+            Some(windows) => self.windows.extend(windows),
+            None => self.all = true,
+        }
+    }
 }
 
 /// What a person does with files from another app over the window of a browser.
@@ -244,7 +287,9 @@ impl Shim {
     pub fn apply(&self, batch: &[u8]) -> Result<(), BatchError> {
         let mut state = self.state.borrow_mut();
         let changes = state.tree.apply_batch(batch)?;
-        state.redraw |= changes.redraw && !state.answering;
+        if changes.redraw && !state.answering {
+            state.redraw.add(changes.redraw_windows);
+        }
         state.revision += u64::from(changes.redraw);
         state.tasks.extend(changes.tasks);
         let mut fields = self.fields.borrow_mut();
@@ -271,7 +316,7 @@ impl Shim {
     pub fn show_soon(self: &Rc<Self>) {
         let gpui = {
             let state = self.state.borrow();
-            let changed = state.redraw || !state.tasks.is_empty();
+            let changed = !state.redraw.is_empty() || !state.tasks.is_empty();
             state.gpui.clone().filter(|_| changed)
         };
         if let Some(gpui) = gpui {
@@ -405,15 +450,19 @@ impl Shim {
     /// Keeps an event until the next frame. When the window closes before that, `WindowClosed` sends
     /// it.
     fn send_with_next_frame(self: &Rc<Self>, event: Event, window: &Window) {
+        let id = window.window_handle().window_id();
         let is_first = {
-            let waiting = &mut self.state.borrow_mut().waiting;
-            waiting.push(event);
-            // When a change of the focus waits, a deferred function sends both.
-            waiting.len() == 1
+            let mut state = self.state.borrow_mut();
+            state.waiting.push(event);
+            state.awaited_frames.insert(id)
         };
+        // Another window can have no frames, for example because it is minimized. So each one has its own function.
         if is_first {
             let shim = self.clone();
-            window.on_next_frame(move |_window, cx| shim.send_waiting(cx));
+            window.on_next_frame(move |_window, cx| {
+                shim.state.borrow_mut().awaited_frames.remove(&id);
+                shim.send_waiting(cx);
+            });
         }
     }
 
@@ -441,11 +490,11 @@ impl Shim {
     fn after_callback(self: &Rc<Self>, cx: &mut App) {
         let (views, tasks) = {
             let mut state = self.state.borrow_mut();
-            let views: Vec<EntityId> = if std::mem::take(&mut state.redraw) {
-                state.windows.iter().map(|window| window.view).collect()
-            } else {
-                Vec::new()
-            };
+            let redraw = std::mem::take(&mut state.redraw);
+            let views: Vec<EntityId> = (state.windows.iter())
+                .filter(|window| redraw.has(window.id))
+                .map(|window| window.view)
+                .collect();
             (views, std::mem::take(&mut state.tasks))
         };
         for view in views {
@@ -477,11 +526,22 @@ impl Shim {
     fn run_task(self: &Rc<Self>, task: WindowTask, cx: &mut App) {
         match task {
             WindowTask::Open { id } => self.open(id, cx),
-            WindowTask::Close { id } => close(self.handles(|window| window.id == id), cx),
+            WindowTask::Close { id } => {
+                close(self.handles(|window| window.id == id), cx);
+                self.state.borrow_mut().focus_after_opening.remove(&id);
+                // No other window draws for this change.
+                self.forget_gone_nodes();
+            }
             WindowTask::SetTitle { id, title } => {
                 set_title(self.handles(|window| window.id == id), &title, cx);
             }
             WindowTask::Focus { id } => self.focus(id, cx),
+            WindowTask::BringToFront { id } => {
+                // A window that GPUI still opens comes to the front by itself.
+                for handle in self.handles(|window| window.id == id) {
+                    let _ = handle.update(cx, |_view, window, _cx| window.activate_window());
+                }
+            }
             WindowTask::Quit => close(self.handles(|_| true), cx),
             WindowTask::ReleaseImage { id, source } => {
                 self.state.borrow_mut().failed_images.remove(&id);
@@ -518,12 +578,17 @@ impl Shim {
             WindowTask::ChooseSavePath { request, options } => {
                 dialogs::choose_save_path(self, request, options, cx);
             }
-            WindowTask::Ask => {
-                if let Some(window) = self.handles(|_| true).first() {
-                    let _ = window.update(cx, |_view, window, cx| self.ask(window, cx));
-                }
-            }
+            WindowTask::Ask => self.ask_in_main_window(cx),
         }
+    }
+
+    /// Forgets what the shim keeps for nodes that Scala removed.
+    fn forget_gone_nodes(&self) {
+        let state = &mut *self.state.borrow_mut();
+        let tree = &state.tree;
+        (self.fields.borrow_mut()).retain(|id, _| tree.is_text_field(*id));
+        (state.kept_rows).retain(|id, _| tree.node(*id).is_some());
+        (state.canvas_sizes).retain(|id, _| tree.node(*id).is_some());
     }
 
     /// A browser can ask the person first, so the answer can take a long time.
@@ -569,18 +634,49 @@ impl Shim {
         menus::show(&state.tree, &state.available_actions, cx);
     }
 
-    /// The window that a menu item is for: the active one, or the first one when none is active.
-    fn menu_window(&self, cx: &App) -> Option<WindowHandle<RootView>> {
-        let active = cx.active_window();
-        let handles = self.handles(|_| true);
-        (handles.iter())
-            .find(|handle| Some(**handle) == active)
-            .or(handles.first())
-            .and_then(|handle| handle.downcast::<RootView>())
+    /// The window that a menu item is for: the one that was active last, or the main one.
+    fn menu_window(&self) -> Option<WindowId> {
+        let state = self.state.borrow();
+        let main = || (state.windows.iter()).find(|window| window.role == WindowRole::Main);
+        (state.windows.iter())
+            .find(|window| Some(window.id) == state.active_window)
+            .or_else(main)
+            .or(state.windows.first())
+            .map(|window| window.id)
+    }
+
+    fn menu_handle(&self) -> Option<WindowHandle<RootView>> {
+        let id = self.menu_window()?;
+        let handle = self.handles(|window| window.id == id).into_iter().next()?;
+        handle.downcast::<RootView>()
+    }
+
+    /// The window that ends the app.
+    fn main_handle(&self) -> Option<AnyWindowHandle> {
+        (self
+            .handles(|window| window.role == WindowRole::Main)
+            .into_iter())
+        .next()
+    }
+
+    /// Another window can be the one for the menus now.
+    fn check_menus_soon(self: &Rc<Self>, cx: &mut App) {
+        if !self.state.borrow().menu_actions.is_empty() {
+            let shim = self.clone();
+            cx.defer(move |cx| shim.run_task(WindowTask::CheckMenus, cx));
+        }
+    }
+
+    /// `true` means that the window has the keyboard now.
+    fn activation_changed(self: &Rc<Self>, id: WindowId, is_active: bool, cx: &mut App) {
+        if is_active {
+            self.state.borrow_mut().active_window = Some(id);
+            self.check_menus_soon(cx);
+        }
     }
 
     fn find_available_actions(&self, cx: &mut App) -> BTreeSet<String> {
-        let found = self.menu_window(cx).and_then(|handle| {
+        let found = self.menu_handle().and_then(|handle| {
             (handle.update(cx, |view, window, _cx| self.available_in(view, window))).ok()
         });
         found.unwrap_or_default()
@@ -607,9 +703,10 @@ impl Shim {
     }
 
     /// Makes the menus again when an item becomes gray or stops to be gray. The window calls it for each
-    /// frame, because the focus changes what an element handles.
+    /// frame, because the focus changes what an element handles. The frame of another window changes nothing, or
+    /// the 2 windows would make each other draw without an end.
     fn check_menus(self: &Rc<Self>, view: &RootView, window: &Window, cx: &mut App) {
-        if self.state.borrow().menu_actions.is_empty() {
+        if self.state.borrow().menu_actions.is_empty() || self.menu_window() != Some(view.window) {
             return;
         }
         let available = self.available_in(view, window);
@@ -622,7 +719,7 @@ impl Shim {
 
     /// A menu item called an action. The element that handles it is the same one as for a key binding.
     pub(crate) fn call_from_menu(self: &Rc<Self>, action: &str, cx: &mut App) {
-        let Some(handle) = self.menu_window(cx).filter(|_| !self.state.borrow().asking) else {
+        let Some(handle) = self.menu_handle().filter(|_| !self.state.borrow().asking) else {
             return;
         };
         let node = handle.update(cx, |view, window, cx| {
@@ -652,16 +749,15 @@ impl Shim {
             MenuCommand::Quit if !self.has_question() => {
                 return close(self.handles(|_| true), cx);
             }
+            MenuCommand::Quit => return self.ask_in_main_window(cx),
             _ => {}
         }
-        let Some(handle) = self.menu_window(cx) else {
+        let Some(handle) = self.menu_handle() else {
             return;
         };
         // The window can be gone.
         let _ = AnyWindowHandle::from(handle).update(cx, |_view, window, cx| {
-            if command == MenuCommand::Quit {
-                self.ask(window, cx);
-            } else if let Some(command) = menus::field_command(command) {
+            if let Some(command) = menus::field_command(command) {
                 let focused = self.focused_field(window, cx);
                 // Another window has the keyboard while a file dialog is active.
                 if let Some(field) = focused.filter(|_| window.is_window_active()) {
@@ -699,6 +795,11 @@ impl Shim {
 
     fn focus(self: &Rc<Self>, node: NodeId, cx: &mut App) {
         let window = self.state.borrow().tree.window_of(node);
+        if let Some(id) = window.filter(|&id| self.handles(|open| open.id == id).is_empty()) {
+            // An app can open a window and give it the focus in one batch.
+            self.state.borrow_mut().focus_after_opening.insert(id, node);
+            return;
+        }
         self.update_views(
             |open| Some(open.id) == window,
             cx,
@@ -902,11 +1003,38 @@ impl Shim {
 
     /// The answer to the close button.
     pub(crate) fn should_close(self: &Rc<Self>, window: &mut Window, cx: &mut App) -> bool {
+        let extra = {
+            let state = self.state.borrow();
+            let handle = window.window_handle();
+            (state.windows.iter())
+                .find(|open| open.handle == handle && open.role == WindowRole::Extra)
+                .map(|open| open.id)
+        };
+        if let Some(id) = extra {
+            // Scala closed it already when the tree does not have it.
+            let closes = self.state.borrow().tree.window(id).is_none();
+            if !closes {
+                let shim = self.clone();
+                // Scala can close the window at once, and the platform still waits for this answer.
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| shim.send(Event::WindowCloseRequested { id }, cx));
+                })
+                .detach();
+            }
+            return closes;
+        }
         let closes = !self.has_question();
         if !closes {
             self.ask(window, cx);
         }
         closes
+    }
+
+    /// The question is about the end of the app. An extra window can close at each time, and the question with it.
+    fn ask_in_main_window(self: &Rc<Self>, cx: &mut App) {
+        if let Some(window) = self.main_handle() {
+            let _ = window.update(cx, |_view, window, cx| self.ask(window, cx));
+        }
     }
 
     /// Shows the question. It does nothing while the question is open, or when no question is set.
@@ -947,7 +1075,7 @@ impl Shim {
             let mut state = self.state.borrow_mut();
             state.asking = false;
             // The layer behind a question that GPUI drew must go away.
-            state.redraw = true;
+            state.redraw.all = true;
         }
         // GPUI gave the focus back that the node before the question had.
         self.update_views(|_| true, cx, RootView::focus_after_question);
@@ -971,7 +1099,7 @@ impl Shim {
     /// front end calls it outside a GPUI context.
     pub fn should_terminate(self: &Rc<Self>) -> Terminate {
         let gpui = self.state.borrow().gpui.clone();
-        let window = self.handles(|_| true).first().copied();
+        let window = self.main_handle();
         match (gpui, window) {
             (Some(mut gpui), Some(window)) if self.has_question() => {
                 let _ = window.update(&mut gpui, |_view, window, cx| self.ask(window, cx));
@@ -1005,8 +1133,12 @@ impl Shim {
             px(node.options.width.value()),
             px(node.options.height.value()),
         );
+        let (bounds, display_id) = self.place_of(node.role, content, cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, content, cx))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
+            window_min_size: (node.options.minimum)
+                .map(|minimum| size(px(minimum.width.value()), px(minimum.height.value()))),
             titlebar: Some(TitlebarOptions {
                 title: Some(node.options.title.into()),
                 ..Default::default()
@@ -1022,19 +1154,25 @@ impl Shim {
                     move |window, cx| shim.should_close(window, cx)
                 });
                 let start = cx.background_executor().now();
-                cx.new(|_cx| RootView {
-                    shim,
-                    window: id,
-                    too_deep: false,
-                    too_many_layers: false,
-                    has_deep_rows: false,
-                    handles: Handles::default(),
-                    drawn_revision: 0,
-                    focus_after_question: None,
-                    open_layers: Vec::new(),
-                    checks_layers: false,
-                    dragged: None,
-                    clock: Box::new(move |cx| cx.background_executor().now() - start),
+                cx.new(|cx: &mut Context<RootView>| {
+                    cx.observe_window_activation(window, |view, window, cx| {
+                        (view.shim).activation_changed(view.window, window.is_window_active(), cx);
+                    })
+                    .detach();
+                    RootView {
+                        shim,
+                        window: id,
+                        too_deep: false,
+                        too_many_layers: false,
+                        has_deep_rows: false,
+                        handles: Handles::default(),
+                        drawn_revision: 0,
+                        focus_after_question: None,
+                        open_layers: Vec::new(),
+                        checks_layers: false,
+                        dragged: None,
+                        clock: Box::new(move |cx| cx.background_executor().now() - start),
+                    }
                 })
             }
         });
@@ -1052,43 +1190,91 @@ impl Shim {
         .detach();
     }
 
+    /// Where a new window opens, and on which screen. The main one is in the center, and an extra one is beside the
+    /// window that was active last.
+    fn place_of(
+        &self,
+        role: WindowRole,
+        content: Size<gpui::Pixels>,
+        cx: &mut App,
+    ) -> (Bounds<gpui::Pixels>, Option<DisplayId>) {
+        let center = Bounds::centered(None, content, cx);
+        if role == WindowRole::Main {
+            return (center, None);
+        }
+        let opening = self.state.borrow().opening;
+        let base = self.menu_handle().and_then(|handle| {
+            let found = handle.update(cx, |_view, window, cx| {
+                (window.bounds(), window.display(cx))
+            });
+            let (bounds, display) = found.ok()?;
+            Some((bounds.origin, opening + 1, display?))
+        });
+        // The main window opens at the same time, in the center.
+        let base = base.or_else(|| Some((center.origin, opening, cx.primary_display()?)));
+        match base {
+            Some((origin, steps, display)) => (
+                beside(origin, steps, content, display.visible_bounds()),
+                Some(display.id()),
+            ),
+            None => (center, None),
+        }
+    }
+
     fn window_opened(self: &Rc<Self>, id: WindowId, handle: WindowHandle<RootView>, cx: &mut App) {
-        let title = {
+        let opened = {
             let state = self.state.borrow();
             state
                 .tree
                 .window(id)
                 .filter(|_| !state.tree.has_quit())
-                .map(|window| window.options.title.clone())
+                .map(|window| (window.role, window.options.title.clone()))
         };
         let view = handle.update(cx, |_view, window, cx| {
-            match &title {
-                Some(title) => window.set_window_title(title),
+            match &opened {
+                Some((_, title)) => window.set_window_title(title),
                 // Scala closed the window or quit while GPUI opened it. Scala does not know that
                 // it opened, so it gets no event.
                 None => window.remove_window(),
             }
             cx.entity_id()
         });
-        if let (Ok(view), Some(_)) = (view, title) {
+        if let (Ok(view), Some((role, _))) = (view, opened) {
             {
                 let mut state = self.state.borrow_mut();
                 state.windows.push(OpenWindow {
                     id,
+                    role,
                     handle: handle.into(),
                     view,
                 });
                 // A batch can have changed the tree after GPUI drew the window.
-                state.redraw = true;
+                state.redraw.windows.insert(id);
             }
-            // macOS does not bring an app to the front that has no window.
-            cx.activate(true);
+            // macOS does not bring an app to the front that has no window. An extra window must not take the
+            // keyboard away from another app.
+            if role == WindowRole::Main {
+                cx.activate(true);
+            }
+            let focused = self.state.borrow_mut().focus_after_opening.remove(&id);
+            if let Some(node) = focused {
+                self.focus(node, cx);
+            }
             self.send(Event::WindowOpened { id }, cx);
         }
     }
 
     fn window_failed(self: &Rc<Self>, id: WindowId, message: String, cx: &mut App) {
-        self.start_failed(StartFailure::WindowNotOpened { id, message }, cx);
+        let role = self.state.borrow().tree.window(id).map(|node| node.role);
+        match role {
+            Some(WindowRole::Main) => {
+                self.start_failed(StartFailure::WindowNotOpened { id, message }, cx);
+            }
+            Some(WindowRole::Extra) => self.send(Event::WindowNotOpened { id, message }, cx),
+            // Scala closed it in the meantime.
+            None => {}
+        }
+        self.end_later(cx);
     }
 
     fn window_closed(self: &Rc<Self>, id: gpui::WindowId, cx: &mut App) {
@@ -1098,8 +1284,10 @@ impl Shim {
                 .windows
                 .iter()
                 .position(|window| window.handle.window_id() == id);
+            state.awaited_frames.remove(&id);
             at.map(|at| state.windows.remove(at).id)
         };
+        self.check_menus_soon(cx);
         if let Some(id) = closed {
             self.send(Event::WindowClosed { id }, cx);
         }
@@ -1143,16 +1331,57 @@ impl Shim {
         }
     }
 
-    /// The texts of the last frame. So a test sees that the window was drawn again.
+    /// The texts of the last frame of the first window. So a test sees that the window was drawn again.
     #[cfg(any(test, feature = "drawn-texts"))]
     pub fn drawn_texts(&self) -> Vec<String> {
-        self.state.borrow().drawn_texts.clone()
+        let state = self.state.borrow();
+        let first = state.drawn_texts.first_key_value();
+        first.map_or(Vec::new(), |(_, texts)| texts.clone())
     }
 
-    /// The node that had the focus in the last frame.
+    /// The node that had the focus in the last frame of the first window.
     #[cfg(any(test, feature = "drawn-texts"))]
     pub fn drawn_focus(&self) -> Option<NodeId> {
-        self.state.borrow().drawn_focus
+        let state = self.state.borrow();
+        let (first, _) = state.drawn_texts.first_key_value()?;
+        state.drawn_focus.get(first).copied()
+    }
+
+    /// The same for each window.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn drawn_texts_of(&self, window: WindowId) -> Vec<String> {
+        let state = self.state.borrow();
+        state.drawn_texts.get(&window).cloned().unwrap_or_default()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn drawn_focus_of(&self, window: WindowId) -> Option<NodeId> {
+        self.state.borrow().drawn_focus.get(&window).copied()
+    }
+
+    /// The number of frames of a window.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn frames_of(&self, window: WindowId) -> usize {
+        let state = self.state.borrow();
+        state.frames_drawn.get(&window).copied().unwrap_or_default()
+    }
+
+    /// The window that was active last.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn active_window(&self) -> Option<WindowId> {
+        self.state.borrow().active_window
+    }
+
+    /// The window of GPUI.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn window_handle(&self, id: WindowId) -> Option<AnyWindowHandle> {
+        self.handles(|window| window.id == id).into_iter().next()
+    }
+
+    #[cfg(any(test, feature = "drawn-texts"))]
+    fn add_drawn_texts(&self, window: WindowId, texts: impl IntoIterator<Item = String>) {
+        let mut state = self.state.borrow_mut();
+        state.drawn_texts.entry(window).or_default().extend(texts);
     }
 
     /// The images of the last frame that are ready, in the order of their IDs.
@@ -1252,7 +1481,14 @@ impl FieldState {
 /// A handle is not valid any more when the window closed before. Then there is nothing to do.
 fn close(handles: Vec<AnyWindowHandle>, cx: &mut App) {
     for handle in handles {
-        let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
+        let _ = handle.update(cx, |view, window, cx| {
+            let view = view.downcast::<RootView>().ok();
+            // GPUI keeps the drag of a window that is gone, and then the next click in another window is lost.
+            if view.is_some_and(|view| view.read(cx).dragged.is_some()) {
+                cx.stop_active_drag(window);
+            }
+            window.remove_window();
+        });
     }
 }
 
@@ -1446,7 +1682,7 @@ impl RootView {
             self.warn_about_layers();
         }
         #[cfg(any(test, feature = "drawn-texts"))]
-        shim.state.borrow_mut().drawn_texts.extend(drawn.texts);
+        shim.add_drawn_texts(self.window, drawn.texts);
         rows
     }
 
@@ -1520,7 +1756,6 @@ impl Render for RootView {
             (self.handles.motions).start_frame((self.clock)(cx), cx.reduce_motion());
             if has_changed {
                 self.handles.retain(&state.tree);
-                (shim.fields.borrow_mut()).retain(|id, _| state.tree.is_text_field(*id));
             }
             let built = state.tree.window(self.window).map(|window| {
                 let handles = &mut self.handles;
@@ -1547,15 +1782,20 @@ impl Render for RootView {
         #[cfg(any(test, feature = "drawn-texts"))]
         {
             let mut state = shim.state.borrow_mut();
-            state.drawn_texts = drawn.texts;
+            state.drawn_texts.insert(self.window, drawn.texts);
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                *state.frames_drawn.entry(self.window).or_default() += 1;
+            }
             // The images come later, when GPUI paints.
             state.drawn_images.clear();
-            state.drawn_focus = self.handles.focused(window);
+            match self.handles.focused(window) {
+                Some(node) => state.drawn_focus.insert(self.window, node),
+                None => state.drawn_focus.remove(&self.window),
+            };
         }
         if has_changed {
-            let state = &mut *shim.state.borrow_mut();
-            (state.kept_rows).retain(|id, _| state.tree.node(*id).is_some());
-            (state.canvas_sizes).retain(|id, _| state.tree.node(*id).is_some());
+            shim.forget_gone_nodes();
         }
         root.unwrap_or_else(|| div().into_any_element())
     }
@@ -1608,6 +1848,8 @@ impl EventSink for Rc<Shim> {
             | Event::Dismissed { .. }
             | Event::WindowOpened { .. }
             | Event::WindowClosed { .. }
+            | Event::WindowCloseRequested { .. }
+            | Event::WindowNotOpened { .. }
             | Event::StartFailed { .. }
             | Event::CloseDelayed
             | Event::ImageFailed { .. }
@@ -1660,12 +1902,14 @@ impl EventSink for Rc<Shim> {
             Some(_) | None => Drawing::default(),
         };
         #[cfg(any(test, feature = "drawn-texts"))]
-        (self.state.borrow_mut().drawn_texts).extend(drawing.iter().filter_map(
-            |paint| match paint {
+        {
+            let window = self.state.borrow().tree.window_of(id);
+            let texts = drawing.iter().filter_map(|paint| match paint {
                 Paint::Text { content, .. } => Some(content.clone()),
                 Paint::Rectangle { .. } | Paint::Fill { .. } | Paint::Stroke { .. } => None,
-            },
-        ));
+            });
+            self.add_drawn_texts(window.unwrap_or(WindowId(0)), texts);
+        }
         drawing
     }
 
@@ -1735,7 +1979,7 @@ impl EventSink for Rc<Shim> {
             built
         });
         #[cfg(any(test, feature = "drawn-texts"))]
-        self.state.borrow_mut().drawn_texts.extend(_drawn.texts);
+        self.add_drawn_texts(view.read(cx).window, _drawn.texts);
         content
     }
 
@@ -1752,6 +1996,13 @@ impl EventSink for Rc<Shim> {
         let Some(Some(view)) = window.root::<RootView>() else {
             return Size::default();
         };
+        // GPUI has one drag for all windows, so an earlier drag of another window is over.
+        let source = view.read(cx).window;
+        self.update_views(
+            |open| open.id != source,
+            cx,
+            |view, _window, _cx| view.dragged = None,
+        );
         view.update(cx, |view, _cx| {
             view.dragged = Some(Drag::Node(dragged.clone()));
             let bounds = view.handles.bounds(dragged.source);
@@ -1817,6 +2068,10 @@ impl EventSink for Rc<Shim> {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let view = window.root::<RootView>()??;
+        // GPUI draws the copy in each window that draws during the drag.
+        if self.state.borrow().tree.window_of(id) != Some(view.read(cx).window) {
+            return None;
+        }
         let (content, _drawn) = view.update(cx, |view, cx| {
             let state = self.state.borrow();
             let built = build_dragged_copy(&state.tree, id, size, self, &mut view.handles, cx);
@@ -1824,7 +2079,7 @@ impl EventSink for Rc<Shim> {
             built
         });
         #[cfg(any(test, feature = "drawn-texts"))]
-        self.state.borrow_mut().drawn_texts.extend(_drawn.texts);
+        self.add_drawn_texts(view.read(cx).window, _drawn.texts);
         content
     }
 

@@ -12,4 +12,7 @@ enum PlatformFeature derives Eq, Show {
 
   /** The menu bar of the platform. */
   case Menus
+
+  /** More than 1 window. */
+  case MoreWindows
 }

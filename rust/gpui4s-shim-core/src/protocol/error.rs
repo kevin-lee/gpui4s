@@ -52,6 +52,7 @@ pub enum CodeKind {
     MenuItem,
     MenuMark,
     MenuCommand,
+    WindowRole,
 }
 
 /// The part of a message that has a number with limits.

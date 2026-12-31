@@ -19,8 +19,8 @@ import scala.util.{Failure, Success}
   */
 final class WebBackend private[gpui4s] (shim: ShimWebFunctions) extends Backend {
 
-  /** GPUI has no menu bar in a browser. */
-  override def missing: Set[PlatformFeature] = Set(PlatformFeature.Menus)
+  /** GPUI has no menu bar in a browser, and only 1 window for each page. */
+  override def missing: Set[PlatformFeature] = Set(PlatformFeature.Menus, PlatformFeature.MoreWindows)
 
   override val files: FileAccess = new BrowserFiles(shim)
 

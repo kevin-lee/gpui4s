@@ -1,5 +1,6 @@
 //! Runs an app in GPUI test windows, with no display.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use gpui::{
 use crate::app::Shim;
 use crate::element::debug_selector;
 use crate::images::{ImageLoader, ImageRequest};
-use crate::protocol::{ImageId, ImageSource, NodeId};
+use crate::protocol::{ImageId, ImageSource, NodeId, WindowId};
 use crate::wake::WakeSignal;
 
 /// An app in the test platform of GPUI. Call [`TestApp::end`] at the end of a test.
@@ -27,6 +28,8 @@ pub struct TestApp {
     shim: Rc<Shim>,
     dispatcher: TestDispatcher,
     wake_signal: Arc<WakeSignal>,
+    /// The window for the functions that do not name a node. `None` is the first one.
+    selected: Cell<Option<WindowId>>,
 }
 
 impl TestApp {
@@ -45,6 +48,7 @@ impl TestApp {
             shim: shim.clone(),
             dispatcher,
             wake_signal: shim.wake_signal().clone(),
+            selected: Cell::new(None),
         };
         app.activate();
         app
@@ -584,6 +588,7 @@ impl TestApp {
             shim: _,
             dispatcher,
             wake_signal,
+            selected: _,
         } = self;
         wake_signal.end();
         let scheduler = dispatcher.scheduler().clone();
@@ -599,8 +604,33 @@ impl TestApp {
         scheduler.end_test();
     }
 
+    /// All later functions are for this window, and it becomes the active one, as after a click into it.
+    pub fn select(&self, window: WindowId) {
+        self.selected.set(Some(window));
+        self.activate();
+    }
+
+    /// The window that the functions are for.
+    pub fn selected(&self) -> Option<WindowId> {
+        self.selected.get()
+    }
+
+    /// The place and the size of the selected window on the screen, as `(x, y, width, height)`.
+    pub fn place(&self) -> Option<(f32, f32, f32, f32)> {
+        let bounds = self.window()?.update(|window, _cx| window.bounds());
+        Some((
+            bounds.origin.x.into(),
+            bounds.origin.y.into(),
+            bounds.size.width.into(),
+            bounds.size.height.into(),
+        ))
+    }
+
     fn window(&self) -> Option<VisualTestContext> {
-        let window = *self.cx.windows().first()?;
+        let window = match self.selected.get() {
+            Some(id) => self.shim.window_handle(id)?,
+            None => *self.cx.windows().first()?,
+        };
         Some(VisualTestContext::from_window(window, &self.cx))
     }
 }
