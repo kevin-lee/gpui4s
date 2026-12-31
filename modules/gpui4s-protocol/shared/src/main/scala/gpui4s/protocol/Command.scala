@@ -177,7 +177,9 @@ enum Command derives Eq, Show {
   /** Replaces the menus in the menu bar of the platform. A platform with no menu bar ignores it. */
   case SetMenus(menus: List[Menu])
 
-  /** Shows the dialog that opens files or folders. The event `PathsChosen` has the answer. */
+  /** Shows the dialog that opens files or folders. The event `FilesChosen` has the answer for files, and `PathsChosen` the
+    * one for folders.
+    */
   case ChoosePaths(request: RequestId, kind: PathKind, options: OpenOptions)
 
   /** Shows the dialog for the place of a new file. The event `PathsChosen` has the answer, with at most 1 path. */

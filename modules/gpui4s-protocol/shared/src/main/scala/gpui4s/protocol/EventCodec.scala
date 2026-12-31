@@ -185,7 +185,7 @@ object EventCodec {
     case Event.FilesDropped(target, files, position, Bounds(origin, width, height), modifiers) =>
       writer.message(EventCode.FilesDropped.code) { payload =>
         payload.u64(target.value)
-        DialogCodec.writePaths(payload, files)
+        DialogCodec.writeFiles(payload, files)
         StyleCodec.writePosition(payload, position)
         StyleCodec.writePosition(payload, origin)
         payload.f32(width.value)
@@ -235,7 +235,12 @@ object EventCodec {
     case Event.PathsChosen(request, result) =>
       writer.message(EventCode.PathsChosen.code) { payload =>
         payload.u64(request.value)
-        DialogCodec.writeResult(payload, result)
+        DialogCodec.writePathsResult(payload, result)
+      }
+    case Event.FilesChosen(request, result) =>
+      writer.message(EventCode.FilesChosen.code) { payload =>
+        payload.u64(request.value)
+        DialogCodec.writeFilesResult(payload, result)
       }
   }
 
@@ -397,7 +402,7 @@ object EventCodec {
     case EventCode.FilesDropped =>
       for {
         target    <- nodeId
-        files     <- DialogCodec.paths
+        files     <- DialogCodec.files
         position  <- StyleCodec.position
         origin    <- StyleCodec.position
         width     <- StyleCodec.pixels
@@ -433,8 +438,13 @@ object EventCodec {
     case EventCode.PathsChosen =>
       for {
         request <- Decoder.u64.map(RequestId(_))
-        result  <- DialogCodec.result
+        result  <- DialogCodec.pathsResult
       } yield Event.PathsChosen(request, result)
+    case EventCode.FilesChosen =>
+      for {
+        request <- Decoder.u64.map(RequestId(_))
+        result  <- DialogCodec.filesResult
+      } yield Event.FilesChosen(request, result)
   }
 
 }

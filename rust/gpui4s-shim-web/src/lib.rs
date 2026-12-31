@@ -20,6 +20,8 @@
 mod boundary;
 
 #[cfg(target_family = "wasm")]
+mod files;
+#[cfg(target_family = "wasm")]
 mod platform;
 #[cfg(target_family = "wasm")]
 mod web;

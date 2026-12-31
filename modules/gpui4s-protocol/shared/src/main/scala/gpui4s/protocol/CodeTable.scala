@@ -61,6 +61,15 @@ private[protocol] object CodeTable {
     },
   )
 
+  val fileKind: CodeTable[FileKind] = CodeTable(
+    CodeKind.FileKind,
+    FileKind.values.toList,
+    {
+      case FileKind.File => 0
+      case FileKind.Folder => 1
+    },
+  )
+
   val pathCount: CodeTable[PathCount] = CodeTable(
     CodeKind.PathCount,
     PathCount.values.toList,

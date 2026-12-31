@@ -69,7 +69,7 @@ enum Event derives Eq, Show {
     */
   case FilesDropped(
     target: NodeId,
-    files: List[FilePath],
+    files: List[PickedFile],
     position: Position,
     bounds: Bounds,
     modifiers: Set[ModifierKey],
@@ -102,6 +102,9 @@ enum Event derives Eq, Show {
   /** The answer to `ReadClipboard`. `None` means that the clipboard has no text. */
   case ClipboardRead(request: RequestId, result: Either[ClipboardError, Option[String]])
 
-  /** The answer to `ChoosePaths` and to `ChooseSavePath`. `None` means that the person cancelled the dialog. */
+  /** The answer to `ChoosePaths` for folders and to `ChooseSavePath`. `None` means that the person cancelled the dialog. */
   case PathsChosen(request: RequestId, result: Either[FileDialogError, Option[List[FilePath]]])
+
+  /** The answer to `ChoosePaths` for files. `None` means that the person cancelled the dialog. */
+  case FilesChosen(request: RequestId, result: Either[FileDialogError, Option[List[PickedFile]]])
 }

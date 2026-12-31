@@ -42,7 +42,7 @@ object Cmd {
     /** Shows the dialog of the platform that opens files. */
     case OpenFiles[F[*], Msg](
       options: OpenOptions,
-      toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg,
+      toMsg: Either[FileDialogError, Option[List[PickedFile]]] => Msg,
     ) extends Action[F, Msg]
 
     /** The same for folders. */
@@ -52,9 +52,31 @@ object Cmd {
     ) extends Action[F, Msg]
 
     /** Shows the dialog of the platform that asks for the place of a new file. */
-    case SaveFile[F[*], Msg](
+    case ChooseSavePath[F[*], Msg](
       options: SaveOptions,
       toMsg: Either[FileDialogError, Option[FilePath]] => Msg,
+    ) extends Action[F, Msg]
+
+    case ReadFile[F[*], Msg](
+      file: PickedFile,
+      range: ReadRange,
+      toMsg: Either[FileReadError, FileContent] => Msg,
+    ) extends Action[F, Msg]
+
+    /** Asks for the place and writes the file, or gives it to the browser. */
+    case SaveFile[F[*], Msg](
+      options: SaveOptions,
+      content: FileContent,
+      toMsg: Either[FileSaveError, SaveResult] => Msg,
+      onClose: OnClose,
+    ) extends Action[F, Msg]
+
+    /** The second half of `SaveFile`. The runtime makes it when the person selected a place. */
+    case WriteFile[F[*], Msg](
+      path: FilePath,
+      content: FileContent,
+      toMsg: Either[FileSaveError, SaveResult] => Msg,
+      onClose: OnClose,
     ) extends Action[F, Msg]
 
     /** Ends the app. While work with [[OnClose.Ask]] runs, a person gets the question first. */
@@ -95,31 +117,75 @@ object Cmd {
     */
   def writeClipboard[F[*], Msg](text: String): Cmd[F, Msg] = Cmd(Chain.one(Action.WriteClipboard(text)))
 
-  /** Shows the dialog that opens files, and gives the paths. `None` means that the person cancelled.
+  /** Shows the dialog that opens files. `None` means that the person cancelled.
     *
     * The app continues to work while the dialog is open, so a person can open a second one. An app that wants only one
-    * keeps that in its model. The app reads the files itself, for example with `Cmd.attempt`.
+    * keeps that in its model. [[readFile]] reads the content.
     *
-    * A browser has no such dialog, and gives `FileDialogError.Unavailable`.
+    * A browser shows its file chooser only soon after a click or a key, so use the command in the `update` of such an
+    * event. Else the result is `FileDialogError.NotAllowed`. A browser before Chrome 113, Firefox 91 or Safari 16.4 does
+    * not tell about a cancel, and then no message arrives.
     */
   def openFiles[F[*], Msg](options: OpenOptions)(
-    toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg
+    toMsg: Either[FileDialogError, Option[List[PickedFile]]] => Msg
   ): Cmd[F, Msg] = Cmd(Chain.one(Action.OpenFiles(options, toMsg)))
 
-  /** The same as [[openFiles]] for folders. */
+  /** The same as [[openFiles]] for folders, with their paths. A browser gives no folder, so the result there is
+    * `FileDialogError.Unavailable`.
+    */
   def openFolders[F[*], Msg](options: OpenOptions)(
     toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg
   ): Cmd[F, Msg] = Cmd(Chain.one(Action.OpenFolders(options, toMsg)))
 
-  /** Shows the dialog that asks for the place and the name of a new file, and gives its path. `None` means that the person
-    * cancelled. When a file with this name exists, the dialog asks if the app can replace it. The app writes the file
-    * itself.
+  /** The largest file that [[readFile]] reads. */
+  val DefaultReadLimit: ByteCount = 64.mb
+
+  /** Reads all bytes of a file that has at most [[DefaultReadLimit]] bytes. A larger file gives `FileReadError.TooLarge`,
+    * and nothing is read. For more, use [[readFileUpTo]] or [[readFilePart]].
     *
-    * A browser has no such dialog, and gives `FileDialogError.Unavailable`.
+    * The app continues to work while the platform reads. The content is then in memory. In a browser, the bytes are also
+    * copied one time on the thread of the page. For the WebAssembly output of Scala.js, that takes about 6 ms for each
+    * megabyte, and the window does not react in that time.
     */
-  def saveFile[F[*], Msg](options: SaveOptions)(
+  def readFile[F[*], Msg](file: PickedFile)(toMsg: Either[FileReadError, FileContent] => Msg): Cmd[F, Msg] =
+    readFileUpTo(file, DefaultReadLimit)(toMsg)
+
+  /** The same as [[readFile]] with another limit. No file can have more than `ReadRange.MaxLength` bytes, and a browser
+    * can have a lower limit.
+    */
+  def readFileUpTo[F[*], Msg](file: PickedFile, limit: ByteCount)(
+    toMsg: Either[FileReadError, FileContent] => Msg
+  ): Cmd[F, Msg] = Cmd(Chain.one(Action.ReadFile(file, ReadRange.Whole(limit), toMsg)))
+
+  /** Reads at most `length` bytes, starting after the first `from` bytes. The content is shorter at the end of the file,
+    * and empty after it. So an app can read a very large file in parts: it asks for the next part when it got one.
+    */
+  def readFilePart[F[*], Msg](file: PickedFile, from: ByteCount, length: ByteCount)(
+    toMsg: Either[FileReadError, FileContent] => Msg
+  ): Cmd[F, Msg] = Cmd(Chain.one(Action.ReadFile(file, ReadRange.Part(from, length), toMsg)))
+
+  /** Saves a new file: `Cmd.saveFile(SaveOptions.named("cards.txt"), FileContent.ofText(text))(Msg.Saved(_))`.
+    *
+    * On the desktop, it shows the dialog for the place and the name, and then writes the file. When a file with this name
+    * exists, the dialog asks if the app can replace it.
+    *
+    * In a browser, the file is a download with the name of the options. The result is then `SaveResult.Downloading`,
+    * because a page does not learn what happens to a download.
+    *
+    * With `askBeforeClose`, a close asks the person while the platform writes the file.
+    */
+  def saveFile[F[*], Msg](options: SaveOptions, content: FileContent)(
+    toMsg: Either[FileSaveError, SaveResult] => Msg
+  ): Cmd[F, Msg] = Cmd(Chain.one(Action.SaveFile(options, content, toMsg, OnClose.Ignore)))
+
+  /** Shows the dialog that asks for the place and the name of a new file, and gives only its path. `None` means that the
+    * person cancelled. The app writes the file itself, for example when its content does not fit into memory.
+    *
+    * It works only on the desktop. In a browser, the result is `FileDialogError.Unavailable`, so use [[saveFile]] there.
+    */
+  def chooseSavePath[F[*], Msg](options: SaveOptions)(
     toMsg: Either[FileDialogError, Option[FilePath]] => Msg
-  ): Cmd[F, Msg] = Cmd(Chain.one(Action.SaveFile(options, toMsg)))
+  ): Cmd[F, Msg] = Cmd(Chain.one(Action.ChooseSavePath(options, toMsg)))
 
   /** Ends the app, as a click on the close button does. While work with `askBeforeClose` runs, a person gets the
     * question first, also for work of the same command.
@@ -131,7 +197,7 @@ object Cmd {
 
   extension [F[*], Msg](cmd: Cmd[F, Msg]) {
 
-    /** Marks all effects of this command as important. While one of them runs, a close asks the person: quit now, or
+    /** Marks all effects of this command, and the writing of [[saveFile]], as important. While one of them runs, a close asks the person: quit now, or
       * wait. After "wait", the app closes when no marked effect is left.
       *
       * An effect is done when it has a result or a failure, and `update` got its message.
@@ -148,7 +214,10 @@ object Cmd {
       case Action.WriteClipboard(text) => Action.WriteClipboard(text)
       case Action.OpenFiles(options, toMsg) => Action.OpenFiles(options, toMsg)
       case Action.OpenFolders(options, toMsg) => Action.OpenFolders(options, toMsg)
-      case Action.SaveFile(options, toMsg) => Action.SaveFile(options, toMsg)
+      case Action.ChooseSavePath(options, toMsg) => Action.ChooseSavePath(options, toMsg)
+      case Action.ReadFile(file, range, toMsg) => Action.ReadFile(file, range, toMsg)
+      case Action.SaveFile(options, content, toMsg, _) => Action.SaveFile(options, content, toMsg, OnClose.Ask)
+      case Action.WriteFile(path, content, toMsg, _) => Action.WriteFile(path, content, toMsg, OnClose.Ask)
       case Action.Quit() => Action.Quit()
       case Action.QuitNow() => Action.QuitNow()
     })

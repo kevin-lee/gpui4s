@@ -148,6 +148,25 @@ final class FakeShim(status: => Int) extends ShimWebFunctions {
 
   override def lastError(): String = "the reason"
 
+  private val files      = new AtomicReference(Map.empty[Double, BrowserFile])
+  private val downloaded = new AtomicReference(List.empty[(String, String)])
+
+  def addFiles(more: Map[Double, BrowserFile]): Unit = files.set(more)
+
+  override def fileOf(id: Double): js.UndefOr[BrowserFile] =
+    files.get.get(id).fold[js.UndefOr[BrowserFile]](js.undefined)(file => file)
+
+  /** It fails when the status is not 0. */
+  override def downloadFile(name: String, bytes: Uint8Array): Unit =
+    if (status === 0) {
+      val content = new String(new Int8Array(bytes.buffer, bytes.byteOffset, bytes.length).toArray, "UTF-8")
+      val _       = downloaded.updateAndGet((name, content) :: _)
+    } else {
+      js.special.`throw`(new js.TypeError("no download"))
+    }
+
+  def downloads: List[(String, String)] = downloaded.get
+
   def batches: List[List[Byte]] = received.get.reverse
 
   def sendEvents(bytes: Array[Byte]): Unit = callback.get.foreach(_(toUint8Array(bytes)))

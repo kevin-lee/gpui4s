@@ -19,8 +19,10 @@ import scala.util.{Failure, Success}
   */
 final class WebBackend private[gpui4s] (shim: ShimWebFunctions) extends Backend {
 
-  /** GPUI has no menu bar in a browser, and a browser gives no paths for dropped files. */
-  override def missing: Set[PlatformFeature] = PlatformFeature.values.toSet
+  /** GPUI has no menu bar in a browser. */
+  override def missing: Set[PlatformFeature] = Set(PlatformFeature.Menus)
+
+  override val files: FileAccess = new BrowserFiles(shim)
 
   private val wakes: AtomicReference[WebBackend.Wakes] = new AtomicReference(WebBackend.Wakes.NotStarted)
 
@@ -93,10 +95,10 @@ object WebBackend {
     }
 
   /** The message of the exception, or its class name when it has no message. */
-  private def describe(error: Throwable): String =
+  private[runtime] def describe(error: Throwable): String =
     Option(error.getMessage).filter(_.nonEmpty).getOrElse(error.getClass.getName)
 
-  private def toUint8Array(bytes: Array[Byte]): Uint8Array = {
+  private[runtime] def toUint8Array(bytes: Array[Byte]): Uint8Array = {
     val copy = js.typedarray.byteArray2Int8Array(bytes)
     new Uint8Array(copy.buffer, copy.byteOffset, copy.length)
   }

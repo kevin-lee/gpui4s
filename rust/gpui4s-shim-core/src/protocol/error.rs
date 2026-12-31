@@ -47,6 +47,8 @@ pub enum CodeKind {
     PathKind,
     PathCount,
     PathsResult,
+    FilePlace,
+    FileKind,
     MenuItem,
     MenuMark,
     MenuCommand,
@@ -66,6 +68,7 @@ pub enum NumberKind {
     RowIndex,
     RowCount,
     Millis,
+    FileSize,
 }
 
 /// Why a decoder could not read a batch. A `position` is the number of bytes before the wrong

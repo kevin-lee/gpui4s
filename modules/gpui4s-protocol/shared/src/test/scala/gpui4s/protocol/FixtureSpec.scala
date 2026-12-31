@@ -431,7 +431,7 @@ object FixtureSpec extends Properties {
     "files-dropped"    -> List(
       Event.FilesDropped(
         node(1),
-        List(FilePath("/tmp/한글 파일.txt"), FilePath("/tmp/b")),
+        pickedFiles,
         position(1f, 2f),
         Bounds(position(-3f, 4.5f), Pixels(5f), Pixels(6f)),
         Set(ModifierKey.Shift),
@@ -450,7 +450,16 @@ object FixtureSpec extends Properties {
       Left(FileDialogError.Unavailable),
       Left(FileDialogError.NotUnicode("/tmp/\ufffd.txt")),
       Left(FileDialogError.Failed("no dialog")),
+      Left(FileDialogError.NotAllowed),
     ).map(Event.PathsChosen(RequestId(1L), _)),
+    "files-chosen"     -> List(
+      Right(None),
+      Right(Some(pickedFiles)),
+      Left(FileDialogError.Unavailable),
+      Left(FileDialogError.NotUnicode("/tmp/\ufffd.txt")),
+      Left(FileDialogError.Failed("no dialog")),
+      Left(FileDialogError.NotAllowed),
+    ).map(Event.FilesChosen(RequestId(1L), _)),
     "canvas-resized"   -> List(Event.CanvasResized(node(1), Pixels(320.5f), Pixels(0f))),
     "clipboard-read"   -> List(
       Right(None),
@@ -594,6 +603,13 @@ object FixtureSpec extends Properties {
     )
   }
 
+  /** A file with a path, one of a browser, and a folder. */
+  private lazy val pickedFiles: List[PickedFile] = List(
+    PickedFile(FilePlace.Path(FilePath("/tmp/한글 파일.txt")), ByteCount(10L), FileKind.File),
+    PickedFile(FilePlace.Browser(FileId(7L), "한글 파일 1.txt"), ByteCount(Long.MaxValue), FileKind.File),
+    PickedFile(FilePlace.Path(FilePath("/tmp/b")), ByteCount(0L), FileKind.Folder),
+  )
+
   private lazy val brokenEventCases: List[(String, ProtocolError)] = List(
     "magic-of-commands"        -> ProtocolError.WrongMagic(0x43533447L),
     "wrong-version"            -> ProtocolError.WrongVersion(MaxU32),
@@ -608,7 +624,12 @@ object FixtureSpec extends Properties {
     "scroll-lines-nan"         -> ProtocolError.NumberOutOfRange(NumberKind.Lines, 39),
     "unknown-key-press"        -> ProtocolError.UnknownCode(CodeKind.KeyPress, 2L, 33),
     "unknown-clipboard-result" -> ProtocolError.UnknownCode(CodeKind.ClipboardResult, 4L, 26),
-    "unknown-paths-result"     -> ProtocolError.UnknownCode(CodeKind.PathsResult, 5L, 26),
+    "unknown-paths-result"     -> ProtocolError.UnknownCode(CodeKind.PathsResult, 6L, 26),
+    "unknown-files-result"     -> ProtocolError.UnknownCode(CodeKind.PathsResult, 6L, 26),
+    "unknown-file-place"       -> ProtocolError.UnknownCode(CodeKind.FilePlace, 2L, 31),
+    "file-size-too-large"      -> ProtocolError.NumberOutOfRange(NumberKind.FileSize, 36),
+    "unknown-file-kind"        -> ProtocolError.UnknownCode(CodeKind.FileKind, 2L, 44),
+    "too-many-files"           -> ProtocolError.LengthTooLarge(2L, 14, 27),
     "unknown-key-char"         -> ProtocolError.UnknownCode(CodeKind.KeyChar, 2L, 31),
     "unknown-start-failure"    -> ProtocolError.UnknownCode(CodeKind.StartFailure, 2L, 18),
     "invalid-utf8"             -> ProtocolError.InvalidUtf8(23),

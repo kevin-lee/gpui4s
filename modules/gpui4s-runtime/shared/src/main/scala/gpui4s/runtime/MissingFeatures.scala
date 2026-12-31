@@ -1,7 +1,7 @@
 package gpui4s.runtime
 
 import cats.syntax.all.*
-import gpui4s.core.{DragType, Menu, PlatformFeature}
+import gpui4s.core.{Menu, PlatformFeature}
 import gpui4s.protocol.Command
 
 /** What an app gets for a feature that its platform does not have, and that no command can answer.
@@ -40,8 +40,6 @@ private[gpui4s] object MissingFeatures {
 
   private def featureOf(command: Command): Option[PlatformFeature] = command match {
     case Command.SetMenus(menus) => Option.when(menus.nonEmpty && menus =!= Menu.standard)(PlatformFeature.Menus)
-    case Command.SetDragDrop(_, _, drops) =>
-      Option.when(drops.contains_(DragType.files.name))(PlatformFeature.OutsideFiles)
     case _ => none
   }
 

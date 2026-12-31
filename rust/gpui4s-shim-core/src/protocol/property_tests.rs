@@ -72,11 +72,27 @@ arbitrary! {
     ];
     PathsResult => prop_oneof![
         Just(PathsResult::Cancelled),
-        vec(any::<String>(), 0..4).prop_map(|paths| PathsResult::Chosen { paths }),
+        vec(any::<String>(), 0..4).prop_map(|items| PathsResult::Chosen { items }),
         Just(PathsResult::Unavailable),
         any::<String>().prop_map(|path| PathsResult::NotUnicode { path }),
         any::<String>().prop_map(|message| PathsResult::Failed { message }),
+        Just(PathsResult::NotAllowed),
     ];
+    FilesResult => prop_oneof![
+        Just(FilesResult::Cancelled),
+        vec(any::<PickedFile>(), 0..4).prop_map(|items| FilesResult::Chosen { items }),
+        Just(FilesResult::Unavailable),
+        any::<String>().prop_map(|path| FilesResult::NotUnicode { path }),
+        any::<String>().prop_map(|message| FilesResult::Failed { message }),
+        Just(FilesResult::NotAllowed),
+    ];
+    FileSize => (0..=FileSize::MAX).prop_map(|value| valid(FileSize::new(value)));
+    FilePlace => prop_oneof![
+        any::<String>().prop_map(|path| FilePlace::Path { path }),
+        any::<(u64, String)>().prop_map(|(id, name)| FilePlace::Browser { id: FileId(id), name }),
+    ];
+    PickedFile => (any::<FilePlace>(), any::<FileSize>(), one_of(FileKind::ALL))
+        .prop_map(|(place, size, kind)| PickedFile { place, size, kind });
     OpenOptions => (one_of(PathCount::ALL), any::<Option<String>>())
         .prop_map(|(count, button_label)| OpenOptions { count, button_label });
     SaveOptions => any::<(Option<String>, Option<String>)>()
@@ -339,7 +355,7 @@ arbitrary! {
             }
         ),
         (
-            (any::<NodeId>(), vec(any::<String>(), 0..4)),
+            (any::<NodeId>(), vec(any::<PickedFile>(), 0..4)),
             any::<((Position, Position), (Pixels, Pixels), Modifiers)>(),
         ).prop_map(
             |((target, files), ((position, origin), (width, height), modifiers))| {
@@ -355,6 +371,8 @@ arbitrary! {
             .prop_map(|(request, result)| Event::ClipboardRead { request, result }),
         any::<(RequestId, PathsResult)>()
             .prop_map(|(request, result)| Event::PathsChosen { request, result }),
+        any::<(RequestId, FilesResult)>()
+            .prop_map(|(request, result)| Event::FilesChosen { request, result }),
         any::<WindowId>().prop_map(|id| Event::WindowOpened { id }),
         any::<WindowId>().prop_map(|id| Event::WindowClosed { id }),
         any::<(WindowId, String)>().prop_map(|(id, message)| Event::StartFailed {

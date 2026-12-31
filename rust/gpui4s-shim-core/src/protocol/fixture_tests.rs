@@ -752,6 +752,27 @@ fn command_cases() -> Vec<(&'static str, Vec<Command>)> {
     ]
 }
 
+/// A file with a path, one of a browser, and a folder.
+fn picked_files() -> Vec<PickedFile> {
+    let file = |place, size, kind| PickedFile {
+        place,
+        size: FileSize::new(size).unwrap(),
+        kind,
+    };
+    let path = |path: &str| FilePlace::Path {
+        path: path.to_owned(),
+    };
+    let browser = FilePlace::Browser {
+        id: FileId(7),
+        name: "한글 파일 1.txt".to_owned(),
+    };
+    vec![
+        file(path("/tmp/한글 파일.txt"), 10, FileKind::File),
+        file(browser, FileSize::MAX, FileKind::File),
+        file(path("/tmp/b"), 0, FileKind::Folder),
+    ]
+}
+
 fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
     let click = |source, x, y, modifiers, count| Event::Click {
         node: node(1),
@@ -998,7 +1019,7 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             vec![
                 Event::FilesDropped {
                     target: node(1),
-                    files: vec!["/tmp/한글 파일.txt".to_owned(), "/tmp/b".to_owned()],
+                    files: picked_files(),
                     position: at(1.0, 2.0),
                     origin: at(-3.0, 4.5),
                     width: pixels(5.0),
@@ -1047,7 +1068,7 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
             [
                 PathsResult::Cancelled,
                 PathsResult::Chosen {
-                    paths: vec!["/tmp/한글 파일.txt".to_owned(), "/tmp/b".to_owned()],
+                    items: vec!["/tmp/한글 파일.txt".to_owned(), "/tmp/b".to_owned()],
                 },
                 PathsResult::Unavailable,
                 PathsResult::NotUnicode {
@@ -1056,8 +1077,31 @@ fn event_cases() -> Vec<(&'static str, Vec<Event>)> {
                 PathsResult::Failed {
                     message: "no dialog".to_owned(),
                 },
+                PathsResult::NotAllowed,
             ]
             .map(|result| Event::PathsChosen {
+                request: RequestId(1),
+                result,
+            })
+            .to_vec(),
+        ),
+        (
+            "files-chosen",
+            [
+                FilesResult::Cancelled,
+                FilesResult::Chosen {
+                    items: picked_files(),
+                },
+                FilesResult::Unavailable,
+                FilesResult::NotUnicode {
+                    path: "/tmp/\u{fffd}.txt".to_owned(),
+                },
+                FilesResult::Failed {
+                    message: "no dialog".to_owned(),
+                },
+                FilesResult::NotAllowed,
+            ]
+            .map(|result| Event::FilesChosen {
                 request: RequestId(1),
                 result,
             })
@@ -1834,8 +1878,45 @@ fn broken_event_cases() -> Vec<BrokenCase> {
         ),
         (
             "unknown-paths-result",
-            one(EVENTS, 0x60, &[&ID, &[5]]),
-            unknown_code(CodeKind::PathsResult, 5, 26),
+            one(EVENTS, 0x60, &[&ID, &[6]]),
+            unknown_code(CodeKind::PathsResult, 6, 26),
+        ),
+        (
+            "unknown-files-result",
+            one(EVENTS, 0x61, &[&ID, &[6]]),
+            unknown_code(CodeKind::PathsResult, 6, 26),
+        ),
+        (
+            "unknown-file-place",
+            one(EVENTS, 0x61, &[&ID, &[1], &[1, 0, 0, 0], &[2], &[0; 13]]),
+            unknown_code(CodeKind::FilePlace, 2, 31),
+        ),
+        (
+            "file-size-too-large",
+            one(
+                EVENTS,
+                0x61,
+                &[&ID, &[1], &[1, 0, 0, 0], &[0; 5], &[0xff; 8], &[0]],
+            ),
+            out_of_range(NumberKind::FileSize, 36),
+        ),
+        (
+            "unknown-file-kind",
+            one(
+                EVENTS,
+                0x61,
+                &[&ID, &[1], &[1, 0, 0, 0], &[0; 5], &[0; 8], &[2]],
+            ),
+            unknown_code(CodeKind::FileKind, 2, 44),
+        ),
+        (
+            "too-many-files",
+            one(EVENTS, 0x61, &[&ID, &[1], &[2, 0, 0, 0], &[0; 14]]),
+            ProtocolError::LengthTooLarge {
+                length: 2,
+                remaining: 14,
+                position: 27,
+            },
         ),
         (
             "unknown-start-failure",

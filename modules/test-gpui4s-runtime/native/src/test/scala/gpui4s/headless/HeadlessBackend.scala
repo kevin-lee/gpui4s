@@ -2,7 +2,7 @@ package gpui4s.headless
 
 import gpui4s.core.PlatformFeature
 import gpui4s.protocol.CommandCodec
-import gpui4s.runtime.{Backend, BackendError, NativeBackend, ShimStatus}
+import gpui4s.runtime.{Backend, BackendError, FileAccess, NativeBackend, ShimStatus}
 import gpui4s.testkit.{ReferenceBackend, ReferenceTree}
 
 /** The `native/` backend in a GPUI test window. It gives each batch to a [[ReferenceBackend]] too, so a test can find a
@@ -31,6 +31,8 @@ final class HeadlessBackend private (native: NativeBackend, reference: Reference
   }
 
   override def wake(): Unit = native.wake()
+
+  override def files: FileAccess = native.files
 
   def referenceTree: ReferenceTree = reference.tree
 }

@@ -1,6 +1,6 @@
 package gpui4s.runtime
 
-import gpui4s.core.{ClipboardError, FileDialogError, FilePath}
+import gpui4s.core.{ClipboardError, Cmd, FileContent, FileDialogError, FilePath, FileSaveError, PickedFile, SaveResult}
 import gpui4s.protocol.RequestId
 
 /** The questions to the shim that have no answer yet, with the function that makes a message from the answer.
@@ -12,13 +12,17 @@ import gpui4s.protocol.RequestId
 final private[gpui4s] case class Requests[Msg](nextId: Long, waiting: Map[RequestId, Requests.Question[Msg]])
 private[gpui4s] object Requests {
 
-  type OnPaths[Msg] = Either[FileDialogError, Option[List[FilePath]]] => Msg
-
   enum Question[Msg] {
     case Clipboard(toMsg: Either[ClipboardError, Option[String]] => Msg)
 
-    /** A file dialog. */
-    case Paths(toMsg: OnPaths[Msg])
+    /** The dialog for files. */
+    case Files(toMsg: Either[FileDialogError, Option[List[PickedFile]]] => Msg)
+
+    /** The dialog for folders, and the one that gives only the path of a new file. */
+    case Paths(toMsg: Either[FileDialogError, Option[List[FilePath]]] => Msg)
+
+    /** The dialog for the place of this content. */
+    case Save(content: FileContent, toMsg: Either[FileSaveError, SaveResult] => Msg, onClose: Cmd.OnClose)
   }
 
   def empty[Msg]: Requests[Msg] = Requests(1L, Map.empty)

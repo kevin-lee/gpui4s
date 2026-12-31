@@ -236,6 +236,11 @@ impl TestApp {
         found
     }
 
+    /// Runs the tasks that wait.
+    pub fn run_until_parked(&self) {
+        self.cx.run_until_parked();
+    }
+
     /// Drags files from another app to a place in the first window.
     pub fn drag_files(&self, x: f32, y: f32, files: &[PathBuf]) {
         self.file_drop(FileDropEvent::Entered {

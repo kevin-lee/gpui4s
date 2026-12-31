@@ -369,7 +369,7 @@ object NativeBackendSpec extends Properties {
              Event.CloseDelayed | Event.ImageFailed(_, _) | Event.TextChanged(_, _, _) | Event.ClipboardRead(_, _) |
              Event.RowsNeeded(_, _, _, _) | Event.CanvasResized(_, _, _) | Event.Dropped(_, _, _, _, _) |
              Event.ActionCalled(_, _) | Event.Dismissed(_) | Event.FilesDropped(_, _, _, _, _) |
-             Event.PathsChosen(_, _) =>
+             Event.PathsChosen(_, _) | Event.FilesChosen(_, _) =>
           ()
       },
     ) { (_, _) =>

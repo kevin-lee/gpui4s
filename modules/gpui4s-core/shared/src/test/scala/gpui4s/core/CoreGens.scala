@@ -544,6 +544,25 @@ object CoreGens {
 
   def genFilePath: Gen[FilePath] = genText.map(FilePath(_))
 
+  def genByteCount: Gen[ByteCount] =
+    Gen.frequency1(
+      4 -> Gen.long(Range.linear(0L, 10000L)).map(ByteCount.unsafeFrom(_)),
+      1 -> Gen.element1(0L, Int.MaxValue.toLong, Long.MaxValue).map(ByteCount.unsafeFrom(_)),
+    )
+
+  def genPickedFile: Gen[PickedFile] =
+    for {
+      place <- Gen.choice1(
+                 genFilePath.map(FilePlace.Path(_)),
+                 for {
+                   id   <- Gen.long(Range.linear(0L, Long.MaxValue))
+                   name <- genText
+                 } yield FilePlace.Browser(FileId(id), name),
+               )
+      size  <- genByteCount
+      kind  <- genOf(FileKind.values)
+    } yield PickedFile(place, size, kind)
+
   def genSaveOptions: Gen[SaveOptions] =
     for {
       folder <- genFilePath.option

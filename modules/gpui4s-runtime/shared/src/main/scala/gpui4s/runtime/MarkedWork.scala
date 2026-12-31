@@ -62,13 +62,16 @@ private[gpui4s] object MarkedWork {
     def register[F[*], Msg](cmd: Cmd[F, Msg]): (MarkedWork, List[(Cmd.Action[F, Msg], Option[WorkId])]) =
       cmd.actions.toList.mapAccumulate(work) { (work, action) =>
         action match {
-          case Cmd.Action.Effect(_, Cmd.OnClose.Ask) | Cmd.Action.Attempt(_, _, Cmd.OnClose.Ask) =>
+          case Cmd.Action.Effect(_, Cmd.OnClose.Ask) | Cmd.Action.Attempt(_, _, Cmd.OnClose.Ask) |
+               Cmd.Action.WriteFile(_, _, _, Cmd.OnClose.Ask) =>
             val id = WorkId(work.nextId)
             (work.copy(nextId = work.nextId + 1L, running = work.running + id), (action, id.some))
           case Cmd.Action.Effect(_, Cmd.OnClose.Ignore) | Cmd.Action.Attempt(_, _, Cmd.OnClose.Ignore) |
                Cmd.Action.Focus(_) | Cmd.Action.ReadClipboard(_) | Cmd.Action.WriteClipboard(_) |
-               Cmd.Action.OpenFiles(_, _) | Cmd.Action.OpenFolders(_, _) | Cmd.Action.SaveFile(_, _) |
-               Cmd.Action.Quit() | Cmd.Action.QuitNow() =>
+               Cmd.Action.OpenFiles(_, _) | Cmd.Action.OpenFolders(_, _) | Cmd.Action.ChooseSavePath(_, _) |
+               Cmd.Action.ReadFile(_, _, _) | Cmd.Action.WriteFile(_, _, _, Cmd.OnClose.Ignore) |
+               // The dialog for the place is no work. `WriteFile` is.
+               Cmd.Action.SaveFile(_, _, _, _) | Cmd.Action.Quit() | Cmd.Action.QuitNow() =>
             (work, (action, none))
         }
       }

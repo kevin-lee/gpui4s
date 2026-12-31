@@ -209,6 +209,7 @@ impl Scala {
                 on_app_end: Rc::new(move |_cx| ends.set(ends.get() + 1)),
                 on_terminate_reply: Rc::new(move |ends| replies.borrow_mut().push(ends)),
                 wake_signal: Arc::default(),
+                file_chooser: OnceCell::new(),
             }
         });
         shim.apply(&encode_commands(config))
@@ -798,6 +799,7 @@ impl WakeApp {
                 on_app_end: Rc::new(|_cx| {}),
                 on_terminate_reply: Rc::new(|_ends| {}),
                 wake_signal: Arc::default(),
+                file_chooser: OnceCell::new(),
             }
         });
         shim.apply(&encode_commands(&button_app()))

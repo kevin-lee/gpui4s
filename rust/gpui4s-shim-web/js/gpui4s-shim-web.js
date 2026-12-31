@@ -25,6 +25,21 @@ export const setCallbacks = catchPanic(shim.setCallbacks);
 export const start = catchPanic(shim.start);
 export const apply = catchPanic(shim.apply);
 export const lastError = shim.lastError;
+export const fileOf = shim.fileOf;
+
+/** How long the bytes of a download stay. A browser tells a page nothing about the end of a download. */
+const downloadMillis = 60_000;
+
+/** Gives a new file to the browser, which downloads it. The bytes do not go through the shim. */
+export const downloadFile = (name, bytes) => {
+  const address = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  const link = document.createElement("a");
+  link.href = address;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(address), downloadMillis);
+};
+
 // These exist only in a shim with the feature `test-support`.
 export const testPanic = shim.testPanic && catchPanic(shim.testPanic);
 export const testBreakFont = shim.testBreakFont;

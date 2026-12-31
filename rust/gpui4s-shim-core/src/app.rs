@@ -25,7 +25,7 @@
 //! that does not block, so the app continues behind it. GPUI cannot close the dialog from code, so it
 //! stays open until a person answers, also when the work ends before that.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -34,14 +34,14 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, AsyncApp, Bounds, ClipboardItem, ClipboardReadError, Context,
-    EntityId, IntoElement, Keystroke, KeystrokeEvent, Modifiers, Point, PromptButton, PromptLevel,
-    Render, Size, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, div,
-    prelude::*, px, size,
+    EntityId, ExternalPaths, FileDropEvent, IntoElement, Keystroke, KeystrokeEvent, Modifiers,
+    PlatformInput, Point, PromptButton, PromptLevel, Render, Size, TitlebarOptions, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use crate::OnAppEnd;
 use crate::actions::called_action;
-use crate::dialogs;
+use crate::dialogs::{self, FileChooser};
 use crate::drag::{self, Drag, Dragged};
 use crate::drawing::Drawing;
 use crate::element::{
@@ -56,8 +56,9 @@ use crate::menus;
 #[cfg(any(test, feature = "drawn-texts"))]
 use crate::protocol::Paint;
 use crate::protocol::{
-    ClipboardResult, Event, EventKind, ImageId, Layer, MenuCommand, NodeId, PathsResult, Placement,
-    RequestId, RowCount, RowIndex, StartFailure, WindowId, encode_events,
+    ClipboardResult, Event, EventKind, FilesResult, ImageId, Layer, MenuCommand, NodeId,
+    PathsResult, PickedFile, Placement, RequestId, RowCount, RowIndex, StartFailure, WindowId,
+    encode_events,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::text_field::FieldInput;
@@ -121,6 +122,8 @@ struct State {
     /// Calls GPUI from [`Shim::should_terminate`], where the platform gives no context.
     gpui: Option<AsyncApp>,
     failure: Option<StartFailure>,
+    /// The files of a drop in a browser, where GPUI has no paths for them.
+    files_to_drop: Option<Vec<PickedFile>>,
     /// The images that GPUI cannot show, and that Scala knows about.
     failed_images: HashSet<ImageId>,
     /// Scala answers a request now. The frame that GPUI draws shows the answer.
@@ -145,6 +148,15 @@ struct State {
     wake_count: u32,
 }
 
+/// What a person does with files from another app over the window of a browser.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FilesDrag {
+    Enter,
+    Move,
+    Leave,
+    Drop { files: Vec<PickedFile> },
+}
+
 /// One running app. All functions run on the User Interface (UI) thread.
 pub struct Shim {
     state: RefCell<State>,
@@ -157,6 +169,7 @@ pub struct Shim {
     on_app_end: OnAppEnd,
     on_terminate_reply: OnTerminateReply,
     wake_signal: Arc<WakeSignal>,
+    file_chooser: OnceCell<FileChooser>,
 }
 
 impl Shim {
@@ -178,7 +191,51 @@ impl Shim {
             on_app_end,
             on_terminate_reply,
             wake_signal: Arc::new(WakeSignal::new()),
+            file_chooser: OnceCell::new(),
         })
+    }
+
+    /// Uses this function in place of the dialog of GPUI for files. The dialogs for folders and for the place of a
+    /// new file are then unavailable. The front end for a browser calls it one time before [`Shim::launch`].
+    pub fn use_file_chooser(&self, chooser: FileChooser) {
+        let _ = self.file_chooser.set(chooser);
+    }
+
+    pub(crate) fn file_chooser(&self) -> Option<FileChooser> {
+        self.file_chooser.get().cloned()
+    }
+
+    /// A person drags files from another app over the window, and GPUI does not tell about it. The front end for a
+    /// browser calls it outside of each call of GPUI. It does nothing before [`Shim::launch`].
+    pub fn drag_files_in(&self, step: FilesDrag, x: f32, y: f32) {
+        let gpui = self.state.borrow().gpui.clone();
+        let window = self.handles(|_| true).into_iter().next();
+        let (Some(gpui), Some(window)) = (gpui, window) else {
+            return;
+        };
+        let position = point(px(x), px(y));
+        let events = match step {
+            FilesDrag::Enter => vec![FileDropEvent::Entered {
+                position,
+                // A browser tells about the files only at the drop.
+                paths: ExternalPaths(Default::default()),
+            }],
+            FilesDrag::Move => vec![FileDropEvent::Pending { position }],
+            FilesDrag::Leave => vec![FileDropEvent::Exited],
+            FilesDrag::Drop { files } => {
+                self.state.borrow_mut().files_to_drop = Some(files);
+                vec![FileDropEvent::Submit { position }, FileDropEvent::Exited]
+            }
+        };
+        gpui.update(|cx| {
+            for event in events {
+                let _ = window.update(cx, |_view, window, cx| {
+                    window.dispatch_event(PlatformInput::FileDrop(event), cx);
+                });
+            }
+        });
+        // No target accepted them.
+        self.state.borrow_mut().files_to_drop = None;
     }
 
     /// Applies a batch of commands. A batch with an error changes nothing.
@@ -496,6 +553,15 @@ impl Shim {
         cx: &mut App,
     ) {
         self.send(Event::PathsChosen { request, result }, cx);
+    }
+
+    pub(crate) fn files_chosen(
+        self: &Rc<Self>,
+        request: RequestId,
+        result: FilesResult,
+        cx: &mut App,
+    ) {
+        self.send(Event::FilesChosen { request, result }, cx);
     }
 
     fn show_menus(&self, cx: &mut App) {
@@ -1546,7 +1612,8 @@ impl EventSink for Rc<Shim> {
             | Event::CloseDelayed
             | Event::ImageFailed { .. }
             | Event::ClipboardRead { .. }
-            | Event::PathsChosen { .. } => self.send(event, cx),
+            | Event::PathsChosen { .. }
+            | Event::FilesChosen { .. } => self.send(event, cx),
         }
     }
 
@@ -1730,7 +1797,8 @@ impl EventSink for Rc<Shim> {
             },
             Drag::Files(files) => Event::FilesDropped {
                 target,
-                files: files.to_vec(),
+                files: (self.state.borrow_mut().files_to_drop.take())
+                    .unwrap_or_else(|| files.iter().cloned().map(dialogs::picked).collect()),
                 position: place,
                 origin,
                 width,

@@ -3,7 +3,7 @@ package gpui4s.runtime
 import cats.derived.*
 import cats.syntax.all.*
 import cats.{Eq, Show}
-import gpui4s.core.PlatformFeature
+import gpui4s.core.{FileContent, FilePath, FileReadError, FileSaveError, PickedFile, PlatformFeature, ReadRange}
 
 /** Moves bytes to and from the code that draws the User Interface (UI). It knows nothing about messages and models.
   *
@@ -40,7 +40,36 @@ trait Backend {
     * It does nothing before the start and after the end of the app.
     */
   def wake(): Unit
+
+  /** The files of this platform. */
+  def files: FileAccess
 }
+
+/** Reads and saves files. The bytes do not go through the protocol, because they can be many.
+  *
+  * No function throws or waits. Each `onDone` gets one call, on each thread, before or after the function returns.
+  *
+  * @author Kevin Lee
+  * @since 2026-12-31
+  */
+trait FileAccess {
+
+  /** @param file a file, and not a folder */
+  def read(file: PickedFile, range: ReadRange)(onDone: Either[FileReadError, FileContent] => Unit): Unit
+
+  def saving: FileSaving
+}
+
+/** What a platform does with the content of a new file. */
+enum FileSaving {
+
+  /** A dialog gives the path first. */
+  case ToPath(write: (FilePath, FileContent, Either[FileSaveError, Unit] => Unit) => Unit)
+
+  /** A browser gets the name and the content, and tells nothing about the end. */
+  case Download(give: (String, FileContent) => Either[FileSaveError, Unit])
+}
+
 object Backend {
 
   /** @param onEvent   gets a batch of events. It does not throw

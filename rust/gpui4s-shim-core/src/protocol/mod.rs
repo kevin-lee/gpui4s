@@ -33,7 +33,10 @@ pub use command::{
     CloseQuestion, Command, EventKind, Focusability, KeyBinding, Listeners, NodeKind, Shortcut,
     TextUpdate, WindowOptions,
 };
-pub use dialog::{OpenOptions, PathCount, PathKind, PathsResult, SaveOptions};
+pub use dialog::{
+    DialogResult, FileKind, FilePlace, FilesResult, OpenOptions, PathCount, PathKind, PathsResult,
+    PickedFile, SaveOptions,
+};
 pub use drawing::{ArcDirection, ArcSize, Border, Paint, PathStep, TextAlign};
 pub use error::{CodeKind, NumberKind, ProtocolError};
 pub use event::{
@@ -45,8 +48,8 @@ pub use layer::{Alignment, Layer, Placement, Side};
 pub use menu::{Menu, MenuCommand, MenuItem, MenuMark};
 pub use motion::{Animation, Easing, Repeat, Transition};
 pub use number::{
-    ChildIndex, ClickCount, FlexFactor, Fraction, ImageId, Lines, Millis, NodeId, Opacity, Pixels,
-    Rems, RequestId, RowCount, RowIndex, TextRevision, WindowId,
+    ChildIndex, ClickCount, FileId, FileSize, FlexFactor, Fraction, ImageId, Lines, Millis, NodeId,
+    Opacity, Pixels, Rems, RequestId, RowCount, RowIndex, TextRevision, WindowId,
 };
 pub use style::{
     AbsoluteLength, AlignContent, AlignItems, Color, CursorStyle, DefiniteLength, Display,

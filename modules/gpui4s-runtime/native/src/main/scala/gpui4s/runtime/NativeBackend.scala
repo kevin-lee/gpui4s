@@ -33,6 +33,8 @@ final class NativeBackend private[gpui4s] (run: (Ptr[Byte], CSize) => CInt) exte
     NativeBackend.result(NativeBackend.withBytes(batch)(ShimC.applyBatch(_, _)))
 
   override def wake(): Unit = ShimC.wake()
+
+  override def files: FileAccess = DiskFiles
 }
 object NativeBackend {
 

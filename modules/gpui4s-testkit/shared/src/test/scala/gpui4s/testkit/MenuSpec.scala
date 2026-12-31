@@ -193,7 +193,7 @@ object MenuSpec extends Properties {
 
   def testMessages: Result = {
     val messages = PlatformFeature.values.toList.map(RuntimeError.NotSupported(_).message)
-    Result.all(List(messages.distinct.length ==== 2, Result.assert(messages.forall(_.nonEmpty))))
+    Result.all(List(messages.distinct.length ==== 1, Result.assert(messages.forall(_.nonEmpty))))
   }
 
 }

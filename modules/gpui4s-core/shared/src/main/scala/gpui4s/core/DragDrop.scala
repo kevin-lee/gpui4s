@@ -28,13 +28,12 @@ object DragType {
     * div.onDrop(DragType.files)(files => Msg.Open(files))
     * }}}
     *
-    * It works only on the desktop. In a browser no such drop arrives, and `onError` gets
-    * `RuntimeError.NotSupported` one time.
+    * `Cmd.readFile` reads the content. A folder arrives too, with `FileKind.Folder`.
     *
-    * GPUI gives each path as text. When the path is not valid Unicode, the text has the replacement character `\uFFFD`,
+    * On the desktop, GPUI gives each path as text. When the path is not valid Unicode, the text has the replacement character `\uFFFD`,
     * and it does not open the file.
     */
-  val files: DragType[List[FilePath]] = new DragType("gpui4s.files")
+  val files: DragType[List[PickedFile]] = new DragType("gpui4s.files")
 
   extension (dragType: DragType[?]) {
 

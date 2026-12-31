@@ -74,7 +74,7 @@ object ImageBytes {
 
 /** Where the content of an image comes from.
   *
-  * There is no file path, because a path cannot work in a browser. An app on the desktop can read the file and use
+  * There is no file path, because a path cannot work in a browser. An app can read a file with `Cmd.readFile` and use
   * [[Bytes]].
   */
 enum ImageSource derives Eq, Show {

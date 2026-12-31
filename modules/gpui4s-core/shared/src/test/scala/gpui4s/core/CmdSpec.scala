@@ -22,6 +22,8 @@ object CmdSpec extends Properties {
     example("a command does not start its effect when it is made", testByName),
   )
 
+  private val file: PickedFile = PickedFile(FilePlace.Path(FilePath("/a")), 3.mb, FileKind.File)
+
   /** Two actions are equal only when they are the same action, because functions cannot be compared. */
   private def genCmd: Gen[Cmd[Id, Int]] =
     Gen
@@ -34,7 +36,15 @@ object CmdSpec extends Properties {
           Gen.constant(Cmd.writeClipboard[Id, Int]("copied")),
           Gen.constant(Cmd.openFiles[Id, Int](OpenOptions.many)(_ => 1)),
           Gen.constant(Cmd.openFolders[Id, Int](OpenOptions.one.button("Select"))(_ => 1)),
-          Gen.constant(Cmd.saveFile[Id, Int](SaveOptions.named("한글.txt"))(_ => 1)),
+          Gen.constant(Cmd.chooseSavePath[Id, Int](SaveOptions.named("한글.txt"))(_ => 1)),
+          Gen.constant(Cmd.readFile[Id, Int](file)(_ => 1)),
+          Gen.constant(Cmd.readFilePart[Id, Int](file, 1.mb, 2.mb)(_ => 1)),
+          Gen.constant(Cmd.saveFile[Id, Int](SaveOptions.default, FileContent.ofText("a"))(_ => 1)),
+          Gen.constant(
+            Cmd[Id, Int](
+              Chain.one(Cmd.Action.WriteFile(FilePath("/b"), FileContent.ofText("b"), _ => 1, Cmd.OnClose.Ignore))
+            )
+          ),
           Gen.constant(Cmd.quit[Id, Int]),
           Gen.constant(Cmd.quitNow[Id, Int]),
         ),
@@ -69,7 +79,11 @@ object CmdSpec extends Properties {
     case Cmd.Action.WriteClipboard(text) => (s"writeClipboard $text", none)
     case Cmd.Action.OpenFiles(options, _) => (s"openFiles ${options.show}", none)
     case Cmd.Action.OpenFolders(options, _) => (s"openFolders ${options.show}", none)
-    case Cmd.Action.SaveFile(options, _) => (s"saveFile ${options.show}", none)
+    case Cmd.Action.ChooseSavePath(options, _) => (s"chooseSavePath ${options.show}", none)
+    case Cmd.Action.ReadFile(file, range, _) => (s"readFile ${file.show} ${range.show}", none)
+    case Cmd.Action.SaveFile(options, content, _, onClose) =>
+      (s"saveFile ${options.show} ${content.text}", onClose.some)
+    case Cmd.Action.WriteFile(path, content, _, onClose) => (s"writeFile ${path.show} ${content.text}", onClose.some)
     case Cmd.Action.Quit() => ("quit", none)
     case Cmd.Action.QuitNow() => ("quitNow", none)
   }
@@ -98,7 +112,8 @@ object CmdSpec extends Properties {
       case Cmd.Action.Attempt(run, toMsg, _) => toMsg(run().toEither).some
       case Cmd.Action.Focus(_) | Cmd.Action.Quit() | Cmd.Action.QuitNow() | Cmd.Action.ReadClipboard(_) |
            Cmd.Action.WriteClipboard(_) | Cmd.Action.OpenFiles(_, _) | Cmd.Action.OpenFolders(_, _) |
-           Cmd.Action.SaveFile(_, _) =>
+           Cmd.Action.ChooseSavePath(_, _) | Cmd.Action.ReadFile(_, _, _) | Cmd.Action.SaveFile(_, _, _, _) |
+           Cmd.Action.WriteFile(_, _, _, _) =>
         none
     }
     Result.all(List(before ==== 0, results.toList ==== List(Some(1), Some(2))))

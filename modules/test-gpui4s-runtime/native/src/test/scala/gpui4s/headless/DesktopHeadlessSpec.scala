@@ -68,6 +68,8 @@ object DesktopHeadlessSpec extends Properties {
       Menu.edit,
     )
 
+    private def pathsOf(files: List[PickedFile]): List[FilePath] = files.flatMap(_.path)
+
     private def lineOf(result: Either[FileDialogError, Option[List[FilePath]]]): Msg = Msg.Log(result match {
       case Right(None) => "cancelled"
       case Right(Some(paths)) => paths.map(_.value).mkString("|")
@@ -80,9 +82,13 @@ object DesktopHeadlessSpec extends Properties {
         val (next, cmd) = msg match {
           case Msg.Typed(text) => (model.copy(text = text), Cmd.none[Id, Msg])
           case Msg.Log(line) => (model.copy(log = line :: model.log), Cmd.none[Id, Msg])
-          case Msg.Open => (model, Cmd.openFiles[Id, Msg](OpenOptions.many)(lineOf))
+          case Msg.Open =>
+            (model, Cmd.openFiles[Id, Msg](OpenOptions.many)(result => lineOf(result.map(_.map(pathsOf)))))
           case Msg.Save =>
-            (model, Cmd.saveFile[Id, Msg](SaveOptions.named("한글.txt"))(result => lineOf(result.map(_.map(List(_))))))
+            (
+              model,
+              Cmd.chooseSavePath[Id, Msg](SaveOptions.named("한글.txt"))(result => lineOf(result.map(_.map(List(_)))))
+            )
         }
         last.set(next)
         (next, cmd)
@@ -95,7 +101,7 @@ object DesktopHeadlessSpec extends Properties {
           .onAction(Save, Msg.Save)(
             textField(model.text).placeholder("Name").w(200.px).h(30.px).onTextChanged(Msg.Typed(_)),
             button("click").h(30.px).onClick(Msg.Log("click")),
-            div.h(100.px).onDrop(DragType.files)(files => Msg.Log(files.map(_.value).mkString("|"))),
+            div.h(100.px).onDrop(DragType.files)(files => Msg.Log(pathsOf(files).map(_.value).mkString("|"))),
           ),
       subscriptions = _ => Sub.none,
     )
