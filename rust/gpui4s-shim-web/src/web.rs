@@ -12,6 +12,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::boundary::{Boundary, Status};
 use crate::files;
+use crate::held_keys;
 use crate::platform::{self, Font, StartProblem};
 
 /// The functions that Scala gives to `setCallbacks`.
@@ -94,6 +95,7 @@ fn new_shim(callbacks: Callbacks) -> Rc<Shim> {
         Rc::new(|_cx| {
             ask_before_unload(false);
             files::disconnect();
+            held_keys::disconnect();
         }),
         // No other part of a browser can ask the app to end.
         Rc::new(|_ends| {}),
@@ -135,6 +137,7 @@ pub fn start(config: &[u8]) -> i32 {
         apply_to(&shim, config)?;
         boundary.mark_started();
         files::connect(&shim);
+        held_keys::connect();
         let gpui = platform::start(
             font(),
             {

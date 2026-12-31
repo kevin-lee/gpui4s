@@ -18,9 +18,13 @@
 // The host build has only the tests of the state, so that `cargo test` runs them with no browser.
 #[cfg(any(test, target_family = "wasm"))]
 mod boundary;
+#[cfg(any(test, target_family = "wasm"))]
+mod key_name;
 
 #[cfg(target_family = "wasm")]
 mod files;
+#[cfg(target_family = "wasm")]
+mod held_keys;
 #[cfg(target_family = "wasm")]
 mod platform;
 #[cfg(target_family = "wasm")]
