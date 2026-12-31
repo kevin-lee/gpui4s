@@ -119,12 +119,16 @@ object Cmd {
 
   /** Shows the dialog that opens files. `None` means that the person cancelled.
     *
-    * The app continues to work while the dialog is open, so a person can open a second one. An app that wants only one
-    * keeps that in its model. [[readFile]] reads the content.
+    * The app continues to work while the dialog is open. On the desktop, a person can use the window in that time, and
+    * open a second dialog. An app that wants only one keeps that in its model. A browser on macOS gives the page no click
+    * and no key until the dialog closes. [[readFile]] reads the content.
     *
     * A browser shows its file chooser only soon after a click or a key, so use the command in the `update` of such an
     * event. Else the result is `FileDialogError.NotAllowed`. A browser before Chrome 113, Firefox 91 or Safari 16.4 does
     * not tell about a cancel, and then no message arrives.
+    *
+    * Safari keeps Command+O for its own dialog, which opens the file in Safari and not in the app. So give a person a
+    * button too. [[KeyBinding]] has more about such keys.
     */
   def openFiles[F[*], Msg](options: OpenOptions)(
     toMsg: Either[FileDialogError, Option[List[PickedFile]]] => Msg
@@ -197,8 +201,8 @@ object Cmd {
 
   extension [F[*], Msg](cmd: Cmd[F, Msg]) {
 
-    /** Marks all effects of this command, and the writing of [[saveFile]], as important. While one of them runs, a close asks the person: quit now, or
-      * wait. After "wait", the app closes when no marked effect is left.
+    /** Marks all effects of this command, and the writing of [[saveFile]], as important. While one of them runs, a close
+      * asks the person: quit now, or wait. After "wait", the app closes when no marked effect is left.
       *
       * An effect is done when it has a result or a failure, and `update` got its message.
       *

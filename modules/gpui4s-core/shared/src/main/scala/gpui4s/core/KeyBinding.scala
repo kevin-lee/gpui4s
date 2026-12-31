@@ -66,5 +66,9 @@ object Shortcut {
   *
   * A text field keeps the keys that it uses, for example the letters, the arrows, and Command+C. The Input Method Editor
   * (IME) keeps all keys while its text is not finished. Tab and Shift+Tab always move the focus.
+  *
+  * A browser keeps some shortcuts for itself, and a page never gets them. Examples are Command+N, Command+T and Command+W
+  * in Chrome, Firefox and Safari, and also Command+O, Command+L, Command+R and Command+comma in Safari. So in a browser,
+  * an app also needs another way to such an action, for example a button.
   */
 final case class KeyBinding(shortcut: Shortcut, action: Action) derives Eq, Show

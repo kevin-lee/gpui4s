@@ -7,7 +7,7 @@ import gpui4s.ui.*
 
 /** A list of text files. A person opens them with File > Open or drags them into the window, and saves the list with
   * File > Save As. The whole app is the same on the desktop and in a browser. A browser has no menu bar, so a person uses
-  * the buttons and the keys there.
+  * the buttons and the keys there. Safari keeps Command+O for its own dialog, so only the button opens files there.
   *
   * @author Kevin Lee
   * @since 2026-12-31
@@ -30,7 +30,8 @@ object Files {
   }
 
   /** @param title  the name of the list, and of the file that the save dialog suggests
-    * @param clicks a counter that shows that the window reacts while a dialog is open
+    * @param clicks a counter that shows that the window reacts while a dialog is open. A browser on macOS gives the page
+    *               no click in that time
     */
   final case class Model(title: String, entries: List[Entry], status: String, dialog: Dialog, clicks: Int)
 
