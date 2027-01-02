@@ -55,6 +55,7 @@ jobs:
           - { name: "Scala.js, JavaScript", command: testJs }
           - { name: "Scala.js, WebAssembly", command: testWasm }
           - { name: "Scala Native", command: testNative }
+          - { name: "sbt plugin", command: testPlugin }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

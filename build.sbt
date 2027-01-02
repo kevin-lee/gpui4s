@@ -29,7 +29,7 @@ Global / concurrentRestrictions += Tags.limit(NativeTags.Link, 2)
 
 ShimWebBuild.buildSettings
 
-/* The 3 parts of `testFull`. The workflows in `.github/workflows/` run them on different machines.
+/* The parts of `testFull`. The workflows in `.github/workflows/` run them on different machines.
  * `testJs` needs Node.js, and `testNative` needs clang. `testDesktop` links the Rust shim, so it needs what `testRuntime` needs.
  * `all` runs the tests of each project, also when another one fails.
  * Add a new project to one of them, or CI does not test it.
@@ -75,6 +75,26 @@ addCommandAlias(
     "filesNative/testFull",
     "notesNative/testFull",
   ).mkString("all ", " ", ""),
+)
+
+/* The tests of the sbt plugin with no app. They need only Java. The task `scripted` builds an app with the plugin (see
+ * `sbtGpui4s`), and it is not a part of `testFull`.
+ */
+addCommandAlias("testPlugin", "sbtGpui4s/testFull")
+
+/* Publishes what a desktop app on macOS arm64 needs, with an optimized build of the Rust shim that takes some minutes.
+ * With no option, sbt writes into `~/.ivy2/local`, which all projects of this computer share.
+ * Start sbt with `-Dsbt.ivy.home=<folder>` to write into `<folder>/local`.
+ */
+addCommandAlias(
+  "publishDesktop",
+  List(
+    "coreNative/publishLocal",
+    "protocolNative/publishLocal",
+    "runtimeNative/publishLocal",
+    "shimMacosArm64/publishLocal",
+    "sbtGpui4s/publishLocal",
+  ).mkString("; ", "; ", ""),
 )
 
 /* Runs the tests of the Scala.js projects on the WebAssembly output. It needs Node.js 25 or later.
@@ -149,6 +169,8 @@ lazy val root = (project in file("."))
     notesJs,
     notesNative,
     webTestJs,
+    sbtGpui4s,
+    shimMacosArm64,
   )
 
 lazy val core = module("core", crossProject(JSPlatform, NativePlatform))
@@ -218,7 +240,7 @@ lazy val testRuntime = testModule("runtime", crossProject(NativePlatform))
 lazy val testRuntimeNative = testRuntime
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
 
 /* The counter example. It is not published.
  * `sbt counterNative/run` opens a real window. It needs what `testRuntime` needs.
@@ -236,7 +258,7 @@ lazy val counterJs = counter
 lazy val counterNative = counter
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
   .dependsOn(testRuntimeNative % "test->test")
 
 /* An example with slow work: on another thread on the desktop, and with timers in a browser.
@@ -254,7 +276,7 @@ lazy val effectsJs = effects
 lazy val effectsNative = effects
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
   .dependsOn(testRuntimeNative % "test->test")
 
 /* An example with a list that scrolls, styles for the mouse and mouse events.
@@ -272,7 +294,7 @@ lazy val todoJs = todo
 lazy val todoNative = todo
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
   .dependsOn(testRuntimeNative % "test->test")
 
 /* An example with a virtual list of 100000 rows, actions and key bindings.
@@ -290,7 +312,7 @@ lazy val peopleJs = people
 lazy val peopleNative = people
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
   .dependsOn(testRuntimeNative % "test->test")
 
 /* An example with drag and drop, menus, tooltips, a transition and a canvas.
@@ -308,7 +330,7 @@ lazy val boardJs = board
 lazy val boardNative = board
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
   .dependsOn(testRuntimeNative % "test->test")
 
 /* An example with file dialogs, menus of the platform and files that a person drags in from another app.
@@ -326,7 +348,7 @@ lazy val filesJs = files
 lazy val filesNative = files
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
   .dependsOn(testRuntimeNative % "test->test")
 
 /* An example with more windows: each open note has its own window. A browser has only 1 window.
@@ -344,7 +366,7 @@ lazy val notesJs = notes
 lazy val notesNative = notes
   .native
   .settings(nativeSettings)
-  .settings(ShimBuild.settings)
+  .configure(ShimBuild.useCargo)
   .dependsOn(testRuntimeNative % "test->test")
 
 /* The browser test of the `js/` backend and of the examples, with an app that only the test uses. It is not published.
@@ -388,3 +410,30 @@ lazy val benchmarkNative = benchmark
     nativeConfig ~= (_.withMultithreading(true)),
     Compile / nativeConfig ~= (_.withMode(scala.scalanative.build.Mode.releaseFull)),
   )
+
+/* The sbt plugin that links a desktop app with the Rust shim. `project/plugins.sbt` compiles its source too.
+ *
+ * `scripted` builds the app in `src/sbt-test` outside this repository. It proves that an app needs no Rust toolchain,
+ * so it fails when `cargo` is on the `PATH`. Publish first, with Cargo, and then start sbt again with another `PATH`:
+ * {{{
+ * sbt --server --batch "-Dsbt.ivy.home=$PWD/target/ivy-home" publishDesktop
+ * PATH="$(dirname "$(command -v java)"):/usr/bin:/bin" "$(command -v sbt)" --server --batch "-Dsbt.ivy.home=$PWD/target/ivy-home" sbtGpui4s/scripted
+ * }}}
+ */
+lazy val sbtGpui4s = (project in file("modules/sbt-gpui4s"))
+  .enablePlugins(SbtPlugin)
+  .settings(sharedSettings("sbt-gpui4s"))
+  .settings(
+    // sbt loads a plugin with its own Scala version.
+    scalaVersion := props.SbtPluginScalaVersion,
+    addSbtPlugin("org.scala-native" % "sbt-scala-native" % nativeVersion),
+    ScriptedBuild.settings,
+  )
+
+/* The prebuilt library of the Rust shim for macOS arm64. It has no Scala code. Only its `packageBin` runs Cargo. */
+lazy val shimMacosArm64 = (project in file("modules/gpui4s-shim-macos-arm64"))
+  .settings(
+    name := "gpui4s-shim-macos-arm64",
+    licenses := props.licenses,
+  )
+  .settings(ShimBuild.prebuiltSettings(gpui4s.sbtplugin.HostPlatform.MacOsArm64))
