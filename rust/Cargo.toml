@@ -22,3 +22,10 @@ js-sys = "0.3.108"
 unicode-segmentation = "1.14.0"
 # The same version that the `test-support` feature of GPUI 0.3.0 uses.
 proptest = "=1.12.0"
+
+# The profile of the prebuilt library that an app gets with the sbt plugin. It gives the smallest library, and its build
+# takes the longest. It is not in `release`, because the web shim uses that one.
+[profile.prebuilt]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

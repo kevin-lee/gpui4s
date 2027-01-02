@@ -53,3 +53,10 @@ jobs:
         run: cargo test --locked
       - name: testDesktop
         run: sbt --server --batch testDesktop
+      # Builds an app outside the repository with the published artifacts only. The second step has no Cargo on the PATH.
+      - name: Publish the plugin and the prebuilt library into an own folder
+        run: sbt --server --batch "-Dsbt.ivy.home=$PWD/target/ivy-home" publishDesktop
+      - name: Build an app with no Rust toolchain
+        run: |
+          sbt_path=$(command -v sbt)
+          PATH="$JAVA_HOME/bin:/usr/bin:/bin" "$sbt_path" --server --batch "-Dsbt.ivy.home=$PWD/target/ivy-home" sbtGpui4s/scripted

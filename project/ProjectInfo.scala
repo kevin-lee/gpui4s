@@ -15,8 +15,12 @@ object ProjectInfo {
 
   object props {
     val ScalaVersion = "3.3.7"
-    val Org          = "io.kevinlee"
-    val OrgName      = "Kevin's Code"
+
+    /** The Scala version of sbt 2.1.4. */
+    val SbtPluginScalaVersion = "3.9.0"
+
+    val Org     = "io.kevinlee"
+    val OrgName = "Kevin's Code"
 
     private val gitHubRepo = findRepoOrgAndName
 
@@ -163,37 +167,40 @@ object ProjectInfo {
     ).foreach(IO.createDirectory)
     crossProject
       .in(modulePath)
-      .settings(
-        name := prefixedName,
-        fork := true,
-        semanticdbEnabled := true,
-        scalafixConfig := ((ThisBuild / baseDirectory).value / ".scalafix-scala3.conf").some,
-        scalacOptions ++= List("-no-indent", "-explain"),
-        //      scalacOptions ~= (ops => ops.filter(_ != "UTF-8")),
-        libraryDependencies ++= libs.tests.hedgehog.value,
-        wartremoverErrors ++= Warts.allBut(Wart.Any, Wart.Nothing, Wart.ImplicitConversion, Wart.ImplicitParameter),
-        Compile / console / scalacOptions :=
-          (console / scalacOptions)
-            .value
-            .filterNot(option => option.contains("wartremover") || option.contains("import")),
-        Test / console / scalacOptions :=
-          (console / scalacOptions)
-            .value
-            .filterNot(option => option.contains("wartremover") || option.contains("import")),
-        /* } WartRemover and scalacOptions */
-        licenses := props.licenses,
-
-        //      scalacOptions ~= (_.filterNot(_.startsWith("-language"))),
-        //      scalacOptions ++= List(
-        //        "-language:dynamics",
-        //        "-language:existentials",
-        //        "-language:higherKinds",
-        //        "-language:reflectiveCalls",
-        //        "-language:experimental.macros",
-        //        "-language:implicitConversions",
-        //      ),
-      )
+      .settings(sharedSettings(prefixedName))
   }
+
+  /** The settings of each module, also of one that runs on the JVM, such as the sbt plugin. */
+  def sharedSettings(moduleName: String): Seq[Def.Setting[?]] = List(
+    name := moduleName,
+    fork := true,
+    semanticdbEnabled := true,
+    scalafixConfig := ((ThisBuild / baseDirectory).value / ".scalafix-scala3.conf").some,
+    scalacOptions ++= List("-no-indent", "-explain"),
+    //      scalacOptions ~= (ops => ops.filter(_ != "UTF-8")),
+    libraryDependencies ++= libs.tests.hedgehog.value,
+    wartremoverErrors ++= Warts.allBut(Wart.Any, Wart.Nothing, Wart.ImplicitConversion, Wart.ImplicitParameter),
+    Compile / console / scalacOptions :=
+      (console / scalacOptions)
+        .value
+        .filterNot(option => option.contains("wartremover") || option.contains("import")),
+    Test / console / scalacOptions :=
+      (console / scalacOptions)
+        .value
+        .filterNot(option => option.contains("wartremover") || option.contains("import")),
+    /* } WartRemover and scalacOptions */
+    licenses := props.licenses,
+
+    //      scalacOptions ~= (_.filterNot(_.startsWith("-language"))),
+    //      scalacOptions ++= List(
+    //        "-language:dynamics",
+    //        "-language:existentials",
+    //        "-language:higherKinds",
+    //        "-language:reflectiveCalls",
+    //        "-language:experimental.macros",
+    //        "-language:implicitConversions",
+    //      ),
+  )
 
   /** The tests of the Scala.js projects run on Node.js.
     * Node.js loads a file as an ECMAScript module when its extension is `.mjs`.

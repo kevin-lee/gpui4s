@@ -1,0 +1,24 @@
+# The app builds, links and tests with no Rust toolchain.
+> checkNoRust
+> nativeLink
+> checkLibraryFolder
+> testFull
+> checkProbe 1
+
+# A new library below the same name causes a new link, with no clean. The library says another protocol version.
+> useCopyOfJar
+> set probe / gpui4sShimJar := Def.uncached(file("shim.jar").getAbsoluteFile)
+> checkProbe 1
+> makeStubJar
+> checkProbe 42
+
+# On a platform with no prebuilt library, the app compiles, and the link fails.
+> set every gpui4sPlatform := gpui4s.sbtplugin.HostPlatform.fromJvm("Linux", "amd64")
+> compile
+-> nativeLink
+> checkLinkError no prebuilt library for Linux x86_64
+
+# With the setting for Cargo, the plugin starts Cargo, which is not there.
+$ touch rust/Cargo.toml
+> set gpui4sShimSource := ShimSource.cargo(file("rust").getAbsoluteFile)
+> checkLinkError Cargo did not start

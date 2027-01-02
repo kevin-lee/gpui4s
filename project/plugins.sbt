@@ -22,3 +22,10 @@ addSbtPlugin("io.kevinlee" % "sbt-devoops-github"    % sbtDevOopsVersion)
 addSbtPlugin("io.kevinlee" % "sbt-devoops-starter" % sbtDevOopsVersion)
 
 addSbtPlugin("org.typelevel" % "sbt-tpolecat" % "0.5.7")
+
+/* This build links its examples with the source of its own sbt plugin, `sbt-gpui4s`.
+ * So an error in that source also stops this build from loading.
+ */
+Compile / unmanagedSourceDirectories += baseDirectory
+  .value
+  .getParentFile / "modules" / "sbt-gpui4s" / "src" / "main" / "scala"
